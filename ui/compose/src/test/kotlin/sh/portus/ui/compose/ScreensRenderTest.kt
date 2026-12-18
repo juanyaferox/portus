@@ -362,7 +362,10 @@ class ScreensRenderTest {
             "docker-compose.yml", "backup_2026_final.zip", "my_backup_file_v2.tar.gz",
             "PortusAppRootScreen.kt", "abcdefghijklmnopqrstuvwxyz.txt",
         )
-        val items = names.map { file.copy(path = "/srv/$it", fullName = it, displayName = it) }
+        val folder = base.items.first { it.fullName == "nginx" }
+        val folders = listOf("System Volume Information", "3D Objects", "t3-notification")
+        val items = names.map { file.copy(path = "/srv/$it", fullName = it, displayName = it) } +
+            folders.map { folder.copy(path = "/srv/$it", fullName = it, displayName = it) }
         render("browser-grid-names") {
             BrowserScreen(
                 state = base.copy(items = items, totalCount = items.size),
@@ -380,6 +383,9 @@ class ScreensRenderTest {
         val myBackup = printed("my_backup_file_v2.tar.gz").lines().first()
         assertTrue("first line '$myBackup' should not be the lopsided 'my_'", myBackup != "my_" && myBackup.startsWith("my_back"))
         assertTrue(printed("PortusAppRootScreen.kt").lines()[1].first().isUpperCase())
+        // A space comes first and keeps words whole; the folder's "/" stays with the name.
+        assertEquals("System ", printed("System Volume Information/").lines().first())
+        assertEquals("3D \nObjects/", printed("3D Objects/"))
         // No case: breaks where the width ends; what does not fit fades before the extension.
         assertTrue(printed("abcdefghijklmnopqrstuvwxyz.txt").contains("[fade]"))
         for (name in names) assertTrue("$name keeps its extension", printed(name).endsWith(name.substringAfter('.').let { "." + it }) || printed(name).endsWith(".tar.gz"))

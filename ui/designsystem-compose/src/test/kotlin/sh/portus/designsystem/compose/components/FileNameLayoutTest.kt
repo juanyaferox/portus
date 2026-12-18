@@ -42,6 +42,29 @@ class FileNameLayoutTest {
     }
 
     @Test
+    fun `a space is the first place to break`() {
+        assertEquals("System \nVolume Information[fade]/", layout("System Volume Information", isDirectory = true))
+    }
+
+    @Test
+    fun `with a space on the line a word is never split, even if the first line is short`() {
+        // The width break would leave "s/" alone; "3D" over "Objects/" keeps both words whole.
+        assertEquals("3D \nObjects/", layout("3D Objects", isDirectory = true))
+    }
+
+    @Test
+    fun `a dropped case break falls back to a syllable, not the middle of one`() {
+        // "t3-" is too short, and "t3-notific" / "ation" splits a syllable: "t3-notifi" / "cation/".
+        assertEquals("t3-notifi\ncation/", layout("t3-notification", isDirectory = true))
+    }
+
+    @Test
+    fun `a width break already at a clean edge stays there`() {
+        // "a-" is too short; the width ends exactly where letters meet digits, so it stays there.
+        assertEquals("a-bcdefghi\n2026.txt", layout("a-bcdefghi2026.txt", isDirectory = false))
+    }
+
+    @Test
     fun `no case, no natural edge and no syllable breaks at the width`() {
         assertEquals("bcdfghjklm\nnp.txt", layout("bcdfghjklmnp.txt", isDirectory = false))
     }

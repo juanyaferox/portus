@@ -44,10 +44,11 @@ internal data class NameLayout(val lines: List<AnnotatedString>, val fadedHead: 
  * 1. It stays on one line if it fits.
  * 2. Otherwise the line is classed as snake_case, kebab-case, camelCase/PascalCase or none, and
  *    it breaks at the first "_", "-" or capital found going left from the last character that
- *    fits. A line with no case breaks where letters meet digits or after an inner dot, else
- *    between syllables. Any of these breaks that leaves the first line under
- *    [MIN_FIRST_LINE_RATIO] of the second is dropped, and the line breaks where the width ends.
- *    The extension is never split.
+ *    fits. A space always comes first. A line with no case breaks where letters meet digits or
+ *    after an inner dot, else between syllables. A break that leaves the first line under
+ *    [MIN_FIRST_LINE_RATIO] of the second is dropped; then a line with a space still breaks at
+ *    it (words stay whole), and otherwise the line breaks at the width, moved back to the nearest
+ *    syllable unless the width already sits on a clean edge. The extension is never split.
  * 3. If what is left still does not fit its line, its end fades out and the extension (or a
  *    folder's "/") stays pinned and visible at the right.
  * A folder's "/" counts in every width: it is measured with the name and never sits alone.
@@ -161,13 +162,20 @@ internal fun layoutFileName(
         // which prints at most one full width (it fades past that).
         fun balanced(at: Int) = widthOf(styled.subSequence(0, at)) >=
             MIN_FIRST_LINE_RATIO * minOf(widthOf(styled.subSequence(at, styled.length)), width)
+        val space = spaceBreak(head, widthBreak)
         val case = classify(head.substring(0, widthBreak))
-        val candidates = if (case != NameCase.NONE) {
-            listOf(caseBreak(head, widthBreak, case))
+        val smart = listOfNotNull(space) + if (case != NameCase.NONE) {
+            listOfNotNull(caseBreak(head, widthBreak, case))
         } else {
-            listOf(naturalBreak(head, widthBreak), syllableBreak(head, widthBreak))
+            listOfNotNull(naturalBreak(head, widthBreak), syllableBreak(head, widthBreak))
         }
-        candidates.firstOrNull { it != null && balanced(it) }?.let { breakAt = it }
+        breakAt = smart.firstOrNull(::balanced)
+            // With a space on the line, never split a word: a short first line reads better.
+            ?: space
+            // Otherwise the width, moved back to a syllable unless it already sits on a clean edge.
+            ?: widthBreak.takeIf { cleanEdge(head, it) }
+            ?: syllableBreaks(head).lastOrNull { it <= widthBreak && balanced(it) }
+            ?: widthBreak
     }
     val line1 = styled.subSequence(0, breakAt)
     val rest = styled.subSequence(breakAt, styled.length)
@@ -197,6 +205,19 @@ private fun caseBreak(head: String, limit: Int, case: NameCase): Int? = (limit d
         NameCase.CAMEL -> at.isUpperCase() && (prev.isLowerCase() || prev.isDigit())
         NameCase.NONE -> false
     }
+}
+
+/** Going left from [limit]: just after the nearest space. */
+private fun spaceBreak(head: String, limit: Int): Int? =
+    (limit downTo 1).firstOrNull { it < head.length && head[it - 1] == ' ' }
+
+/** True when breaking before [at] does not cut a word: next to a separator, a digit edge or a capital. */
+private fun cleanEdge(head: String, at: Int): Boolean {
+    val prev = head.getOrNull(at - 1) ?: return true
+    val next = head.getOrNull(at) ?: return true
+    return prev in " _-." || next in " _-." ||
+        (prev.isDigit() != next.isDigit() && (prev.isLetterOrDigit() && next.isLetterOrDigit())) ||
+        (prev.isLowerCase() && next.isUpperCase())
 }
 
 /** Going left from [limit]: where letters meet digits (numbers stay whole), or after an inner dot. */
