@@ -28,3 +28,4 @@ include(":adapters:local-files")
 include(":adapters:network-android")
 
 include(":ui:designsystem-compose")
+include(":ui:compose")
