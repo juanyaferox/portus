@@ -15,6 +15,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -26,6 +29,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import java.io.File
 import kotlinx.coroutines.flow.emptyFlow
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -297,6 +301,51 @@ class ScreensRenderTest {
         compose.onAllNodesWithText("JPG").assertCountEquals(0)
     }
 
+    /** Height of the grid cell or list row that shows [name]. */
+    private fun heightOf(name: String): Float =
+        compose.onNode(hasText(name, substring = true) or hasContentDescription(name))
+            .fetchSemanticsNode().boundsInRoot.height
+
+    private fun gridWithLongNameAndSelection(columns: Int): BrowserState {
+        val base = sampleBrowser(columns)
+        val long = base.items.first { it.fullName == "docker-compose.yml" }.copy(
+            path = "/srv/docker-compose.override.yml",
+            fullName = "docker-compose.override.yml",
+            displayName = "docker-compose.override.yml",
+        )
+        val items = (base.items + long).map { it.copy(isSelected = it.path == "/srv/app.log") }
+        return base.copy(items = items, totalCount = items.size, selectionMode = true, selectedPaths = setOf("/srv/app.log"))
+    }
+
+    @Test
+    fun gridCellsShareOneHeightAtFourColumns() = assertGridCellsShareOneHeight(columns = 4)
+
+    @Test
+    fun gridCellsShareOneHeightAtSixColumns() = assertGridCellsShareOneHeight(columns = 6)
+
+    /** Whatever the name length or selection, every cell in the grid has the same height. */
+    private fun assertGridCellsShareOneHeight(columns: Int) {
+        render("browser-grid-even-$columns") {
+            BrowserScreen(
+                state = gridWithLongNameAndSelection(columns),
+                transfers = TransfersState(),
+                onIntent = {},
+                onTransfersIntent = {},
+                onGoToHosts = {},
+                onPickFilesToUpload = {},
+            )
+        }
+        val reference = heightOf("conf.d/")
+        for (name in listOf("nginx/", "docker-compose.yml", "backup.tar.gz", "deploy.sh", "app.log")) {
+            assertEquals("cell '$name' at $columns columns", reference, heightOf(name), 0.5f)
+        }
+        // Too long for its lines: shortened, keeping the extension while there is room for it.
+        val longCell = compose.onNodeWithContentDescription("docker-compose.override.yml")
+        longCell.assertTextContains("…", substring = true)
+        if (columns <= 4) longCell.assertTextContains("docker-compos….yml")
+        assertEquals("long name at $columns columns", reference, longCell.fetchSemanticsNode().boundsInRoot.height, 0.5f)
+    }
+
     @Test
     fun browserDenseGridKeepsOnlyGlyphAndName() {
         render("browser-grid-6col") {
@@ -310,7 +359,9 @@ class ScreensRenderTest {
             )
         }
         compose.onNodeWithText("6 COL").assertExists()
-        compose.onNodeWithText("docker-compose.yml").assertExists()
+        // One line is too short for it: shortened in the middle, full name kept for screen readers.
+        compose.onNodeWithContentDescription("docker-compose.yml").assertTextContains("dock", substring = true)
+            .assertTextContains("…", substring = true)
         // At six columns a cell has room for its glyph and name only: no index, no metadata.
         compose.onAllNodesWithText("01").assertCountEquals(0)
         compose.onAllNodesWithText("755").assertCountEquals(0)
@@ -323,8 +374,8 @@ class ScreensRenderTest {
                 state = sampleBrowser(columns = 2).let { s ->
                     s.copy(
                         selectionMode = true,
-                        selectedPaths = setOf("/srv/app.log"),
-                        items = s.items.map { it.copy(isSelected = it.path == "/srv/app.log") },
+                        selectedPaths = setOf("/srv/nginx"),
+                        items = s.items.map { it.copy(isSelected = it.path == "/srv/nginx") },
                     )
                 },
                 transfers = TransfersState(),

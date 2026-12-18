@@ -5,6 +5,14 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.runtime.remember
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -103,21 +111,21 @@ fun PortusFileTile(
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(scale.padding),
     ) {
-        when {
-            isSelected -> Icon(
-                imageVector = PortusIcons.Check,
-                contentDescription = "Seleccionado",
-                tint = colors.onAccent,
-                modifier = Modifier.size(14.dp),
-            )
-            scale.showIndex -> Text(
-                text = index.toString().padStart(2, '0'),
-                style = mono.index,
-                color = mutedInk,
-                maxLines = 1,
-            )
+        // Selection changes colour, never size: the check takes the index's slot (or, with no
+        // index at 5-6 columns, the glyph's corner).
+        if (scale.showIndex) {
+            Box {
+                Text(
+                    text = index.toString().padStart(2, '0'),
+                    style = mono.index,
+                    color = mutedInk,
+                    maxLines = 1,
+                    modifier = Modifier.alpha(if (isSelected) 0f else 1f),
+                )
+                if (isSelected) SelectedCheck(Modifier.matchParentSize())
+            }
+            Spacer(Modifier.height(6.dp))
         }
-        if (isSelected || scale.showIndex) Spacer(Modifier.height(6.dp))
 
         CellGlyph(
             isDirectory = isDirectory,
@@ -128,28 +136,112 @@ fun PortusFileTile(
             labelInk = if (isSelected) colors.onAccent else colors.textMuted,
             slashColor = slashColor,
             patchColor = mutedInk.copy(alpha = 0.55f),
+            cornerCheck = isSelected && !scale.showIndex,
         )
 
         Spacer(Modifier.height(8.dp))
-        Text(
-            text = styledFileName(fullName, isDirectory, isSymlink, primaryInk, mutedInk, slashColor),
-            fontFamily = InstrumentSansFamily,
-            fontSize = scale.nameSize,
-            lineHeight = scale.nameSize * 1.25f,
-            maxLines = scale.nameLines,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (scale.showMeta && !metaText.isNullOrBlank()) {
+        CellName(fullName, isDirectory, isSymlink, primaryInk, mutedInk, slashColor, scale)
+        if (scale.showMeta) {
             Spacer(Modifier.height(3.dp))
+            // Always one line tall, even when empty, so every cell keeps the same height.
             Text(
-                text = metaText,
+                text = metaText.orEmpty(),
                 style = mono.meta.copy(fontSize = 10.sp),
                 color = mutedInk,
+                minLines = 1,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
     }
+}
+
+@Composable
+private fun SelectedCheck(modifier: Modifier = Modifier) {
+    Icon(
+        imageVector = PortusIcons.Check,
+        contentDescription = "Seleccionado",
+        tint = PortusThemeTokens.colors.onAccent,
+        modifier = modifier,
+    )
+}
+
+/**
+ * The name always fills its reserved lines, anchored to the bottom so names and metadata line
+ * up across the grid. A name longer than its lines is shortened (see [middleEllipsize]); screen
+ * readers still get the full name.
+ */
+@Composable
+private fun CellName(
+    fullName: String,
+    isDirectory: Boolean,
+    isSymlink: Boolean,
+    primaryInk: Color,
+    mutedInk: Color,
+    slashColor: Color,
+    scale: CellScale,
+) {
+    val style = TextStyle(
+        fontFamily = InstrumentSansFamily,
+        fontSize = scale.nameSize,
+        lineHeight = scale.nameSize * 1.25f,
+    )
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(contentAlignment = Alignment.BottomStart, modifier = Modifier.fillMaxWidth()) {
+        val width = constraints.maxWidth
+        val shown = remember(fullName, isDirectory, isSymlink, width, style, scale.nameLines) {
+            middleEllipsize(fullName, scale.nameLines) { candidate ->
+                measurer.measure(
+                    text = styledFileName(candidate, isDirectory, isSymlink, primaryInk, mutedInk, slashColor),
+                    style = style,
+                    constraints = Constraints(maxWidth = width),
+                ).lineCount
+            }
+        }
+        Text(
+            text = "",
+            style = style,
+            minLines = scale.nameLines,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
+        Text(
+            text = styledFileName(shown, isDirectory, isSymlink, primaryInk, mutedInk, slashColor),
+            style = style,
+            maxLines = scale.nameLines,
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (shown == fullName) Modifier else Modifier.semantics { contentDescription = fullName },
+        )
+    }
+}
+
+/**
+ * Shortens [name] until [lineCount] says it fits in [maxLines]: the start of the name, "…", and
+ * the extension while the start stays the longer part ("docker-compos….yml"); otherwise just the
+ * start ("photo…"), since the cell's glyph already shows the type.
+ */
+internal fun middleEllipsize(name: String, maxLines: Int, lineCount: (String) -> Int): String {
+    if (lineCount(name) <= maxLines) return name
+    val (stem, extension) = splitFileExtension(name)
+    fun cut(keep: Int): String =
+        if (keep - extension.length >= extension.length + 2) {
+            name.take(keep - extension.length).trimEnd('.', '-', '_', ' ') + "…" + extension
+        } else {
+            stem.take(keep).trimEnd('.', '-', '_', ' ') + "…"
+        }
+    var low = 1
+    var high = name.length - 1
+    var best = cut(1)
+    while (low <= high) {
+        val keep = (low + high) / 2
+        val candidate = cut(keep)
+        if (lineCount(candidate) <= maxLines) {
+            best = candidate
+            low = keep + 1
+        } else {
+            high = keep - 1
+        }
+    }
+    return best
 }
 
 @Composable
@@ -162,6 +254,7 @@ private fun CellGlyph(
     labelInk: Color,
     slashColor: Color,
     patchColor: Color,
+    cornerCheck: Boolean,
 ) {
     val dot = PortusThemeTokens.dot
     val mono = PortusThemeTokens.mono
@@ -216,5 +309,6 @@ private fun CellGlyph(
                     .dotMatrixBackground(color = patchColor, pitch = 6.dp),
             )
         }
+        if (cornerCheck) SelectedCheck(Modifier.align(Alignment.TopEnd).size(14.dp))
     }
 }
