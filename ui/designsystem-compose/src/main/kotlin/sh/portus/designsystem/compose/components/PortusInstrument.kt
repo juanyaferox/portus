@@ -1,5 +1,6 @@
 package sh.portus.designsystem.compose.components
 
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.runtime.remember
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.composed
@@ -376,8 +377,6 @@ fun PortusFileRow(
     val mutedInk = if (isSelected) colors.onAccent.copy(alpha = 0.68f) else colors.textDim
     val slashColor = if (isSelected) colors.onAccent.copy(alpha = 0.72f) else colors.accent
 
-    val styledName = styledFileName(fullName, isDirectory, isSymlink, primaryInk, mutedInk, slashColor)
-
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -433,14 +432,20 @@ fun PortusFileRow(
                 }
             }
 
-            Text(
-                text = styledName,
-                fontFamily = InstrumentSansFamily,
-                fontSize = 16.5.sp,
-                lineHeight = 21.sp,
-                letterSpacing = (-0.15).sp,
+            PortusFileName(
+                fullName = fullName,
+                isDirectory = isDirectory,
+                isSymlink = isSymlink,
+                style = TextStyle(
+                    fontFamily = InstrumentSansFamily,
+                    fontSize = 16.5.sp,
+                    lineHeight = 21.sp,
+                    letterSpacing = (-0.15).sp,
+                ),
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                primaryInk = primaryInk,
+                mutedInk = mutedInk,
+                slashColor = slashColor,
                 modifier = Modifier
                     .weight(1f)
                     .padding(end = 10.dp),

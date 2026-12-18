@@ -1,5 +1,7 @@
 package sh.portus.ui.compose.transfers
 
+import androidx.compose.ui.text.TextStyle
+import sh.portus.designsystem.compose.components.PortusFileName
 import sh.portus.designsystem.compose.components.portusBackdrop
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -384,7 +386,6 @@ private fun InstrumentTransferQueueRow(
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
-    val (stem, ext) = splitFileExtension(item.fileName)
     val statusColor = when (item.status) {
         TransferStatusUi.COMPLETED -> colors.accent
         TransferStatusUi.FAILED -> colors.danger
@@ -405,21 +406,11 @@ private fun InstrumentTransferQueueRow(
                 .padding(vertical = 6.dp),
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                Text(
-                    text = buildAnnotatedString {
-                        withStyle(SpanStyle(color = colors.textPrimary, fontWeight = FontWeight.Medium)) {
-                            append(stem)
-                        }
-                        if (ext.isNotEmpty()) {
-                            withStyle(SpanStyle(color = colors.textDim)) {
-                                append(ext)
-                            }
-                        }
-                    },
-                    fontFamily = InstrumentSansFamily,
-                    fontSize = 14.5.sp,
+                PortusFileName(
+                    fullName = item.fileName,
+                    isDirectory = false,
+                    style = TextStyle(fontFamily = InstrumentSansFamily, fontSize = 14.5.sp),
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 if (showDetailSubline) {
                     Text(

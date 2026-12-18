@@ -64,8 +64,8 @@ private fun cellScaleFor(columns: Int): CellScale = when {
     columns <= 2 -> CellScale(84.dp, 64.sp, 34.sp, 15.sp, 2, 14.dp, 22.dp, showIndex = true, showMeta = true)
     columns == 3 -> CellScale(60.dp, 48.sp, 26.sp, 13.5.sp, 2, 12.dp, 18.dp, showIndex = true, showMeta = true)
     columns == 4 -> CellScale(44.dp, 38.sp, 20.sp, 12.sp, 2, 10.dp, 16.dp, showIndex = true, showMeta = true)
-    columns == 5 -> CellScale(34.dp, 30.sp, 15.sp, 11.sp, 1, 8.dp, 14.dp, showIndex = false, showMeta = false)
-    else -> CellScale(28.dp, 26.sp, 13.sp, 10.sp, 1, 7.dp, 12.dp, showIndex = false, showMeta = false)
+    columns == 5 -> CellScale(34.dp, 30.sp, 15.sp, 11.sp, 2, 8.dp, 14.dp, showIndex = false, showMeta = false)
+    else -> CellScale(28.dp, 26.sp, 13.sp, 10.sp, 2, 7.dp, 12.dp, showIndex = false, showMeta = false)
 }
 
 /**
@@ -140,7 +140,19 @@ fun PortusFileTile(
         )
 
         Spacer(Modifier.height(8.dp))
-        CellName(fullName, isDirectory, isSymlink, primaryInk, mutedInk, slashColor, scale)
+        // Names and metadata line up across the grid: every name takes its two lines, bottom-anchored.
+        PortusFileName(
+            fullName = fullName,
+            isDirectory = isDirectory,
+            isSymlink = isSymlink,
+            style = TextStyle(fontFamily = InstrumentSansFamily, fontSize = scale.nameSize, lineHeight = scale.nameSize * 1.25f),
+            maxLines = scale.nameLines,
+            primaryInk = primaryInk,
+            mutedInk = mutedInk,
+            slashColor = slashColor,
+            reserveLines = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
         if (scale.showMeta) {
             Spacer(Modifier.height(3.dp))
             // Always one line tall, even when empty, so every cell keeps the same height.
@@ -166,83 +178,6 @@ private fun SelectedCheck(modifier: Modifier = Modifier) {
     )
 }
 
-/**
- * The name always fills its reserved lines, anchored to the bottom so names and metadata line
- * up across the grid. A name longer than its lines is shortened (see [middleEllipsize]); screen
- * readers still get the full name.
- */
-@Composable
-private fun CellName(
-    fullName: String,
-    isDirectory: Boolean,
-    isSymlink: Boolean,
-    primaryInk: Color,
-    mutedInk: Color,
-    slashColor: Color,
-    scale: CellScale,
-) {
-    val style = TextStyle(
-        fontFamily = InstrumentSansFamily,
-        fontSize = scale.nameSize,
-        lineHeight = scale.nameSize * 1.25f,
-    )
-    val measurer = rememberTextMeasurer()
-    BoxWithConstraints(contentAlignment = Alignment.BottomStart, modifier = Modifier.fillMaxWidth()) {
-        val width = constraints.maxWidth
-        val shown = remember(fullName, isDirectory, isSymlink, width, style, scale.nameLines) {
-            middleEllipsize(fullName, scale.nameLines) { candidate ->
-                measurer.measure(
-                    text = styledFileName(candidate, isDirectory, isSymlink, primaryInk, mutedInk, slashColor),
-                    style = style,
-                    constraints = Constraints(maxWidth = width),
-                ).lineCount
-            }
-        }
-        Text(
-            text = "",
-            style = style,
-            minLines = scale.nameLines,
-            modifier = Modifier.clearAndSetSemantics {},
-        )
-        Text(
-            text = styledFileName(shown, isDirectory, isSymlink, primaryInk, mutedInk, slashColor),
-            style = style,
-            maxLines = scale.nameLines,
-            overflow = TextOverflow.Ellipsis,
-            modifier = if (shown == fullName) Modifier else Modifier.semantics { contentDescription = fullName },
-        )
-    }
-}
-
-/**
- * Shortens [name] until [lineCount] says it fits in [maxLines]: the start of the name, "…", and
- * the extension while the start stays the longer part ("docker-compos….yml"); otherwise just the
- * start ("photo…"), since the cell's glyph already shows the type.
- */
-internal fun middleEllipsize(name: String, maxLines: Int, lineCount: (String) -> Int): String {
-    if (lineCount(name) <= maxLines) return name
-    val (stem, extension) = splitFileExtension(name)
-    fun cut(keep: Int): String =
-        if (keep - extension.length >= extension.length + 2) {
-            name.take(keep - extension.length).trimEnd('.', '-', '_', ' ') + "…" + extension
-        } else {
-            stem.take(keep).trimEnd('.', '-', '_', ' ') + "…"
-        }
-    var low = 1
-    var high = name.length - 1
-    var best = cut(1)
-    while (low <= high) {
-        val keep = (low + high) / 2
-        val candidate = cut(keep)
-        if (lineCount(candidate) <= maxLines) {
-            best = candidate
-            low = keep + 1
-        } else {
-            high = keep - 1
-        }
-    }
-    return best
-}
 
 @Composable
 private fun CellGlyph(

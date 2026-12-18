@@ -1,5 +1,6 @@
 package sh.portus.ui.compose.viewer
 
+import sh.portus.designsystem.compose.components.PortusFileName
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -132,14 +133,11 @@ private fun ViewerTopBar(
             onClick = { onIntent(ViewerIntent.Close) },
         )
         Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
-            Text(
-                text = content.fileName,
-                fontFamily = InstrumentSansFamily,
-                fontSize = 15.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.textPrimary,
+            PortusFileName(
+                fullName = content.fileName,
+                isDirectory = false,
+                style = TextStyle(fontFamily = InstrumentSansFamily, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold),
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             val subtitle = when (content) {
                 is ViewerContentUi.Text -> listOfNotNull(

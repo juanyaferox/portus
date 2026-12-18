@@ -174,6 +174,9 @@ class ScreensRenderTest {
         }
         compose.onNodeWithText("srv").assertIsDisplayed()
         compose.onNodeWithText("conf.d/").assertExists()
+        // A name too long for its row is shortened in the middle: the extension stays.
+        compose.onNode(hasContentDescription("docker-compose.yml") or hasText("docker-compose.yml"))
+            .assertTextContains(".yml", substring = true)
     }
 
     @Test
@@ -379,7 +382,8 @@ class ScreensRenderTest {
         // Too long for its lines: shortened, keeping the extension while there is room for it.
         val longCell = compose.onNodeWithContentDescription("docker-compose.override.yml")
         longCell.assertTextContains("…", substring = true)
-        if (columns <= 4) longCell.assertTextContains("docker-compos….yml")
+        // The extension is never hidden, at any density.
+        longCell.assertTextContains(".yml", substring = true)
         assertEquals("long name at $columns columns", reference, longCell.fetchSemanticsNode().boundsInRoot.height, 0.5f)
     }
 
@@ -432,8 +436,8 @@ class ScreensRenderTest {
         }
         compose.onNodeWithText("6 COL").assertExists()
         // One line is too short for it: shortened in the middle, full name kept for screen readers.
-        compose.onNodeWithContentDescription("docker-compose.yml").assertTextContains("dock", substring = true)
-            .assertTextContains("…", substring = true)
+        compose.onNodeWithContentDescription("docker-compose.yml").assertTextContains("…", substring = true)
+            .assertTextContains(".yml", substring = true)
         // At six columns a cell has room for its glyph and name only: no index, no metadata.
         compose.onAllNodesWithText("01").assertCountEquals(0)
         compose.onAllNodesWithText("755").assertCountEquals(0)
