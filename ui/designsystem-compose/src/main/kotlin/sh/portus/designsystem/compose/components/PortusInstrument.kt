@@ -1,21 +1,8 @@
 package sh.portus.designsystem.compose.components
 
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.unit.DpSize
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.runtime.getValue
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.runtime.remember
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.ui.composed
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -23,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,27 +28,44 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import sh.portus.designsystem.compose.icons.PortusIcons
 import sh.portus.designsystem.compose.theme.InstrumentSansFamily
 import sh.portus.designsystem.compose.theme.PortusThemeTokens
@@ -486,6 +491,12 @@ fun PortusFileRow(
                     fontSize = 16.5.sp,
                     lineHeight = 21.sp,
                     letterSpacing = (-0.15).sp,
+                    // Over the photo's fading end, a halo in the canvas colour keeps the name legible.
+                    shadow = if (thumbnail != null && selection < 1f) {
+                        Shadow(colors.canvas.copy(alpha = 0.9f * (1f - selection)), blurRadius = 12f)
+                    } else {
+                        null
+                    },
                 ),
                 maxLines = 1,
                 primaryInk = primaryInk,
@@ -550,35 +561,51 @@ fun splitFileExtension(name: String): Pair<String, String> {
 }
 
 /**
- * A photo bleeding along the left of a list row, top to bottom, with the selection pill's corners
- * on that side; it fades out as the row gets selected ([fade] 0..1) to make way for the check.
+ * A photo along the left of a list row, top to bottom, with the selection pill's rounding: solid
+ * over the gutter, then fading out to the right under the start of the name. It fades out as the
+ * row gets selected ([fade] 0..1) to make way for the check.
  */
 private fun Modifier.sidePhoto(photo: ImageBitmap, fade: Float): Modifier = drawBehind {
     if (fade >= 1f) return@drawBehind
-    val w = 34.dp.toPx()
+    val w = minOf(SidePhotoWidth.toPx(), size.width)
     val h = size.height
     // Centre crop the image to the strip's proportions.
     val scale = maxOf(w / photo.width, h / photo.height)
-    val srcW = (w / scale).toInt().coerceAtMost(photo.width)
-    val srcH = (h / scale).toInt().coerceAtMost(photo.height)
+    val srcW = (w / scale).toInt().coerceIn(1, photo.width)
+    val srcH = (h / scale).toInt().coerceIn(1, photo.height)
     val strip = Path().apply {
-        addRoundRect(
-            RoundRect(
-                left = 0f, top = 0f, right = w, bottom = h,
-                topLeftCornerRadius = CornerRadius(16.dp.toPx()),
-                bottomLeftCornerRadius = CornerRadius(16.dp.toPx()),
-                topRightCornerRadius = CornerRadius(8.dp.toPx()),
-                bottomRightCornerRadius = CornerRadius(8.dp.toPx()),
-            ),
-        )
+        addRoundRect(RoundRect(0f, 0f, w, h, CornerRadius(16.dp.toPx())))
     }
+    val solid = SidePhotoSolid.toPx() / w
+    drawContext.canvas.saveLayer(Rect(0f, 0f, w, h), Paint())
     clipPath(strip) {
         drawImage(
             image = photo,
             srcOffset = IntOffset((photo.width - srcW) / 2, (photo.height - srcH) / 2),
             srcSize = IntSize(srcW, srcH),
-            dstSize = IntSize(w.toInt(), h.toInt()),
+            dstSize = IntSize(w.roundToInt(), h.roundToInt()),
             alpha = 1f - fade,
         )
     }
+    // Eases out: mostly gone where the name starts, so the letters sit on a hint of the picture.
+    val rest = 1f - solid
+    drawRect(
+        brush = Brush.horizontalGradient(
+            0f to Color.Black,
+            solid to Color.Black,
+            solid + rest * 0.3f to Color.Black.copy(alpha = 0.55f),
+            solid + rest * 0.6f to Color.Black.copy(alpha = 0.18f),
+            1f to Color.Transparent,
+            endX = w,
+        ),
+        size = Size(w, h),
+        blendMode = BlendMode.DstIn,
+    )
+    drawContext.canvas.restore()
 }
+
+/** The photo strip runs under the gutter and the first letters of the name... */
+private val SidePhotoWidth = 96.dp
+
+/** ...solid over the gutter, then fading out. */
+private val SidePhotoSolid = 26.dp

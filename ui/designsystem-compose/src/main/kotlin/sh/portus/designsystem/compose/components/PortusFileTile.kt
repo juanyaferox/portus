@@ -1,19 +1,11 @@
 package sh.portus.designsystem.compose.components
 
-import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.runtime.remember
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -25,14 +17,27 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -121,8 +126,8 @@ fun PortusFileTile(
             .background(if (isSelected) colors.accent else colors.surface)
             .padding(scale.padding),
     ) {
-        // A photo bleeds: it fills the number row and the glyph edge to edge, under them, and
-        // what sits on it gets a dark pill to stay legible.
+        // A photo bleeds: it fills the number row, the glyph and the gap above the name edge to
+        // edge, under them, and fades out before the name. What sits on it gets a pill.
         val onPhoto = thumbnail != null
         val onPhotoPill = if (onPhoto) {
             Modifier.background(colors.canvas.copy(alpha = 0.62f), RoundedCornerShape(6.dp)).padding(horizontal = 4.dp)
@@ -137,7 +142,7 @@ fun PortusFileTile(
                     contentDescription = null,
                     alignment = if (thumbnailFromTop) Alignment.TopCenter else Alignment.Center,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.matchParentSize(),
+                    modifier = Modifier.matchParentSize().fadeOut(PhotoFadeDown),
                 )
             }
             Column(if (onPhoto) Modifier.padding(start = scale.padding, end = scale.padding, top = scale.padding) else Modifier) {
@@ -184,11 +189,11 @@ fun PortusFileTile(
                     slashColor = slashColor,
                     patchColor = mutedInk.copy(alpha = 0.55f),
                     cornerCheck = isSelected && !showTop,
-                    )
+                )
+                Spacer(Modifier.height(8.dp))
             }
         }
 
-        Spacer(Modifier.height(8.dp))
         // Names and metadata line up across the grid: every name takes its two lines, bottom-anchored.
         PortusFileName(
             fullName = fullName,
@@ -289,6 +294,17 @@ private fun CellGlyph(
         }
     }
 }
+
+/** Opaque for the top half, then gone by the bottom edge. */
+private val PhotoFadeDown = Brush.verticalGradient(0f to Color.Black, 0.45f to Color.Black, 1f to Color.Transparent)
+
+/** Keeps the content only where [mask] is opaque, so it fades into whatever is behind it. */
+internal fun Modifier.fadeOut(mask: Brush): Modifier =
+    graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+        .drawWithContent {
+            drawContent()
+            drawRect(mask, blendMode = BlendMode.DstIn)
+        }
 
 /** Lets content draw [pad] beyond the left, right and top edges without taking more room. */
 private fun Modifier.bleedOut(pad: Dp): Modifier = layout { measurable, constraints ->

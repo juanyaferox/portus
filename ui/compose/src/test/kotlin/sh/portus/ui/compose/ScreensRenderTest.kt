@@ -407,13 +407,16 @@ class ScreensRenderTest {
         return base.copy(items = items, totalCount = items.size, selectionMode = true, selectedPaths = setOf("/srv/app.log"))
     }
 
-    /** A blue sky with a sun, saved where the browser reads thumbnails from. */
+    /**
+     * A blue sky with a low sun, saved where the browser reads thumbnails from. The sun stays off
+     * the middle column and the top band that the fade tests sample.
+     */
     private fun photoThumb(): String {
         val file = File(File(compose.activity.cacheDir, "test_thumbs").apply { mkdirs() }, "sky.webp")
         val bmp = Bitmap.createBitmap(240, 180, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         canvas.drawColor(android.graphics.Color.rgb(30, 64, 175))
-        canvas.drawCircle(170f, 52f, 26f, android.graphics.Paint().apply { color = android.graphics.Color.rgb(251, 191, 36) })
+        canvas.drawCircle(196f, 120f, 22f, android.graphics.Paint().apply { color = android.graphics.Color.rgb(251, 191, 36) })
         file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
         bmp.recycle()
         return file.absolutePath
@@ -452,6 +455,56 @@ class ScreensRenderTest {
         // photo.jpg shares its row with backup.tar.gz, deploy.sh and app.log.
         assertEquals(heightOf("app.log"), heightOf("photo.jpg"), 0.5f)
         assertEquals(topOf("app.log"), topOf("photo.jpg"), 0.5f)
+    }
+
+    /** The screen as drawn, to read pixels from. */
+    private fun drawnScreen(): Bitmap {
+        val root = compose.activity.window.decorView
+        return Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888).also { root.draw(Canvas(it)) }
+    }
+
+    /** How much bluer than red a pixel is: the test photo is a blue sky, the app's surfaces are grey. */
+    private fun Bitmap.blueness(x: Float, y: Float): Int {
+        val c = getPixel(x.toInt(), y.toInt())
+        return android.graphics.Color.blue(c) - android.graphics.Color.red(c)
+    }
+
+    private fun nameBounds(name: String) =
+        compose.onAllNodes(hasText(name), useUnmergedTree = true).onFirst().fetchSemanticsNode().boundsInRoot
+
+    /** The photo starts solid, ends gone, and never changes by much between two samples: a fade, not a cut. */
+    private fun assertFadesOut(profile: List<Int>) {
+        assertTrue("starts on the photo: $profile", profile.first() > 100)
+        assertTrue("ends clear of it: $profile", profile.last() < 15)
+        val steepest = profile.zipWithNext { a, b -> kotlin.math.abs(a - b) }.max()
+        assertTrue("no abrupt edge (steepest step $steepest): $profile", steepest < 30)
+    }
+
+    @Test
+    fun aPhotoFadesIntoItsCellBeforeTheName() {
+        renderWithPhoto("browser-grid-photo-fade", withPhoto(sampleBrowser(columns = 4)))
+        val screen = drawnScreen()
+        val cell = compose.onNode(hasText("photo.jpg", substring = true)).fetchSemanticsNode().boundsInRoot
+        val nameTop = nameBounds("photo.jpg").top
+        val dp = compose.density.density
+        // Down the middle of the cell, from its top edge to the name, every 2 dp.
+        val steps = ((nameTop - cell.top) / (2 * dp)).toInt()
+        assertFadesOut((1..steps).map { screen.blueness(cell.center.x, cell.top + it * 2 * dp) })
+    }
+
+    @Test
+    fun aListPhotoRunsUnderTheNameAndFadesOut() {
+        renderWithPhoto("browser-list-photo-fade", withPhoto(sampleBrowser(columns = 1)))
+        val screen = drawnScreen()
+        val row = compose.onNode(hasText("photo.jpg", substring = true)).fetchSemanticsNode().boundsInRoot
+        val dp = compose.density.density
+        // Along the top of the row, clear of the text, from inside the pill's rounded corner.
+        val pillLeft = row.left + 10 * dp
+        val y = row.top + 7 * dp
+        val profile = (4..50).map { screen.blueness(pillLeft + it * 2 * dp, y) }
+        assertFadesOut(profile)
+        val nameLeft = nameBounds("photo.jpg").left
+        assertTrue("it runs under the start of the name", screen.blueness(nameLeft + 6 * dp, y) > 40)
     }
 
     @Test
