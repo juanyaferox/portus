@@ -1,5 +1,7 @@
 package sh.portus.ui.compose.browser
 
+import sh.portus.designsystem.compose.components.PortusScreenSwitch
+import sh.portus.designsystem.compose.components.PortusAppear
 import sh.portus.designsystem.compose.components.topFadingEdge
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -161,15 +163,17 @@ fun BrowserScreen(
                 onPickFilesToUpload = onPickFilesToUpload,
             )
             BrowserDirectoryHero(state = state, onIntent = onIntent)
-            if (state.searchOpen) {
+            PortusAppear(visible = state.searchOpen) {
                 InlineSearchBar(
                     query = state.searchQuery,
                     onQueryChange = { onIntent(BrowserIntent.UpdateSearchQuery(it)) },
                     onClose = { onIntent(BrowserIntent.ClearSearch) },
                 )
             }
-            TransferStrip(state = transfers, onOpen = { onTransfersIntent(TransfersIntent.OpenSheet) })
-            transfers.pendingShare?.let { pending ->
+            PortusAppear(visible = transfers.summary != null) {
+                TransferStrip(state = transfers, onOpen = { onTransfersIntent(TransfersIntent.OpenSheet) })
+            }
+            PortusAppear(value = transfers.pendingShare) { pending ->
                 PendingShareBanner(
                     pending = pending,
                     destinationLabel = "${state.activeHostName ?: ""}:${state.currentPath}",
@@ -185,8 +189,8 @@ fun BrowserScreen(
         }
 
         // Clipboard paste banner
-        state.clipboard?.let { clip ->
-            if (state.canPasteHere) {
+        PortusAppear(value = state.clipboard?.takeIf { state.canPasteHere }) { clip ->
+            run {
                 val verb = if (clip.mode == ClipboardMode.MOVE) "mover" else "copiar"
                 PortusActionBanner(
                     text = "${countLabel(clip.paths.size, "elemento", "elementos")} para $verb aquí",
@@ -219,15 +223,24 @@ fun BrowserScreen(
                 onRefresh = { onIntent(BrowserIntent.Refresh) },
                 modifier = Modifier.fillMaxSize(),
             ) {
-                when {
-                    state.isLoading && state.items.isEmpty() -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = colors.accent)
+                // A new folder slides in from the side it was reached from; a new layout fades in place.
+                PortusScreenSwitch(
+                    targetState = state,
+                    contentKey = { it.currentPath to (it.gridColumns <= 1) },
+                    direction = { from, to -> to.currentPath.depth().compareTo(from.currentPath.depth()) },
+                    label = "folder",
+                    modifier = Modifier.fillMaxSize(),
+                ) { shown ->
+                    when {
+                        shown.isLoading && shown.items.isEmpty() -> {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = colors.accent)
+                            }
                         }
+                        shown.items.isEmpty() -> EmptyFolder(state = shown, onIntent = onIntent)
+                        shown.gridColumns <= 1 -> InstrumentFileList(state = shown, onIntent = onIntent)
+                        else -> FileGrid(state = shown, onIntent = onIntent)
                     }
-                    state.items.isEmpty() -> EmptyFolder(state = state, onIntent = onIntent)
-                    state.gridColumns <= 1 -> InstrumentFileList(state = state, onIntent = onIntent)
-                    else -> FileGrid(state = state, onIntent = onIntent)
                 }
             }
         }
@@ -793,6 +806,9 @@ private fun SelectionControls(state: BrowserState, onIntent: (BrowserIntent) -> 
         }
     }
 }
+
+/** Folder depth of a POSIX path: "/" = 0, "/srv" = 1, "/srv/app" = 2. */
+private fun String.depth(): Int = split('/').count { it.isNotEmpty() }
 
 private fun sortControlParts(sort: SortLabel): Pair<String, Boolean> = when (sort) {
     SortLabel.NAME_ASC -> "nombre" to true

@@ -1,5 +1,9 @@
 package sh.portus.ui.compose
 
+import androidx.compose.animation.EnterTransition
+import sh.portus.designsystem.compose.components.PortusMotion
+import sh.portus.designsystem.compose.components.PortusOverlay
+import sh.portus.designsystem.compose.components.PortusScreenSwitch
 import sh.portus.designsystem.compose.components.PortusDockKey
 import sh.portus.designsystem.compose.components.PortusDockCapsule
 import androidx.compose.foundation.layout.width
@@ -348,7 +352,13 @@ fun PortusAppRoot(
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.statusBars),
             ) {
-                when (activeTab) {
+                PortusScreenSwitch(
+                    targetState = activeTab,
+                    direction = { from, to -> to.ordinal.compareTo(from.ordinal) },
+                    label = "tab",
+                    modifier = Modifier.fillMaxSize(),
+                ) { tab ->
+                when (tab) {
                     PortusTab.HOSTS -> HostsScreen(
                         state = hostsState,
                         onIntent = hostsViewModel::dispatch,
@@ -371,10 +381,12 @@ fun PortusAppRoot(
                         appVersion = appVersion,
                     )
                 }
+                }
             }
 
             // One floating dock: navigation, or the selection actions in the same capsule.
-            if (viewerState.content == null) {
+            PortusOverlay(visible = viewerState.content == null, modifier = Modifier.align(Alignment.BottomCenter)) {
+              Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
                 PortusBottomFade(height = 132.dp, modifier = Modifier.align(Alignment.BottomCenter))
                 PortusBottomDock(
                     activeTab = activeTab,
@@ -398,9 +410,10 @@ fun PortusAppRoot(
                         .navigationBarsPadding()
                         .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                 )
+              }
             }
 
-            viewerState.content?.let { content ->
+            PortusOverlay(value = viewerState.content) { content ->
                 ViewerScreen(
                     content = content,
                     onIntent = viewerViewModel::dispatch,
@@ -454,7 +467,8 @@ fun PortusAppRoot(
                 )
             }
 
-            if (lockState.isLocked) {
+            // The lock covers at once (nothing may show through) and lifts away with a fade.
+            AnimatedVisibility(visible = lockState.isLocked, enter = EnterTransition.None, exit = fadeOut(PortusMotion.leave(220))) {
                 LockScreen(
                     state = lockState,
                     onUnlockRequest = requestUnlock,
