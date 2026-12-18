@@ -44,7 +44,9 @@ internal data class NameLayout(val lines: List<AnnotatedString>, val fadedHead: 
  * 1. It stays on one line if it fits.
  * 2. Otherwise the line is classed as snake_case, kebab-case, camelCase/PascalCase or none, and
  *    it breaks at the first "_", "-" or capital found going left from the last character that
- *    fits (no case: where the width ends). The extension is never split.
+ *    fits (no case: where the width ends), unless that leaves the first line under
+ *    [MIN_FIRST_LINE_RATIO] of the second, which breaks at the width too. The extension is
+ *    never split.
  * 3. If what is left still does not fit its line, its end fades out and the extension (or a
  *    folder's "/") stays pinned and visible at the right.
  * With [reserveLines] it always takes [maxLines] lines, anchored to the bottom.
@@ -112,6 +114,13 @@ private fun Modifier.fadeOutEnd(): Modifier = this
     }
 
 /**
+ * A case break is kept only if the first line is at least this fraction of the second line's
+ * width; a shorter first line ("my_" over a full line) looks lopsided, so the name breaks at the
+ * width instead.
+ */
+internal const val MIN_FIRST_LINE_RATIO = 0.5f
+
+/**
  * The layout rule behind [PortusFileName]. [tailStart] is where the part that must stay visible
  * begins (the extension, or a folder's "/"); [widthOf] measures one unwrapped line.
  */
@@ -139,10 +148,16 @@ internal fun layoutFileName(
             high = mid - 1
         }
     }
-    var breakAt = minOf(fit, tailStart).coerceAtLeast(1)
-    if (breakAt < tailStart) {
+    val widthBreak = minOf(fit, tailStart).coerceAtLeast(1)
+    var breakAt = widthBreak
+    if (widthBreak < tailStart) {
         val head = styled.text.substring(0, tailStart)
-        breakBefore(head, breakAt)?.let { breakAt = it }
+        breakBefore(head, widthBreak)?.let { caseBreak ->
+            // The second line prints at most one full width (it fades past that).
+            val firstWidth = widthOf(styled.subSequence(0, caseBreak))
+            val secondWidth = minOf(widthOf(styled.subSequence(caseBreak, styled.length)), width)
+            if (firstWidth >= MIN_FIRST_LINE_RATIO * secondWidth) breakAt = caseBreak
+        }
     }
     val line1 = styled.subSequence(0, breakAt)
     val rest = styled.subSequence(breakAt, styled.length)

@@ -358,7 +358,10 @@ class ScreensRenderTest {
     fun fileNamesBreakAtTheirCaseAndKeepTheExtension() {
         val base = sampleBrowser(columns = 4)
         val file = base.items.first { it.fullName == "deploy.sh" }
-        val names = listOf("docker-compose.yml", "my_backup_file_v2.tar.gz", "PortusAppRootScreen.kt", "abcdefghijklmnopqrstuvwxyz.txt")
+        val names = listOf(
+            "docker-compose.yml", "backup_2026_final.zip", "my_backup_file_v2.tar.gz",
+            "PortusAppRootScreen.kt", "abcdefghijklmnopqrstuvwxyz.txt",
+        )
         val items = names.map { file.copy(path = "/srv/$it", fullName = it, displayName = it) }
         render("browser-grid-names") {
             BrowserScreen(
@@ -372,7 +375,10 @@ class ScreensRenderTest {
         }
         // kebab-case breaks after the hyphen, snake_case after an underscore, PascalCase before a capital.
         assertEquals("docker-", printed("docker-compose.yml").lines().first())
-        assertTrue(printed("my_backup_file_v2.tar.gz").lines().first().endsWith("_"))
+        assertEquals("backup_", printed("backup_2026_final.zip").lines().first())
+        // A case break that leaves the first line under half the second is ignored: break at the width.
+        val myBackup = printed("my_backup_file_v2.tar.gz").lines().first()
+        assertTrue("first line '$myBackup' should not be the lopsided 'my_'", myBackup != "my_" && myBackup.startsWith("my_back"))
         assertTrue(printed("PortusAppRootScreen.kt").lines()[1].first().isUpperCase())
         // No case: breaks where the width ends; what does not fit fades before the extension.
         assertTrue(printed("abcdefghijklmnopqrstuvwxyz.txt").contains("[fade]"))
