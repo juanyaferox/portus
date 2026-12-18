@@ -22,6 +22,9 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
+import sh.portus.presentation.browser.SelectionThumbnails
+import sh.portus.presentation.settings.SettingsIntent
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertIsDisplayed
@@ -938,6 +941,71 @@ class ScreensRenderTest {
         }
         compose.onNodeWithText("Ajustes").assertIsDisplayed()
         compose.onNodeWithText("Elementos por fila").assertExists()
+    }
+
+    @Test
+    fun settingsLetImagesOrPdfsDropTheirThumbnails() {
+        val intents = mutableListOf<SettingsIntent>()
+        render("settings-thumbnails") {
+            SettingsScreen(
+                state = SettingsState(pdfThumbnails = false),
+                onIntent = { intents += it },
+                deviceAuthAvailable = true,
+                onToggleAppLock = {},
+                appVersion = "0.4.0",
+            )
+        }
+        // Scrolling waits for frames: let the clock run meanwhile.
+        compose.mainClock.autoAdvance = true
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("PDF"))
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText("Imágenes").performClick()
+        compose.onNodeWithText("PDF").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        assertEquals(
+            listOf<Any>(SettingsIntent.SetImageThumbnails(false), SettingsIntent.SetPdfThumbnails(true)),
+            intents.toList(),
+        )
+    }
+
+    @Test
+    fun theSelectionMenuRemovesOrBringsBackThumbnails() {
+        val intents = mutableListOf<sh.portus.presentation.browser.BrowserIntent>()
+        var offer by mutableStateOf<SelectionThumbnails?>(SelectionThumbnails.REMOVE)
+        val paths = listOf("/srv/photo.jpg", "/srv/app.log")
+        render("browser-selection-thumbnails") {
+            BrowserSelectionActionBar(
+                selectedCount = 2,
+                selectedPaths = paths,
+                selectionThumbnails = offer,
+                onIntent = { intents += it },
+            )
+        }
+        fun openMore() {
+            compose.onNodeWithText("MÁS").performClick()
+            compose.mainClock.advanceTimeBy(300)
+            compose.waitForIdle()
+        }
+        openMore()
+        compose.onNodeWithText("Quitar miniatura").assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(300)
+
+        offer = SelectionThumbnails.RESTORE
+        openMore()
+        compose.onNodeWithText("Mostrar miniatura").assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(300)
+
+        offer = null
+        openMore()
+        compose.onAllNodesWithText("Quitar miniatura").assertCountEquals(0)
+        compose.onAllNodesWithText("Mostrar miniatura").assertCountEquals(0)
+        assertEquals(
+            listOf<Any>(
+                sh.portus.presentation.browser.BrowserIntent.SetThumbnailsHidden(paths, hidden = true),
+                sh.portus.presentation.browser.BrowserIntent.SetThumbnailsHidden(paths, hidden = false),
+            ),
+            intents.toList(),
+        )
     }
 
     @Test

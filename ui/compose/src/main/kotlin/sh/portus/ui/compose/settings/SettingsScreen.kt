@@ -179,6 +179,34 @@ fun SettingsScreen(
                         onSelect = { onIntent(SettingsIntent.SetThumbnailPolicy(it)) },
                     )
                 }
+                Spacer(Modifier.height(10.dp))
+                // Off for every file of a kind; a single file loses its own from the selection menu.
+                val thumbnailsOn = state.thumbnailPolicy != ThumbnailPolicy.NEVER
+                SettingsCard {
+                    SettingSwitchRow(
+                        title = "Imágenes",
+                        subtitle = "JPG, PNG, WEBP, GIF, HEIC…",
+                        checked = state.imageThumbnails,
+                        onCheckedChange = { onIntent(SettingsIntent.SetImageThumbnails(it)) },
+                        enabled = thumbnailsOn,
+                    )
+                    RowDivider()
+                    SettingSwitchRow(
+                        title = "PDF",
+                        subtitle = "Primera página del documento",
+                        checked = state.pdfThumbnails,
+                        onCheckedChange = { onIntent(SettingsIntent.SetPdfThumbnails(it)) },
+                        enabled = thumbnailsOn,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Para quitar la de un archivo concreto: selecciónalo y elige «Quitar miniatura» en «más».",
+                    fontFamily = InstrumentSansFamily,
+                    fontSize = 12.sp,
+                    color = PortusThemeTokens.colors.textMuted,
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                )
             }
 
             item(key = "appearance") {

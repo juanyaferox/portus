@@ -410,6 +410,7 @@ fun PortusAppRoot(
                             selectedCount = browserState.selectedCount,
                             selectedPaths = browserState.selectedPaths.toList(),
                             singleSelectedItem = singleItem,
+                            selectionThumbnails = browserState.selectionThumbnails,
                             onIntent = browserViewModel::dispatch,
                         )
                     },

@@ -97,6 +97,7 @@ import sh.portus.presentation.browser.BrowserState
 import sh.portus.presentation.browser.ChmodEditorUi
 import sh.portus.presentation.browser.ClipboardMode
 import sh.portus.presentation.browser.FileItemUi
+import sh.portus.presentation.browser.SelectionThumbnails
 import sh.portus.presentation.common.FileVisualKind
 import sh.portus.presentation.browser.HostPickUi
 import sh.portus.presentation.common.SortLabel
@@ -947,6 +948,7 @@ fun BrowserSelectionActionBar(
     onIntent: (BrowserIntent) -> Unit,
     modifier: Modifier = Modifier,
     singleSelectedItem: FileItemUi? = null,
+    selectionThumbnails: SelectionThumbnails? = null,
 ) {
     val colors = PortusThemeTokens.colors
     val hasSelection = selectedCount > 0
@@ -1012,6 +1014,13 @@ fun BrowserSelectionActionBar(
                     BrowserMenuAction("Copiar ruta", PortusIcons.Copy) {
                         moreOpen = false
                         onIntent(BrowserIntent.CopyPath(singlePath))
+                    }
+                }
+                if (selectionThumbnails != null) {
+                    val remove = selectionThumbnails == SelectionThumbnails.REMOVE
+                    BrowserMenuAction(if (remove) "Quitar miniatura" else "Mostrar miniatura", PortusIcons.Image) {
+                        moreOpen = false
+                        onIntent(BrowserIntent.SetThumbnailsHidden(selectedPaths, hidden = remove))
                     }
                 }
             }
