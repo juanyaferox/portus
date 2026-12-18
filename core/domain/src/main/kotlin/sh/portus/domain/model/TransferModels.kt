@@ -1,0 +1,165 @@
+package sh.portus.domain.model
+
+@JvmInline
+value class TransferId(val value: String)
+
+enum class TransferPurpose {
+    /** Remote -> public `Descargas/Portus`. */
+    DOWNLOAD,
+
+    /** Remote -> private temporary cache, opened right away (in-app viewer or external app). */
+    OPEN_PREVIEW,
+
+    /** Local device content (SAF picker / share sheet) -> remote directory. */
+    UPLOAD,
+}
+
+/** What happens when an uploaded file name already exists in the destination directory. */
+enum class ConflictPolicy {
+    /** Atomically replace the existing remote file. */
+    OVERWRITE,
+
+    /** Keep the existing file and store the new one as `name (1).ext`. */
+    KEEP_BOTH,
+
+    /** Do not upload conflicting files at all (resolved while planning). */
+    SKIP,
+}
+
+/** Why a transfer is waiting before its next automatic attempt. */
+enum class RetryReason {
+    CONNECTION_LOST,
+    SERVER_UNREACHABLE,
+    WAITING_FOR_NETWORK,
+}
+
+sealed interface TransferOutcome {
+    data class SavedLocally(val localFile: LocalFileRef) : TransferOutcome
+    data class Uploaded(val remotePath: RemotePath, val sizeBytes: Long) : TransferOutcome
+}
+
+sealed interface TransferState {
+    data object Queued : TransferState
+
+    data class Running(
+        val bytesTransferred: Long,
+        val totalBytes: Long,
+        val bytesPerSecond: Long,
+    ) : TransferState
+
+    /** Interrupted by a transient failure; resumes automatically from the persisted bytes. */
+    data class Retrying(
+        val attempt: Int,
+        val maxAttempts: Int,
+        val nextAttemptAtEpochMillis: Long,
+        val reason: RetryReason,
+        val bytesTransferred: Long,
+        val totalBytes: Long,
+    ) : TransferState
+
+    /** Stopped on user request; keeps partial data so it can resume where it left off. */
+    data class Paused(
+        val bytesTransferred: Long,
+        val totalBytes: Long,
+    ) : TransferState
+
+    data class Completed(
+        val outcome: TransferOutcome,
+    ) : TransferState {
+        constructor(localFile: LocalFileRef) : this(TransferOutcome.SavedLocally(localFile))
+
+        val localFile: LocalFileRef? get() = (outcome as? TransferOutcome.SavedLocally)?.localFile
+    }
+
+    data class Failed(
+        val error: SftpError,
+    ) : TransferState
+
+    data object Cancelled : TransferState
+}
+
+data class TransferTask(
+    val id: TransferId,
+    val hostId: HostId,
+    val hostName: String,
+    /** Source path for downloads/previews, final destination path for uploads. */
+    val remotePath: RemotePath,
+    val fileName: String,
+    val purpose: TransferPurpose,
+    val state: TransferState,
+    val createdAtEpochMillis: Long,
+    /** Size known when the task was created (remote listing or local source); -1 when unknown. */
+    val sizeHintBytes: Long = -1L,
+    /** Upload-only: opaque reference to the local source (e.g. a `content://` URI). */
+    val localSourceRef: String? = null,
+    val conflictPolicy: ConflictPolicy = ConflictPolicy.KEEP_BOTH,
+) {
+    val isUpload: Boolean get() = purpose == TransferPurpose.UPLOAD
+
+    /** Queued, running or waiting to retry: keeps the background service alive. */
+    val isActive: Boolean
+        get() = state is TransferState.Queued || state is TransferState.Running || state is TransferState.Retrying
+
+    /** Active or paused: still has work left to do. */
+    val isUnfinished: Boolean get() = isActive || state is TransferState.Paused
+
+    val isFinished: Boolean
+        get() = state is TransferState.Completed || state is TransferState.Failed || state is TransferState.Cancelled
+
+    val bytesDone: Long
+        get() = when (val s = state) {
+            is TransferState.Running -> s.bytesTransferred
+            is TransferState.Retrying -> s.bytesTransferred
+            is TransferState.Paused -> s.bytesTransferred
+            else -> 0L
+        }
+
+    val bytesTotal: Long
+        get() = when (val s = state) {
+            is TransferState.Running -> s.totalBytes
+            is TransferState.Retrying -> s.totalBytes
+            is TransferState.Paused -> s.totalBytes
+            else -> sizeHintBytes
+        }
+
+    val progressFraction: Float?
+        get() = when (state) {
+            is TransferState.Running, is TransferState.Retrying, is TransferState.Paused -> {
+                val total = bytesTotal
+                if (total > 0L) {
+                    (bytesDone.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f)
+                } else {
+                    null
+                }
+            }
+            is TransferState.Completed -> 1f
+            else -> null
+        }
+}
+
+/** A local file the user picked or shared, already resolved to a display name and size. */
+data class LocalSourceInfo(
+    val ref: String,
+    val displayName: String,
+    val sizeBytes: Long,
+    val mimeType: String? = null,
+)
+
+data class PlannedUpload(
+    val source: LocalSourceInfo,
+    /** Sanitized remote file name (unique inside the batch). */
+    val remoteName: String,
+    val conflictsWithExisting: Boolean,
+    /** True when the existing remote entry is a directory: it can never be overwritten by a file. */
+    val conflictsWithDirectory: Boolean = false,
+)
+
+data class UploadPlan(
+    val hostId: HostId,
+    val destinationDir: RemotePath,
+    val items: List<PlannedUpload>,
+) {
+    val conflicts: List<PlannedUpload> get() = items.filter { it.conflictsWithExisting }
+    val hasConflicts: Boolean get() = items.any { it.conflictsWithExisting }
+    val totalBytes: Long get() = items.sumOf { it.source.sizeBytes.coerceAtLeast(0L) }
+}
