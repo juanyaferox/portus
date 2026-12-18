@@ -481,24 +481,34 @@ class ScreensRenderTest {
     }
 
     @Test
-    fun aPhotoEasesInBelowTheTopLineAndOutBeforeTheName() {
+    fun aPhotoStartsAsFarBelowTheTopLineAsTheLineIsFromTheTop() {
         renderWithPhoto("browser-grid-photo-fade", withPhoto(sampleBrowser(columns = 4)).copy(showItemIndex = false))
         val screen = drawnScreen()
         val cell = compose.onNode(hasText("photo.jpg", substring = true)).fetchSemanticsNode().boundsInRoot
-        val topLineBottom = nameBounds("8.4 MB").bottom
+        val line = nameBounds("8.4 MB")
         val nameTop = nameBounds("photo.jpg").top
         val dp = compose.density.density
-        fun column(from: Float, to: Float) = (0..((to - from) / (2 * dp)).toInt()).map { screen.blueness(cell.center.x, from + it * 2 * dp) }
+        fun column(from: Float, to: Float) = (0..((to - from) / dp).toInt()).map { screen.blueness(cell.center.x, from + it * dp) }
 
         // The size sits on the cell's own dark background, like in any other cell: no photo, no pill.
-        val band = column(cell.top + 2 * dp, topLineBottom)
+        val band = column(cell.top + 2 * dp, line.bottom)
         assertTrue("no photo behind the top line: $band", band.all { it < 10 })
-        // Below it the photo eases in and, before the name, eases out again: no abrupt edge either way.
-        val photo = column(topLineBottom, nameTop)
-        assertTrue("the photo shows in between: $photo", photo.max() > 100)
-        assertTrue("it starts and ends on the cell: $photo", photo.first() < 15 && photo.last() < 15)
+
+        // Below it, every 1 dp down to the name: the photo eases in, shows, and eases out again.
+        val photo = column(line.bottom, nameTop)
+        val full = photo.max()
+        assertTrue("the photo shows in between: $photo", full > 100)
+        assertTrue("it ends on the cell: $photo", photo.last() < 15)
         val steepest = photo.zipWithNext { x, y -> kotlin.math.abs(x - y) }.max()
-        assertTrue("no abrupt edge (steepest step $steepest): $photo", steepest < 30)
+        assertTrue("a fade, not a cut (steepest 1 dp step $steepest): $photo", steepest < 40)
+
+        // Half faded in as far below the line as the line is below the top edge...
+        val half = photo.indexOfFirst { it >= full / 2 }
+        assertEquals("gap below the size (dp)", (line.top - cell.top) / dp, half.toFloat(), 2f)
+        // ...and the fade itself is short: from barely there to almost solid within 10 dp.
+        val from = photo.indexOfFirst { it >= full * 0.05f }
+        val to = photo.indexOfFirst { it >= full * 0.95f }
+        assertTrue("fade in takes ${to - from} dp: $photo", to - from <= 10)
     }
 
     @Test
