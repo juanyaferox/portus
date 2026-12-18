@@ -1,0 +1,213 @@
+package sh.portus.domain.service
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import sh.portus.domain.model.ByteRangeSet
+import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.TransferState
+import sh.portus.domain.port.outbound.RandomAccessSink
+import java.io.OutputStream
+
+/**
+ * Automatic retry rules for transfers interrupted by transient network failures.
+ * Delays grow exponentially (1 s, 2 s, 4 s ... capped) and the wait is extended while the
+ * device is offline, so a Wi-Fi -> mobile switch or a VPN reconnect does not lose progress.
+ */
+data class RetryPolicy(
+    val maxRetries: Int = 8,
+    val baseDelayMillis: Long = 1_000L,
+    val maxDelayMillis: Long = 30_000L,
+    val maxOfflineWaitMillis: Long = 10L * 60_000L,
+    val networkSettleMillis: Long = 750L,
+) {
+    /** Delay before retry number [retryNumber] (1-based). */
+    fun delayForRetry(retryNumber: Int): Long {
+        val shift = (retryNumber - 1).coerceIn(0, 16)
+        return (baseDelayMillis shl shift).coerceAtMost(maxDelayMillis)
+    }
+
+    fun isRetryable(error: SftpError): Boolean =
+        error is SftpError.Disconnected || error is SftpError.Unreachable
+}
+
+/**
+ * Fair (FIFO) counting semaphore whose limit can change at runtime, so the
+ * "simultaneous transfers" preference applies immediately to queued work.
+ */
+internal class AdjustablePermits(initialLimit: Int) {
+    private val lock = Any()
+    private var limit = initialLimit.coerceAtLeast(1)
+    private var used = 0
+    private val waiters = ArrayDeque<CompletableDeferred<Unit>>()
+
+    suspend fun acquire() {
+        val waiter: CompletableDeferred<Unit>
+        synchronized(lock) {
+            if (used < limit && waiters.isEmpty()) {
+                used++
+                return
+            }
+            waiter = CompletableDeferred()
+            waiters.addLast(waiter)
+        }
+        try {
+            waiter.await()
+        } catch (ce: CancellationException) {
+            synchronized(lock) {
+                if (!waiters.remove(waiter)) {
+                    // The permit was granted while we were being cancelled: hand it back.
+                    used--
+                    dispatchLocked()
+                }
+            }
+            throw ce
+        }
+    }
+
+    fun release() {
+        synchronized(lock) {
+            used = (used - 1).coerceAtLeast(0)
+            dispatchLocked()
+        }
+    }
+
+    fun setLimit(newLimit: Int) {
+        synchronized(lock) {
+            limit = newLimit.coerceAtLeast(1)
+            dispatchLocked()
+        }
+    }
+
+    val inUse: Int get() = synchronized(lock) { used }
+
+    private fun dispatchLocked() {
+        while (used < limit && waiters.isNotEmpty()) {
+            val next = waiters.removeFirst()
+            used++
+            next.complete(Unit)
+        }
+    }
+}
+
+/** Tracks whether one transfer currently holds a concurrency permit. */
+internal class PermitLease(
+    private val permits: AdjustablePermits,
+    private val enabled: Boolean,
+) {
+    @Volatile
+    private var held = false
+
+    suspend fun acquire() {
+        if (!enabled || held) return
+        permits.acquire()
+        held = true
+    }
+
+    fun release() {
+        if (!enabled || !held) return
+        held = false
+        permits.release()
+    }
+}
+
+/**
+ * Sliding-window (1.5 s) throughput tracker. Each attempt starts a fresh window so the speed
+ * shown after a resume is not inflated by bytes persisted in previous attempts.
+ */
+internal class TransferProgressTracker(
+    private val throttleMs: Long,
+    private val onEmit: (TransferState.Running) -> Unit,
+) {
+    private val windowNanos = 1_500_000_000L
+    private val sampleTimes = ArrayDeque<Long>()
+    private val sampleBytes = ArrayDeque<Long>()
+    private var lastEmitAtNanos = 0L
+    private var maxBytesSeen = 0L
+    private var lastKnownTotal = -1L
+
+    @Synchronized
+    fun startAttempt(baseBytes: Long, knownTotal: Long) {
+        sampleTimes.clear()
+        sampleBytes.clear()
+        lastEmitAtNanos = 0L
+        maxBytesSeen = baseBytes.coerceAtLeast(0L)
+        if (knownTotal > 0L) lastKnownTotal = knownTotal
+    }
+
+    @Synchronized
+    fun currentBytes(): Long = maxBytesSeen
+
+    @Synchronized
+    fun currentTotal(): Long = lastKnownTotal
+
+    @Synchronized
+    fun onProgress(transferred: Long, total: Long) {
+        val bytes = maxOf(maxBytesSeen, transferred)
+        maxBytesSeen = bytes
+        if (total > 0L) lastKnownTotal = total
+        val effectiveTotal = lastKnownTotal
+
+        val now = System.nanoTime()
+        val elapsedSinceLastMs = (now - lastEmitAtNanos) / 1_000_000L
+        val isFinal = effectiveTotal > 0L && bytes >= effectiveTotal
+        if (lastEmitAtNanos != 0L && elapsedSinceLastMs < throttleMs && !isFinal) return
+        lastEmitAtNanos = now
+
+        sampleTimes.addLast(now)
+        sampleBytes.addLast(bytes)
+        while (sampleTimes.size > 2 && now - sampleTimes.first() > windowNanos) {
+            sampleTimes.removeFirst()
+            sampleBytes.removeFirst()
+        }
+
+        val bps = if (sampleTimes.size >= 2) {
+            val dt = (sampleTimes.last() - sampleTimes.first()).coerceAtLeast(1_000_000L)
+            val db = (sampleBytes.last() - sampleBytes.first()).coerceAtLeast(0L)
+            ((db * 1_000_000_000.0) / dt).toLong()
+        } else {
+            0L
+        }
+
+        onEmit(
+            TransferState.Running(
+                bytesTransferred = bytes,
+                totalBytes = effectiveTotal.coerceAtLeast(0L),
+                bytesPerSecond = bps.coerceAtLeast(0L),
+            ),
+        )
+    }
+}
+
+/**
+ * Records every successfully persisted span so an interrupted parallel download
+ * can resume by requesting only the missing bytes.
+ */
+internal class TrackingRandomAccessSink(
+    private val delegate: RandomAccessSink,
+    private val persisted: ByteRangeSet,
+) : RandomAccessSink {
+    override fun writeAt(fileOffset: Long, data: ByteArray, dataOffset: Int, length: Int) {
+        delegate.writeAt(fileOffset, data, dataOffset, length)
+        persisted.add(fileOffset, length.toLong())
+    }
+
+    override fun flush() = delegate.flush()
+}
+
+internal class CountingOutputStream(private val delegate: OutputStream) : OutputStream() {
+    @Volatile
+    var count: Long = 0L
+        private set
+
+    override fun write(b: Int) {
+        delegate.write(b)
+        count += 1
+    }
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        delegate.write(b, off, len)
+        count += len
+    }
+
+    override fun flush() = delegate.flush()
+}

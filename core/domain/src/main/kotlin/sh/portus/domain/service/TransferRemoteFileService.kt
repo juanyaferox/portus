@@ -1,0 +1,964 @@
+package sh.portus.domain.service
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import sh.portus.domain.model.ByteRangeSet
+import sh.portus.domain.model.ConflictPolicy
+import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FileKindClassifier
+import sh.portus.domain.model.HostId
+import sh.portus.domain.model.LocalFileRef
+import sh.portus.domain.model.LocalSourceInfo
+import sh.portus.domain.model.PlannedUpload
+import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.RetryReason
+import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.TransferId
+import sh.portus.domain.model.TransferOutcome
+import sh.portus.domain.model.TransferPurpose
+import sh.portus.domain.model.TransferState
+import sh.portus.domain.model.TransferTask
+import sh.portus.domain.model.UploadPlan
+import sh.portus.domain.port.inbound.OpenReadyEvent
+import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
+import sh.portus.domain.port.outbound.AlwaysOnlineNetworkMonitor
+import sh.portus.domain.port.outbound.ClockPort
+import sh.portus.domain.port.outbound.DispatcherProvider
+import sh.portus.domain.port.outbound.IdGenerator
+import sh.portus.domain.port.outbound.LocalFileGateway
+import sh.portus.domain.port.outbound.LocalSourceGateway
+import sh.portus.domain.port.outbound.NetworkMonitor
+import sh.portus.domain.port.outbound.NoLocalSourceGateway
+import sh.portus.domain.port.outbound.NoOpTransferBackgroundBridge
+import sh.portus.domain.port.outbound.PreferencesRepository
+import sh.portus.domain.port.outbound.RandomAccessSink
+import sh.portus.domain.port.outbound.SftpSession
+import sh.portus.domain.port.outbound.TransferBackgroundBridge
+import sh.portus.domain.port.outbound.UploadSource
+import java.io.OutputStream
+import java.util.concurrent.ConcurrentHashMap
+
+object MimeTypeResolver {
+    fun resolve(fileName: String): String {
+        val ext = FileKindClassifier.extensionOf(fileName)
+        return when (ext) {
+            "txt", "md", "log", "out", "err", "csv",
+            "conf", "cfg", "ini", "properties", "service", "inc", "nginx", "env",
+            "yml", "yaml", "toml", "json", "xml",
+            "sh", "bash", "zsh", "fish",
+            "kt", "kts", "java", "rs", "go", "py", "js", "ts", "tsx", "jsx",
+            "c", "h", "cpp", "hpp", "cs", "rb", "php", "swift", "sql", "html", "css",
+            "gradle", "pem", "pub", "crt",
+            -> "text/plain"
+
+            "pdf" -> "application/pdf"
+
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "svg" -> "image/svg+xml"
+            "bmp" -> "image/bmp"
+            "avif" -> "image/avif"
+            "heic" -> "image/heic"
+            "heif" -> "image/heif"
+
+            "mp3" -> "audio/mpeg"
+            "flac" -> "audio/flac"
+            "wav" -> "audio/wav"
+            "ogg", "opus" -> "audio/ogg"
+            "m4a" -> "audio/mp4"
+
+            "mp4" -> "video/mp4"
+            "mkv" -> "video/x-matroska"
+            "webm" -> "video/webm"
+            "mov" -> "video/quicktime"
+            "avi" -> "video/x-msvideo"
+
+            "zip" -> "application/zip"
+            "gz", "tgz" -> "application/gzip"
+            "tar" -> "application/x-tar"
+            "7z" -> "application/x-7z-compressed"
+            "rar" -> "application/vnd.rar"
+            "apk" -> "application/vnd.android.package-archive"
+
+            else -> "application/octet-stream"
+        }
+    }
+}
+
+/**
+ * Application-scoped transfer engine (downloads, previews and uploads).
+ *
+ * - Survives Activity/ViewModel backgrounding (bridged to an Android ForegroundService).
+ * - Runs up to N transfers at once (adjustable at runtime); previews always start immediately.
+ * - Automatic retries for transient failures that **resume** instead of restarting:
+ *   downloads track every persisted byte span, uploads continue from the remote temp file size.
+ * - Pause / resume / retry / cancel per transfer, per host or globally.
+ * - Uploads land in a hidden temp file and are renamed atomically when complete, so a half
+ *   written file never replaces a good one.
+ */
+class TransferRemoteFileService(
+    private val coordinator: SessionCoordinator,
+    private val localFileGateway: LocalFileGateway,
+    private val clock: ClockPort,
+    private val idGenerator: IdGenerator,
+    private val dispatchers: DispatcherProvider,
+    private val backgroundBridge: TransferBackgroundBridge = NoOpTransferBackgroundBridge,
+    maxConcurrentTransfers: Int = DEFAULT_MAX_CONCURRENT,
+    private val managerScope: CoroutineScope = CoroutineScope(SupervisorJob() + dispatchers.io),
+    private val localSourceGateway: LocalSourceGateway = NoLocalSourceGateway,
+    private val networkMonitor: NetworkMonitor = AlwaysOnlineNetworkMonitor,
+    preferences: PreferencesRepository? = null,
+    private val retryPolicy: RetryPolicy = RetryPolicy(),
+) : TransferRemoteFileUseCase {
+
+    private enum class Signal { RUN, PAUSE, CANCEL }
+
+    private class TaskControl {
+        val signal = MutableStateFlow(Signal.RUN)
+        val isCancelled: Boolean get() = signal.value == Signal.CANCEL
+        val isPaused: Boolean get() = signal.value == Signal.PAUSE
+        val isInterrupted: Boolean get() = signal.value != Signal.RUN
+    }
+
+    private enum class WaitOutcome { READY, PAUSED, CANCELLED, GAVE_UP }
+
+    private val permits = AdjustablePermits(maxConcurrentTransfers)
+    private val controls = ConcurrentHashMap<TransferId, TaskControl>()
+    private val jobs = ConcurrentHashMap<TransferId, Job>()
+    private val uploadSources = ConcurrentHashMap<TransferId, UploadSource>()
+
+    @Volatile
+    private var autoRetry: Boolean = true
+
+    private val _tasks = MutableStateFlow<List<TransferTask>>(emptyList())
+    override val tasks: StateFlow<List<TransferTask>> = _tasks.asStateFlow()
+
+    private val _openReadyEvents = MutableSharedFlow<OpenReadyEvent>(extraBufferCapacity = 16)
+    override val openReadyEvents: SharedFlow<OpenReadyEvent> = _openReadyEvents.asSharedFlow()
+
+    override val downloadsDisplayLabel: String
+        get() = localFileGateway.downloadsDisplayLabel
+
+    init {
+        managerScope.launch {
+            coordinator.explicitDisconnects.collect { hostId -> cancelTransfersForHost(hostId) }
+        }
+        if (preferences != null) {
+            managerScope.launch {
+                preferences.observePreferences().collect { prefs ->
+                    permits.setLimit(prefs.maxConcurrentTransfers.value)
+                    autoRetry = prefs.autoRetryTransfers
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Enqueue
+    // ---------------------------------------------------------------------------------------------
+
+    override suspend fun enqueueOpenFile(
+        hostId: HostId,
+        path: RemotePath,
+        sizeHintBytes: Long,
+    ): DomainResult<TransferId, SftpError> {
+        val id = enqueueTask(
+            newTask(
+                hostId = hostId,
+                remotePath = path,
+                purpose = TransferPurpose.OPEN_PREVIEW,
+                sizeHintBytes = sizeHintBytes,
+            ),
+        )
+        return DomainResult.ok(id)
+    }
+
+    override suspend fun enqueueDownloads(
+        hostId: HostId,
+        paths: List<RemotePath>,
+    ): DomainResult<Int, SftpError> {
+        if (paths.isEmpty()) return DomainResult.ok(0)
+
+        val collected = coordinator.withActiveSession(hostId) { session ->
+            val files = mutableListOf<Pair<RemotePath, Long>>()
+            val visitedDirs = mutableSetOf<RemotePath>()
+            for (path in paths) {
+                when (val res = collectFilesRecursive(session, path, visitedDirs, files)) {
+                    is DomainResult.Failure -> return@withActiveSession res
+                    is DomainResult.Success -> Unit
+                }
+            }
+            DomainResult.ok(files)
+        }
+
+        val filesToDownload = when (collected) {
+            is DomainResult.Failure -> return collected
+            is DomainResult.Success -> collected.value
+        }
+
+        for ((filePath, size) in filesToDownload) {
+            enqueueTask(
+                newTask(
+                    hostId = hostId,
+                    remotePath = filePath,
+                    purpose = TransferPurpose.DOWNLOAD,
+                    sizeHintBytes = size,
+                ),
+            )
+        }
+        return DomainResult.ok(filesToDownload.size)
+    }
+
+    override suspend fun describeLocalSources(refs: List<String>): List<LocalSourceInfo> =
+        if (refs.isEmpty()) emptyList() else localSourceGateway.describe(refs)
+
+    override suspend fun planUpload(
+        hostId: HostId,
+        destinationDir: RemotePath,
+        refs: List<String>,
+    ): DomainResult<UploadPlan, SftpError> {
+        if (refs.isEmpty()) return DomainResult.err(SftpError.InvalidPath("(sin archivos)"))
+        val sources = localSourceGateway.describe(refs)
+        if (sources.isEmpty()) {
+            return DomainResult.err(SftpError.Unknown("No se pudo leer ninguno de los archivos seleccionados"))
+        }
+
+        val listing = coordinator.withActiveSession(hostId) { session -> session.listDirectory(destinationDir) }
+        val existing = when (listing) {
+            is DomainResult.Failure -> return listing
+            is DomainResult.Success -> listing.value.associateBy { it.name }
+        }
+
+        val usedNames = HashSet<String>()
+        val items = sources.map { info ->
+            val clean = sanitizeRemoteName(info.displayName)
+            val name = uniqueName(clean) { candidate -> candidate in usedNames }
+            usedNames += name
+            val clash = existing[name]
+            PlannedUpload(
+                source = info,
+                remoteName = name,
+                conflictsWithExisting = clash != null,
+                conflictsWithDirectory = clash?.isNavigableDirectory == true,
+            )
+        }
+        return DomainResult.ok(UploadPlan(hostId, destinationDir, items))
+    }
+
+    override suspend fun enqueueUploads(
+        plan: UploadPlan,
+        policy: ConflictPolicy,
+    ): DomainResult<Int, SftpError> {
+        var enqueued = 0
+        var lastError: SftpError? = null
+        for (item in plan.items) {
+            if (item.conflictsWithExisting && policy == ConflictPolicy.SKIP) continue
+            val itemPolicy = when {
+                item.conflictsWithDirectory -> ConflictPolicy.KEEP_BOTH
+                item.conflictsWithExisting -> policy
+                // If a file with that name appears while uploading, never clobber it.
+                else -> ConflictPolicy.KEEP_BOTH
+            }
+            val source = when (val opened = localSourceGateway.open(item.source.ref)) {
+                is DomainResult.Failure -> {
+                    lastError = opened.error
+                    continue
+                }
+                is DomainResult.Success -> opened.value
+            }
+            val sizeHint = if (source.sizeBytes >= 0L) source.sizeBytes else item.source.sizeBytes
+            enqueueTask(
+                newTask(
+                    hostId = plan.hostId,
+                    remotePath = plan.destinationDir.resolve(item.remoteName),
+                    purpose = TransferPurpose.UPLOAD,
+                    sizeHintBytes = sizeHint,
+                    localSourceRef = item.source.ref,
+                    conflictPolicy = itemPolicy,
+                ),
+                uploadSource = source,
+            )
+            enqueued++
+        }
+        val error = lastError
+        return if (enqueued == 0 && error != null) DomainResult.err(error) else DomainResult.ok(enqueued)
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Control
+    // ---------------------------------------------------------------------------------------------
+
+    override fun pauseTransfer(transferId: TransferId) {
+        controls[transferId]?.signal?.compareAndSet(Signal.RUN, Signal.PAUSE)
+    }
+
+    override fun resumeTransfer(transferId: TransferId) {
+        controls[transferId]?.signal?.compareAndSet(Signal.PAUSE, Signal.RUN)
+    }
+
+    override fun pauseAll() {
+        _tasks.value.filter { it.isActive && it.purpose != TransferPurpose.OPEN_PREVIEW }
+            .forEach { pauseTransfer(it.id) }
+    }
+
+    override fun resumeAll() {
+        _tasks.value.filter { it.state is TransferState.Paused }.forEach { resumeTransfer(it.id) }
+    }
+
+    override fun retryTransfer(transferId: TransferId) {
+        val task = taskById(transferId) ?: return
+        if (task.state !is TransferState.Failed && task.state !is TransferState.Cancelled) return
+        if (jobs.containsKey(transferId)) return
+        managerScope.launch(dispatchers.io) {
+            var source: UploadSource? = null
+            if (task.isUpload) {
+                val ref = task.localSourceRef
+                if (ref == null) {
+                    updateTaskState(transferId, TransferState.Failed(SftpError.Unknown("Origen local no disponible")))
+                    return@launch
+                }
+                source = when (val opened = localSourceGateway.open(ref)) {
+                    is DomainResult.Failure -> {
+                        updateTaskState(transferId, TransferState.Failed(opened.error))
+                        return@launch
+                    }
+                    is DomainResult.Success -> opened.value
+                }
+            }
+            val control = TaskControl()
+            controls[transferId] = control
+            source?.let { uploadSources[transferId] = it }
+            updateTaskState(transferId, TransferState.Queued)
+            notifyBridgeActive()
+            launchJob(transferId, control)
+        }
+    }
+
+    override fun cancelTransfer(transferId: TransferId) {
+        controls[transferId]?.signal?.value = Signal.CANCEL
+        jobs[transferId]?.cancel()
+        updateTaskStateIf(transferId, TransferState.Cancelled) { it.isUnfinished }
+        notifyBridgeActive()
+    }
+
+    override fun cancelAllActive() {
+        _tasks.value.filter { it.isUnfinished }.forEach { cancelTransfer(it.id) }
+    }
+
+    override fun cancelTransfersForHost(hostId: HostId) {
+        _tasks.value.filter { it.hostId == hostId && it.isUnfinished }.forEach { cancelTransfer(it.id) }
+    }
+
+    override fun clearFinished() {
+        _tasks.update { list -> list.filterNot { it.isFinished } }
+    }
+
+    override fun dismissTransfer(transferId: TransferId) {
+        _tasks.update { list -> list.filterNot { it.id == transferId && it.isFinished } }
+    }
+
+    override fun notifyLocalFileOpened(localFilePath: String) {
+        backgroundBridge.onLocalFileOpened(localFilePath)
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Execution
+    // ---------------------------------------------------------------------------------------------
+
+    private fun newTask(
+        hostId: HostId,
+        remotePath: RemotePath,
+        purpose: TransferPurpose,
+        sizeHintBytes: Long,
+        localSourceRef: String? = null,
+        conflictPolicy: ConflictPolicy = ConflictPolicy.KEEP_BOTH,
+    ): TransferTask = TransferTask(
+        id = TransferId(idGenerator.nextId()),
+        hostId = hostId,
+        hostName = coordinator.sessions.value[hostId]?.hostName ?: hostId.value,
+        remotePath = remotePath,
+        fileName = remotePath.name,
+        purpose = purpose,
+        state = TransferState.Queued,
+        createdAtEpochMillis = clock.nowEpochMillis(),
+        sizeHintBytes = sizeHintBytes,
+        localSourceRef = localSourceRef,
+        conflictPolicy = conflictPolicy,
+    )
+
+    private fun enqueueTask(task: TransferTask, uploadSource: UploadSource? = null): TransferId {
+        val control = TaskControl()
+        controls[task.id] = control
+        uploadSource?.let { uploadSources[task.id] = it }
+        _tasks.update { current -> listOf(task) + current }
+        notifyBridgeActive()
+        launchJob(task.id, control)
+        return task.id
+    }
+
+    private fun launchJob(id: TransferId, control: TaskControl) {
+        // The source opened for this run only: a later retry opens (and owns) its own.
+        val ownSource = uploadSources[id]
+        // LAZY + register-then-start: the job can never finish before it is tracked in [jobs].
+        val job = managerScope.launch(dispatchers.io, start = CoroutineStart.LAZY) {
+            try {
+                runTask(id, control)
+            } catch (ce: CancellationException) {
+                updateTaskStateIf(id, TransferState.Cancelled) { it.isUnfinished }
+                throw ce
+            } finally {
+                controls.remove(id, control)
+                if (ownSource != null) {
+                    uploadSources.remove(id, ownSource)
+                    runCatching { ownSource.close() }
+                }
+                val self = currentCoroutineContext()[Job]
+                if (self != null) jobs.remove(id, self)
+                notifyBridgeActive()
+            }
+        }
+        jobs[id] = job
+        job.start()
+    }
+
+    private suspend fun runTask(id: TransferId, control: TaskControl) {
+        val task = taskById(id) ?: return
+        val lease = PermitLease(permits, enabled = task.purpose != TransferPurpose.OPEN_PREVIEW)
+        try {
+            lease.acquire()
+            if (control.isCancelled) {
+                updateTaskState(id, TransferState.Cancelled)
+                return
+            }
+            if (task.isUpload) {
+                finishUpload(task, control, runUpload(task, control, lease))
+            } else {
+                finishDownload(task, control, runDownload(task, control, lease))
+            }
+        } finally {
+            lease.release()
+        }
+    }
+
+    /**
+     * Shared attempt loop: runs [attempt] until it succeeds, the error is permanent, retries are
+     * exhausted or the user cancels. Pauses release the concurrency permit while waiting.
+     */
+    private suspend fun <T> runAttempts(
+        task: TransferTask,
+        control: TaskControl,
+        lease: PermitLease,
+        tracker: TransferProgressTracker,
+        attempt: suspend () -> DomainResult<T, SftpError>,
+    ): DomainResult<T, SftpError> {
+        var retries = 0
+        var spuriousCancels = 0
+        while (true) {
+            when (control.signal.value) {
+                Signal.CANCEL -> return DomainResult.err(SftpError.Cancelled)
+                Signal.PAUSE -> {
+                    if (awaitResume(task, control, lease, tracker) == WaitOutcome.CANCELLED) {
+                        return DomainResult.err(SftpError.Cancelled)
+                    }
+                    continue
+                }
+                Signal.RUN -> Unit
+            }
+
+            updateTaskState(
+                task.id,
+                TransferState.Running(tracker.currentBytes(), tracker.currentTotal().coerceAtLeast(0L), 0L),
+            )
+            notifyBridgeActive()
+
+            val result = attempt()
+            if (result is DomainResult.Success) return result
+            val error = (result as DomainResult.Failure).error
+
+            when {
+                control.isCancelled -> return DomainResult.err(SftpError.Cancelled)
+                control.isPaused -> continue
+                // Paused and resumed before the engine noticed: just start a new attempt.
+                error is SftpError.Cancelled -> if (++spuriousCancels <= 3) continue else return result
+                !autoRetry || !retryPolicy.isRetryable(error) || retries >= retryPolicy.maxRetries -> return result
+            }
+
+            retries++
+            when (awaitRetry(task, control, lease, tracker, retries, error)) {
+                WaitOutcome.READY, WaitOutcome.PAUSED -> Unit
+                WaitOutcome.CANCELLED -> return DomainResult.err(SftpError.Cancelled)
+                WaitOutcome.GAVE_UP -> return DomainResult.err(
+                    SftpError.Disconnected("Sin conexión de red durante demasiado tiempo"),
+                )
+            }
+        }
+    }
+
+    private suspend fun awaitResume(
+        task: TransferTask,
+        control: TaskControl,
+        lease: PermitLease,
+        tracker: TransferProgressTracker,
+    ): WaitOutcome {
+        lease.release()
+        updateTaskState(
+            task.id,
+            TransferState.Paused(tracker.currentBytes(), tracker.currentTotal().coerceAtLeast(0L)),
+        )
+        notifyBridgeActive()
+        val signal = control.signal.first { it != Signal.PAUSE }
+        if (signal == Signal.CANCEL) return WaitOutcome.CANCELLED
+        updateTaskState(task.id, TransferState.Queued)
+        notifyBridgeActive()
+        lease.acquire()
+        return if (control.isCancelled) WaitOutcome.CANCELLED else WaitOutcome.READY
+    }
+
+    private suspend fun awaitRetry(
+        task: TransferTask,
+        control: TaskControl,
+        lease: PermitLease,
+        tracker: TransferProgressTracker,
+        retryNumber: Int,
+        error: SftpError,
+    ): WaitOutcome {
+        lease.release()
+        val done = tracker.currentBytes()
+        val total = tracker.currentTotal().coerceAtLeast(0L)
+
+        fun showRetrying(reason: RetryReason, nextAt: Long) {
+            updateTaskState(
+                task.id,
+                TransferState.Retrying(
+                    attempt = retryNumber,
+                    maxAttempts = retryPolicy.maxRetries,
+                    nextAttemptAtEpochMillis = nextAt,
+                    reason = reason,
+                    bytesTransferred = done,
+                    totalBytes = total,
+                ),
+            )
+            notifyBridgeActive()
+        }
+
+        if (!networkMonitor.status.value.isOnline) {
+            showRetrying(RetryReason.WAITING_FOR_NETWORK, 0L)
+            val outcome = withTimeoutOrNull(retryPolicy.maxOfflineWaitMillis) {
+                combine(networkMonitor.status, control.signal) { status, signal -> status.isOnline to signal }
+                    .first { (online, signal) -> online || signal != Signal.RUN }
+            } ?: return WaitOutcome.GAVE_UP
+            when (outcome.second) {
+                Signal.CANCEL -> return WaitOutcome.CANCELLED
+                Signal.PAUSE -> return WaitOutcome.PAUSED
+                Signal.RUN -> Unit
+            }
+            if (interruptibleDelay(control, retryPolicy.networkSettleMillis)) {
+                return if (control.isCancelled) WaitOutcome.CANCELLED else WaitOutcome.PAUSED
+            }
+        } else {
+            val delayMs = retryPolicy.delayForRetry(retryNumber)
+            val reason = if (error is SftpError.Unreachable) RetryReason.SERVER_UNREACHABLE else RetryReason.CONNECTION_LOST
+            showRetrying(reason, clock.nowEpochMillis() + delayMs)
+            if (interruptibleDelay(control, delayMs)) {
+                return if (control.isCancelled) WaitOutcome.CANCELLED else WaitOutcome.PAUSED
+            }
+        }
+
+        updateTaskState(task.id, TransferState.Queued)
+        notifyBridgeActive()
+        lease.acquire()
+        return if (control.isCancelled) WaitOutcome.CANCELLED else WaitOutcome.READY
+    }
+
+    /** Waits [millis]; returns true when interrupted early by a pause or cancel request. */
+    private suspend fun interruptibleDelay(control: TaskControl, millis: Long): Boolean {
+        if (millis <= 0L) return control.isInterrupted
+        val interrupted = withTimeoutOrNull(millis) { control.signal.first { it != Signal.RUN } }
+        return interrupted != null
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Downloads & previews
+    // ---------------------------------------------------------------------------------------------
+
+    private suspend fun runDownload(
+        task: TransferTask,
+        control: TaskControl,
+        lease: PermitLease,
+    ): DomainResult<LocalFileRef, SftpError> {
+        val mime = MimeTypeResolver.resolve(task.fileName)
+        val tracker = progressTrackerFor(task)
+        tracker.startAttempt(0L, task.sizeHintBytes)
+
+        return if (localFileGateway.supportsRandomAccessWrite) {
+            val persisted = ByteRangeSet()
+            var knownTotal = task.sizeHintBytes
+            val writer: suspend (RandomAccessSink) -> DomainResult<Long, SftpError> = { rawSink ->
+                val sink = TrackingRandomAccessSink(rawSink, persisted)
+                runAttempts(task, control, lease, tracker) {
+                    coordinator.withActiveSession(task.hostId) { session ->
+                        val ops = session.transferOps
+                            ?: return@withActiveSession DomainResult.err(
+                                SftpError.Unknown("El motor SFTP no soporta transferencias"),
+                            )
+                        val already = persisted.coveredBytes()
+                        if (already > 0L && knownTotal > 0L) {
+                            // Resuming: the remote file must still be the one we started with.
+                            when (val st = session.stat(task.remotePath)) {
+                                is DomainResult.Failure -> return@withActiveSession st
+                                is DomainResult.Success -> if (st.value.sizeBytes != knownTotal) {
+                                    return@withActiveSession DomainResult.err(
+                                        SftpError.Unknown("El archivo remoto cambió durante la descarga"),
+                                    )
+                                }
+                            }
+                        }
+                        tracker.startAttempt(already, knownTotal)
+                        ops.downloadToRandomAccess(
+                            path = task.remotePath,
+                            destination = sink,
+                            onProgress = { done, total ->
+                                if (total > 0L) knownTotal = total
+                                tracker.onProgress(done, total)
+                            },
+                            isCancelled = { control.isInterrupted },
+                            skip = persisted.snapshot(),
+                        )
+                    }
+                }
+            }
+            when (task.purpose) {
+                TransferPurpose.OPEN_PREVIEW -> localFileGateway.writeRandomAccessToCache(task.fileName, mime, writer)
+                else -> localFileGateway.writeRandomAccessToDownloads(task.fileName, mime, writer)
+            }
+        } else {
+            val writer: suspend (OutputStream) -> DomainResult<Long, SftpError> = { rawOut ->
+                val out = CountingOutputStream(rawOut)
+                runAttempts(task, control, lease, tracker) {
+                    if (out.count > 0L) {
+                        // A plain stream cannot be rewound: resuming would corrupt the file.
+                        DomainResult.err(SftpError.Unknown("Esta descarga no se puede reanudar"))
+                    } else {
+                        coordinator.withActiveSession(task.hostId) { session ->
+                            val ops = session.transferOps
+                                ?: return@withActiveSession DomainResult.err(
+                                    SftpError.Unknown("El motor SFTP no soporta transferencias"),
+                                )
+                            ops.downloadTo(
+                                path = task.remotePath,
+                                destination = out,
+                                onProgress = tracker::onProgress,
+                                isCancelled = { control.isInterrupted },
+                            )
+                        }
+                    }
+                }
+            }
+            when (task.purpose) {
+                TransferPurpose.OPEN_PREVIEW -> localFileGateway.writeStreamToCache(task.fileName, mime, writer)
+                else -> localFileGateway.writeStreamToDownloads(task.fileName, mime, writer)
+            }
+        }
+    }
+
+    private suspend fun finishDownload(
+        task: TransferTask,
+        control: TaskControl,
+        result: DomainResult<LocalFileRef, SftpError>,
+    ) {
+        when (result) {
+            is DomainResult.Success -> {
+                val localRef = result.value
+                val completed = updateTaskState(task.id, TransferState.Completed(localRef))
+                // Stop/clear the ongoing foreground notification BEFORE opening the file.
+                notifyBridgeActive()
+                if (completed != null) backgroundBridge.onTransferCompleted(completed, localRef)
+                if (task.purpose == TransferPurpose.OPEN_PREVIEW) {
+                    _openReadyEvents.emit(OpenReadyEvent(task.id, task.hostId, task.remotePath, localRef))
+                }
+            }
+            is DomainResult.Failure -> markFailure(task, control, result.error)
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Uploads
+    // ---------------------------------------------------------------------------------------------
+
+    private suspend fun runUpload(
+        task: TransferTask,
+        control: TaskControl,
+        lease: PermitLease,
+    ): DomainResult<RemotePath, SftpError> {
+        val source = uploadSources[task.id]
+            ?: return DomainResult.err(SftpError.Unknown("El archivo local ya no está disponible"))
+        val finalPath = task.remotePath
+        val tempPath = uploadTempPathFor(finalPath)
+        val tracker = progressTrackerFor(task)
+        var knownTotal = if (source.sizeBytes >= 0L) source.sizeBytes else task.sizeHintBytes
+        tracker.startAttempt(0L, knownTotal)
+        var started = false
+
+        val result = runAttempts(task, control, lease, tracker) {
+            coordinator.withActiveSession(task.hostId) { session ->
+                val ops = session.transferOps
+                    ?: return@withActiveSession DomainResult.err(SftpError.Unknown("El motor SFTP no soporta subidas"))
+                val startOffset = if (started) resumeOffsetFor(session, tempPath, source, knownTotal) else 0L
+                started = true
+                tracker.startAttempt(startOffset, knownTotal)
+                val uploaded = ops.uploadFrom(
+                    destination = tempPath,
+                    source = source,
+                    startOffset = startOffset,
+                    truncate = startOffset == 0L,
+                    onProgress = { done, total ->
+                        if (total > 0L) knownTotal = total
+                        tracker.onProgress(done, total)
+                    },
+                    isCancelled = { control.isInterrupted },
+                )
+                when (uploaded) {
+                    is DomainResult.Failure -> uploaded
+                    is DomainResult.Success -> {
+                        if (knownTotal < 0L) knownTotal = uploaded.value
+                        finalizeUpload(session, tempPath, finalPath, task.conflictPolicy)
+                    }
+                }
+            }
+        }
+
+        if (result is DomainResult.Failure && started) {
+            // Best effort: drop the hidden partial file so it does not linger on the server.
+            managerScope.launch(dispatchers.io) {
+                runCatching {
+                    withTimeoutOrNull(CLEANUP_TIMEOUT_MS) {
+                        coordinator.withConnectedSession(task.hostId) { session -> session.delete(tempPath, recursive = false) }
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private suspend fun resumeOffsetFor(
+        session: SftpSession,
+        tempPath: RemotePath,
+        source: UploadSource,
+        knownTotal: Long,
+    ): Long {
+        val remoteSize = when (val st = session.stat(tempPath)) {
+            is DomainResult.Success -> st.value.sizeBytes
+            is DomainResult.Failure -> return 0L
+        }
+        if (remoteSize <= 0L) return 0L
+        if (knownTotal in 0 until remoteSize) return 0L // stale/foreign temp file: start over
+        // Rewrite a small tail as insurance against a torn last write before the link dropped.
+        val safe = (remoteSize - UPLOAD_RESUME_SAFETY_BYTES).coerceAtLeast(0L)
+        return if (source.isSeekable) safe else remoteSize
+    }
+
+    private suspend fun finalizeUpload(
+        session: SftpSession,
+        tempPath: RemotePath,
+        finalPath: RemotePath,
+        policy: ConflictPolicy,
+    ): DomainResult<RemotePath, SftpError> {
+        val existing = session.stat(finalPath)
+        val existingIsDirectory = existing is DomainResult.Success && existing.value.isNavigableDirectory
+        val target = if (policy == ConflictPolicy.OVERWRITE && !existingIsDirectory) {
+            finalPath
+        } else if (existing is DomainResult.Failure) {
+            finalPath
+        } else {
+            uniqueRemotePath(session, finalPath)
+        }
+
+        val renamed = session.rename(tempPath, target)
+        if (renamed is DomainResult.Success) return DomainResult.ok(target)
+        val renameError = (renamed as DomainResult.Failure).error
+
+        if (
+            target == finalPath &&
+            existing is DomainResult.Success &&
+            !existingIsDirectory &&
+            renameError !is SftpError.Disconnected
+        ) {
+            // Server without posix-rename: replace the old file explicitly.
+            val removed = session.delete(finalPath, recursive = false)
+            if (removed is DomainResult.Failure) return removed
+            return when (val again = session.rename(tempPath, finalPath)) {
+                is DomainResult.Success -> DomainResult.ok(finalPath)
+                is DomainResult.Failure -> again
+            }
+        }
+        return renamed
+    }
+
+    private suspend fun uniqueRemotePath(session: SftpSession, desired: RemotePath): RemotePath {
+        val parent = desired.parent()
+        val name = uniqueName(desired.name, maxAttempts = 500) { candidate ->
+            session.stat(parent.resolve(candidate)) is DomainResult.Success
+        }
+        return parent.resolve(name)
+    }
+
+    private suspend fun finishUpload(
+        task: TransferTask,
+        control: TaskControl,
+        result: DomainResult<RemotePath, SftpError>,
+    ) {
+        when (result) {
+            is DomainResult.Success -> {
+                val finalPath = result.value
+                val size = (taskById(task.id)?.bytesTotal ?: -1L).let { if (it >= 0L) it else task.sizeHintBytes }
+                val completed = updateTaskState(
+                    task.id,
+                    TransferState.Completed(TransferOutcome.Uploaded(finalPath, size.coerceAtLeast(0L))),
+                )
+                notifyBridgeActive()
+                if (completed != null) backgroundBridge.onUploadCompleted(completed, finalPath)
+            }
+            is DomainResult.Failure -> markFailure(task, control, result.error)
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Helpers
+    // ---------------------------------------------------------------------------------------------
+
+    private fun markFailure(task: TransferTask, control: TaskControl, error: SftpError) {
+        if (control.isCancelled || error is SftpError.Cancelled) {
+            updateTaskState(task.id, TransferState.Cancelled)
+        } else {
+            val failed = updateTaskState(task.id, TransferState.Failed(error))
+            if (failed != null) backgroundBridge.onTransferFailed(failed, error)
+        }
+    }
+
+    private fun progressTrackerFor(task: TransferTask): TransferProgressTracker =
+        TransferProgressTracker(PROGRESS_THROTTLE_MS) { running ->
+            // Never overwrite a terminal/paused state with a late progress callback.
+            updateTaskStateIf(task.id, running) { it.state is TransferState.Running || it.state is TransferState.Queued }
+            notifyBridgeActive()
+        }
+
+    private fun taskById(id: TransferId): TransferTask? = _tasks.value.firstOrNull { it.id == id }
+
+    private fun updateTaskState(id: TransferId, newState: TransferState): TransferTask? =
+        updateTaskStateIf(id, newState) { true }
+
+    private fun updateTaskStateIf(
+        id: TransferId,
+        newState: TransferState,
+        predicate: (TransferTask) -> Boolean,
+    ): TransferTask? {
+        var updatedTask: TransferTask? = null
+        _tasks.update { list ->
+            list.map { item ->
+                if (item.id == id && predicate(item)) {
+                    item.copy(state = newState).also { updatedTask = it }
+                } else {
+                    item
+                }
+            }
+        }
+        return updatedTask
+    }
+
+    private fun notifyBridgeActive() {
+        backgroundBridge.onActiveTransfersChanged(_tasks.value.filter { it.isActive })
+    }
+
+    private suspend fun collectFilesRecursive(
+        session: SftpSession,
+        path: RemotePath,
+        visitedDirs: MutableSet<RemotePath>,
+        out: MutableList<Pair<RemotePath, Long>>,
+    ): DomainResult<Unit, SftpError> {
+        val node = when (val st = session.stat(path)) {
+            is DomainResult.Failure -> return st
+            is DomainResult.Success -> st.value
+        }
+        if (!node.isNavigableDirectory) {
+            out += node.path to node.sizeBytes
+            return DomainResult.ok(Unit)
+        }
+        val canonicalDir = when (val rp = session.realPath(node.path)) {
+            is DomainResult.Success -> rp.value
+            is DomainResult.Failure -> node.path
+        }
+        if (!visitedDirs.add(canonicalDir)) {
+            return DomainResult.ok(Unit)
+        }
+        val children = when (val listed = session.listDirectory(canonicalDir)) {
+            is DomainResult.Failure -> return listed
+            is DomainResult.Success -> listed.value
+        }
+        for (child in children) {
+            when (val nested = collectFilesRecursive(session, child.path, visitedDirs, out)) {
+                is DomainResult.Failure -> return nested
+                is DomainResult.Success -> Unit
+            }
+        }
+        return DomainResult.ok(Unit)
+    }
+
+    companion object {
+        const val DEFAULT_MAX_CONCURRENT = 3
+        private const val PROGRESS_THROTTLE_MS = 150L
+        private const val UPLOAD_RESUME_SAFETY_BYTES = 256L * 1024
+        private const val CLEANUP_TIMEOUT_MS = 15_000L
+
+        /** Hidden sibling the upload is written to before the atomic rename. */
+        fun uploadTempPathFor(finalPath: RemotePath): RemotePath =
+            finalPath.parent().resolve(".${finalPath.name}.portus-part")
+
+        /** Remote file names cannot contain '/' or NUL; keep everything else (UTF-8 is fine on Linux). */
+        fun sanitizeRemoteName(raw: String): String {
+            val leaf = raw.substringAfterLast('/').substringAfterLast('\\')
+            val cleaned = leaf.replace('\u0000', '_').replace(Regex("[\\u0001-\\u001F]"), "_").trim()
+            return if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") "archivo" else cleaned
+        }
+
+        /** `name.ext` -> `name (1).ext`, `name (2).ext`... until [isTaken] is false. */
+        internal suspend fun uniqueName(
+            desired: String,
+            maxAttempts: Int = 10_000,
+            isTaken: suspend (String) -> Boolean,
+        ): String {
+            if (!isTaken(desired)) return desired
+            val lower = desired.lowercase()
+            val compoundExt = listOf(".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2").firstOrNull { lower.endsWith(it) }
+            val dot = desired.lastIndexOf('.')
+            val (base, ext) = when {
+                compoundExt != null && desired.length > compoundExt.length ->
+                    desired.dropLast(compoundExt.length) to desired.takeLast(compoundExt.length)
+                dot > 0 -> desired.substring(0, dot) to desired.substring(dot)
+                else -> desired to ""
+            }
+            for (n in 1..maxAttempts) {
+                val candidate = "$base ($n)$ext"
+                if (!isTaken(candidate)) return candidate
+            }
+            return "$base (${System.nanoTime()})$ext"
+        }
+    }
+}

@@ -1,0 +1,386 @@
+package sh.portus.domain
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Assertions.assertArrayEquals
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import sh.portus.domain.contract.FakeBookmarkRepository
+import sh.portus.domain.contract.FakeClock
+import sh.portus.domain.contract.FakeHostRepository
+import sh.portus.domain.contract.FakeKnownHostRepository
+import sh.portus.domain.contract.FakeLocalFileGateway
+import sh.portus.domain.contract.FakeLocalSourceGateway
+import sh.portus.domain.contract.FakeNetworkMonitor
+import sh.portus.domain.contract.FakePreferencesRepository
+import sh.portus.domain.contract.FakeRemoteFileSystem
+import sh.portus.domain.contract.FakeSecretVault
+import sh.portus.domain.contract.FakeSftpEngine
+import sh.portus.domain.contract.FakeSftpSession
+import sh.portus.domain.contract.SequentialIdGenerator
+import sh.portus.domain.contract.TestDispatcherProvider
+import sh.portus.domain.model.ConcurrentTransfers
+import sh.portus.domain.model.ConflictPolicy
+import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.HostId
+import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.RetryReason
+import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.TransferOutcome
+import sh.portus.domain.model.TransferState
+import sh.portus.domain.model.TransferTask
+import sh.portus.domain.model.UploadPlan
+import sh.portus.domain.port.inbound.AuthInput
+import sh.portus.domain.port.inbound.SaveHostRequest
+import sh.portus.domain.service.ManageHostsService
+import sh.portus.domain.service.RetryPolicy
+import sh.portus.domain.service.SessionCoordinator
+import sh.portus.domain.service.TransferRemoteFileService
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class TransferEngineTest {
+
+    private class Harness(
+        testScope: TestScope,
+        maxConcurrent: Int = 3,
+        retryPolicy: RetryPolicy = RetryPolicy(),
+        val network: FakeNetworkMonitor = FakeNetworkMonitor(),
+    ) {
+        val dispatcher = StandardTestDispatcher(testScope.testScheduler)
+        val scope = TestScope(dispatcher)
+        val fs = FakeRemoteFileSystem()
+        val hosts = FakeHostRepository()
+        val knownHosts = FakeKnownHostRepository()
+        val vault = FakeSecretVault()
+        val engine = FakeSftpEngine(
+            expectedPassword = "pw",
+            sessionFactory = { FakeSftpSession(homePath = RemotePath.of("/srv"), fs = fs) },
+        )
+        val coordinator = SessionCoordinator(
+            engine, hosts, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher),
+        )
+        val localFiles = FakeLocalFileGateway()
+        val sources = FakeLocalSourceGateway()
+        val prefs = FakePreferencesRepository()
+        val service = TransferRemoteFileService(
+            coordinator = coordinator,
+            localFileGateway = localFiles,
+            clock = FakeClock(),
+            idGenerator = SequentialIdGenerator("tx"),
+            dispatchers = TestDispatcherProvider(dispatcher),
+            maxConcurrentTransfers = maxConcurrent,
+            managerScope = scope,
+            localSourceGateway = sources,
+            networkMonitor = network,
+            retryPolicy = retryPolicy,
+        )
+        var hostId: HostId = HostId("unset")
+
+        suspend fun connect() {
+            val saved = ManageHostsService(hosts, FakeBookmarkRepository(), vault, coordinator, SequentialIdGenerator())
+                .saveHost(
+                    SaveHostRequest(
+                        name = "nas",
+                        host = "10.8.0.5",
+                        username = "ferox",
+                        auth = AuthInput.Password("pw"),
+                        initialPath = "/srv",
+                    ),
+                )
+            hostId = (saved as DomainResult.Success).value.id
+            knownHosts.trust(KnownHost("10.8.0.5", 22, engine.serverFingerprint, 1L))
+            assertTrue(coordinator.connect(hostId) is DomainResult.Success)
+        }
+
+        fun task(name: String): TransferTask = service.tasks.value.first { it.fileName == name }
+
+        fun close() = scope.cancel()
+    }
+
+    private fun bytes(size: Int, seed: Int = 7) = ByteArray(size) { ((it * seed + (it ushr 9)) and 0xFF).toByte() }
+
+    @Test
+    fun `download interrupted twice resumes only the missing bytes and produces an identical file`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val payload = bytes(100 * 1024)
+            h.fs.putFile(RemotePath.of("/srv/backup.tar"), payload)
+            h.fs.transferFaults += FakeRemoteFileSystem.TransferFault(afterBytes = 30L * 1024)
+            h.fs.transferFaults += FakeRemoteFileSystem.TransferFault(afterBytes = 25L * 1024)
+
+            assertEquals(DomainResult.ok(1), h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/backup.tar"))))
+            h.scope.advanceUntilIdle()
+
+            val task = h.task("backup.tar")
+            assertTrue(task.state is TransferState.Completed, "state=${task.state}")
+            assertArrayEquals(payload, h.localFiles.downloadedFiles["backup.tar"])
+            // Resume must never fetch already persisted bytes again.
+            assertEquals(payload.size.toLong(), h.fs.bytesDownloaded)
+            // 1 initial session + 2 transparent reconnections.
+            assertEquals(3, h.engine.connectCalls)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `upload resumes after a dropped link and lands atomically next to an existing file`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            h.fs.putFile(RemotePath.of("/srv/photo.jpg"), "old".toByteArray())
+            val payload = bytes(1024 * 1024, seed = 13)
+            h.sources.add("content://media/photo", "photo.jpg", payload)
+
+            val plan = (h.service.planUpload(h.hostId, RemotePath.of("/srv"), listOf("content://media/photo"))
+                as DomainResult.Success).value
+            assertTrue(plan.hasConflicts)
+            assertEquals("photo.jpg", plan.items.single().remoteName)
+
+            h.fs.transferFaults += FakeRemoteFileSystem.TransferFault(afterBytes = 700L * 1024)
+            assertEquals(DomainResult.ok(1), h.service.enqueueUploads(plan, ConflictPolicy.KEEP_BOTH))
+            h.scope.advanceUntilIdle()
+
+            val state = h.task("photo.jpg").state
+            assertTrue(state is TransferState.Completed, "state=$state")
+            val outcome = (state as TransferState.Completed).outcome as TransferOutcome.Uploaded
+            assertEquals(RemotePath.of("/srv/photo (1).jpg"), outcome.remotePath)
+            assertArrayEquals(payload, h.fs.contents[RemotePath.of("/srv/photo (1).jpg")])
+            assertArrayEquals("old".toByteArray(), h.fs.contents[RemotePath.of("/srv/photo.jpg")])
+            assertFalse(h.fs.nodes.keys.any { it.name.endsWith(".portus-part") }, "temp file must be renamed away")
+            // Resumed (not restarted): far less than two full uploads went over the wire.
+            assertTrue(h.fs.bytesUploaded in (payload.size + 1).toLong() until 2L * payload.size, "uploaded=${h.fs.bytesUploaded}")
+            assertEquals(1, h.sources.openCount)
+            assertEquals(1, h.sources.closeCount, "the local source must be released when done")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `overwrite replaces the remote file even on servers without posix-rename, skip leaves it alone`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            h.fs.posixRename = false
+            h.fs.putFile(RemotePath.of("/srv/nginx.conf"), "old".toByteArray())
+            h.fs.putFile(RemotePath.of("/srv/app.env"), "keep".toByteArray())
+            h.sources.add("ref:nginx", "nginx.conf", "server {}".toByteArray())
+            h.sources.add("ref:env", "app.env", "NEW=1".toByteArray())
+            h.sources.add("ref:new", "notes/../readme.md", "# hi".toByteArray())
+
+            val overwritePlan = (h.service.planUpload(h.hostId, RemotePath.of("/srv"), listOf("ref:nginx"))
+                as DomainResult.Success).value
+            h.service.enqueueUploads(overwritePlan, ConflictPolicy.OVERWRITE)
+            h.scope.advanceUntilIdle()
+            assertArrayEquals("server {}".toByteArray(), h.fs.contents[RemotePath.of("/srv/nginx.conf")])
+
+            val skipPlan = (h.service.planUpload(h.hostId, RemotePath.of("/srv"), listOf("ref:env", "ref:new"))
+                as DomainResult.Success).value
+            assertEquals(listOf("app.env", "readme.md"), skipPlan.items.map { it.remoteName })
+            assertEquals(DomainResult.ok(1), h.service.enqueueUploads(skipPlan, ConflictPolicy.SKIP))
+            h.scope.advanceUntilIdle()
+            assertArrayEquals("keep".toByteArray(), h.fs.contents[RemotePath.of("/srv/app.env")])
+            assertArrayEquals("# hi".toByteArray(), h.fs.contents[RemotePath.of("/srv/readme.md")])
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `pause frees the concurrency slot and resume continues without refetching`() = runTest {
+        val h = Harness(this, maxConcurrent = 1)
+        try {
+            h.connect()
+            val big = bytes(64 * 1024)
+            val small = bytes(8 * 1024, seed = 3)
+            h.fs.putFile(RemotePath.of("/srv/big.bin"), big)
+            h.fs.putFile(RemotePath.of("/srv/small.bin"), small)
+            val gate = Channel<Unit>(Channel.UNLIMITED)
+            h.fs.chunkGate = { path, _ -> if (path.name == "big.bin") gate.receive() }
+
+            h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/big.bin")))
+            h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/small.bin")))
+            repeat(4) { gate.send(Unit) }
+            h.scope.advanceUntilIdle()
+
+            assertTrue(h.task("big.bin").state is TransferState.Running)
+            assertEquals(TransferState.Queued, h.task("small.bin").state, "only one slot is available")
+
+            h.service.pauseTransfer(h.task("big.bin").id)
+            gate.send(Unit)
+            h.scope.advanceUntilIdle()
+
+            val paused = h.task("big.bin").state
+            assertTrue(paused is TransferState.Paused, "state=$paused")
+            assertEquals(16L * 1024, (paused as TransferState.Paused).bytesTransferred)
+            assertTrue(h.task("small.bin").state is TransferState.Completed, "paused transfer must free its slot")
+
+            h.service.resumeTransfer(h.task("big.bin").id)
+            repeat(64) { gate.send(Unit) }
+            h.scope.advanceUntilIdle()
+
+            assertTrue(h.task("big.bin").state is TransferState.Completed)
+            assertArrayEquals(big, h.localFiles.downloadedFiles["big.bin"])
+            assertEquals((big.size + small.size).toLong(), h.fs.bytesDownloaded)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `while offline the transfer waits for the network and resumes as soon as it returns`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val payload = bytes(40 * 1024)
+            h.fs.putFile(RemotePath.of("/srv/video.mp4"), payload)
+            // First drop is retried transparently by the session layer, the second reaches the engine.
+            h.fs.transferFaults += FakeRemoteFileSystem.TransferFault(afterBytes = 12L * 1024)
+            h.fs.transferFaults += FakeRemoteFileSystem.TransferFault(afterBytes = 0L)
+            h.network.set(online = false)
+
+            h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/video.mp4")))
+            h.scope.advanceTimeBy(60_000L)
+
+            val waiting = h.task("video.mp4").state
+            assertTrue(waiting is TransferState.Retrying, "state=$waiting")
+            assertEquals(RetryReason.WAITING_FOR_NETWORK, (waiting as TransferState.Retrying).reason)
+            assertEquals(12L * 1024, waiting.bytesTransferred)
+
+            h.network.set(online = true)
+            h.scope.advanceUntilIdle()
+
+            assertTrue(h.task("video.mp4").state is TransferState.Completed)
+            assertArrayEquals(payload, h.localFiles.downloadedFiles["video.mp4"])
+            assertEquals(payload.size.toLong(), h.fs.bytesDownloaded)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `permanent errors fail at once and transient ones stop after the retry limit`() = runTest {
+        val h = Harness(this, retryPolicy = RetryPolicy(maxRetries = 2))
+        try {
+            h.connect()
+            h.fs.putFile(RemotePath.of("/srv/secret.key"), bytes(16 * 1024))
+            h.fs.putFile(RemotePath.of("/srv/flaky.bin"), bytes(16 * 1024))
+
+            h.fs.transferFaults += FakeRemoteFileSystem.TransferFault(
+                afterBytes = 4096L,
+                error = SftpError.PermissionDenied(RemotePath.of("/srv/secret.key")),
+                killSession = false,
+            )
+            h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/secret.key")))
+            h.scope.advanceUntilIdle()
+            val denied = h.task("secret.key").state
+            assertTrue(denied is TransferState.Failed && denied.error is SftpError.PermissionDenied, "state=$denied")
+            assertEquals(1, h.engine.connectCalls, "permanent errors must not reconnect")
+
+            repeat(10) { h.fs.transferFaults += FakeRemoteFileSystem.TransferFault(afterBytes = 1024L) }
+            h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/flaky.bin")))
+            h.scope.advanceUntilIdle()
+            val flaky = h.task("flaky.bin").state
+            assertTrue(flaky is TransferState.Failed && flaky.error is SftpError.Disconnected, "state=$flaky")
+            // 3 attempts (1 + 2 retries), each with one transparent reconnect in the session layer.
+            assertEquals(4, h.fs.transferFaults.size)
+
+            // Manual retry from the queue starts over and succeeds once the link is healthy.
+            h.fs.transferFaults.clear()
+            h.service.retryTransfer(h.task("flaky.bin").id)
+            h.scope.advanceUntilIdle()
+            assertTrue(h.task("flaky.bin").state is TransferState.Completed)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `closing a session cancels its transfers and the concurrency limit follows the preference`() = runTest {
+        val h = Harness(this, maxConcurrent = 3)
+        val prefsService = TransferRemoteFileService(
+            coordinator = h.coordinator,
+            localFileGateway = h.localFiles,
+            clock = FakeClock(),
+            idGenerator = SequentialIdGenerator("px"),
+            dispatchers = TestDispatcherProvider(h.dispatcher),
+            managerScope = h.scope,
+            preferences = h.prefs,
+        )
+        try {
+            h.connect()
+            h.prefs.update { it.copy(maxConcurrentTransfers = ConcurrentTransfers(1)) }
+            (1..3).forEach { h.fs.putFile(RemotePath.of("/srv/f$it.bin"), bytes(8 * 1024, seed = it)) }
+            val gate = Channel<Unit>(Channel.UNLIMITED)
+            h.fs.chunkGate = { _, _ -> gate.receive() }
+
+            prefsService.enqueueDownloads(h.hostId, (1..3).map { RemotePath.of("/srv/f$it.bin") })
+            h.scope.advanceUntilIdle()
+            val states = prefsService.tasks.value.map { it.state }
+            assertEquals(1, states.count { it is TransferState.Running }, "limit from preferences: $states")
+            assertEquals(2, states.count { it == TransferState.Queued })
+
+            h.coordinator.disconnect(h.hostId)
+            h.scope.advanceUntilIdle()
+            assertTrue(prefsService.tasks.value.all { it.state == TransferState.Cancelled }, "${prefsService.tasks.value}")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `simultaneous reconnects after a drop open a single new session`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            h.engine.lastSession!!.failNextWith = SftpError.Disconnected("reset")
+            (h.engine.lastSession as FakeSftpSession).close()
+
+            val results = (1..4).map {
+                async { h.coordinator.withActiveSession(h.hostId) { s -> s.homeDirectory() } }
+            }.awaitAll()
+            assertTrue(results.all { it is DomainResult.Success }, "$results")
+            assertEquals(2, h.engine.connectCalls, "one initial + exactly one reconnection")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `upload plan sanitizes names and deduplicates inside the batch`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            h.sources.add("a", "IMG_0001.jpg", byteArrayOf(1))
+            h.sources.add("b", "IMG_0001.jpg", byteArrayOf(2))
+            h.sources.add("c", "../../etc/passwd", byteArrayOf(3))
+            h.sources.add("d", "archive.tar.gz", byteArrayOf(4))
+            h.fs.putFile(RemotePath.of("/srv/archive.tar.gz"), byteArrayOf(9))
+
+            val plan: UploadPlan = (h.service.planUpload(h.hostId, RemotePath.of("/srv"), listOf("a", "b", "c", "d"))
+                as DomainResult.Success).value
+            assertEquals(listOf("IMG_0001.jpg", "IMG_0001 (1).jpg", "passwd", "archive.tar.gz"), plan.items.map { it.remoteName })
+            assertEquals(listOf("archive.tar.gz"), plan.conflicts.map { it.remoteName })
+
+            h.service.enqueueUploads(plan, ConflictPolicy.KEEP_BOTH)
+            h.scope.advanceUntilIdle()
+            assertArrayEquals(byteArrayOf(4), h.fs.contents[RemotePath.of("/srv/archive (1).tar.gz")])
+            assertEquals(4, h.service.tasks.value.count { it.state is TransferState.Completed })
+        } finally {
+            h.close()
+        }
+    }
+}
