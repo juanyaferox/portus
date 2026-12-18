@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -359,31 +360,7 @@ fun PortusFileRow(
     val mutedInk = if (isSelected) colors.onAccent.copy(alpha = 0.68f) else colors.textDim
     val slashColor = if (isSelected) colors.onAccent.copy(alpha = 0.72f) else colors.accent
 
-    val styledName = buildAnnotatedString {
-        if (isDirectory) {
-            withStyle(SpanStyle(color = primaryInk, fontWeight = FontWeight.Medium)) {
-                append(fullName)
-            }
-            withStyle(SpanStyle(color = slashColor, fontWeight = FontWeight.SemiBold)) {
-                append("/")
-            }
-        } else {
-            val (stem, ext) = splitFileExtension(fullName)
-            withStyle(SpanStyle(color = primaryInk, fontWeight = FontWeight.Medium)) {
-                append(stem)
-            }
-            if (ext.isNotEmpty()) {
-                withStyle(SpanStyle(color = mutedInk, fontWeight = FontWeight.Normal)) {
-                    append(ext)
-                }
-            }
-        }
-        if (isSymlink) {
-            withStyle(SpanStyle(color = mutedInk, fontWeight = FontWeight.Normal)) {
-                append(" ↗")
-            }
-        }
-    }
+    val styledName = styledFileName(fullName, isDirectory, isSymlink, primaryInk, mutedInk, slashColor)
 
     Column(
         modifier = modifier
@@ -466,6 +443,30 @@ fun PortusFileRow(
                 )
             }
         }
+    }
+}
+
+/** A file name as Portus prints it: bold stem, dimmed extension, signal "/" after folders, "↗" on links. */
+fun styledFileName(
+    fullName: String,
+    isDirectory: Boolean,
+    isSymlink: Boolean,
+    primaryInk: Color,
+    mutedInk: Color,
+    slashColor: Color,
+): AnnotatedString = buildAnnotatedString {
+    if (isDirectory) {
+        withStyle(SpanStyle(color = primaryInk, fontWeight = FontWeight.Medium)) { append(fullName) }
+        withStyle(SpanStyle(color = slashColor, fontWeight = FontWeight.SemiBold)) { append("/") }
+    } else {
+        val (stem, ext) = splitFileExtension(fullName)
+        withStyle(SpanStyle(color = primaryInk, fontWeight = FontWeight.Medium)) { append(stem) }
+        if (ext.isNotEmpty()) {
+            withStyle(SpanStyle(color = mutedInk, fontWeight = FontWeight.Normal)) { append(ext) }
+        }
+    }
+    if (isSymlink) {
+        withStyle(SpanStyle(color = mutedInk, fontWeight = FontWeight.Normal)) { append(" ↗") }
     }
 }
 
