@@ -1,0 +1,654 @@
+package sh.portus.ui.compose.viewer
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.Flow
+import sh.portus.designsystem.compose.components.PortusCircleButton
+import sh.portus.designsystem.compose.components.PortusDottedDivider
+import sh.portus.designsystem.compose.components.PortusIconButton
+import sh.portus.designsystem.compose.components.PortusMiniPill
+import sh.portus.designsystem.compose.components.PortusPillButton
+import sh.portus.designsystem.compose.components.PortusProgressBar
+import sh.portus.designsystem.compose.components.PortusSegmentedBar
+import sh.portus.designsystem.compose.icons.PortusIcons
+import sh.portus.designsystem.compose.theme.InstrumentSansFamily
+import sh.portus.designsystem.compose.theme.PortusColors
+import sh.portus.designsystem.compose.theme.PortusThemeTokens
+import sh.portus.presentation.viewer.MediaKind
+import sh.portus.presentation.viewer.SyntaxHighlighter
+import sh.portus.presentation.viewer.SyntaxLanguage
+import sh.portus.presentation.viewer.TextLineUi
+import sh.portus.presentation.viewer.TextMatchUi
+import sh.portus.presentation.viewer.TokenKind
+import sh.portus.presentation.viewer.ViewerContentUi
+import sh.portus.presentation.viewer.ViewerIntent
+import sh.portus.presentation.viewer.ViewerWindow
+import sh.portus.ui.compose.common.LocalImageState
+import sh.portus.ui.compose.common.rememberViewerImage
+import sh.portus.ui.compose.common.toSpanishText
+import kotlin.math.max
+
+@Composable
+fun ViewerScreen(
+    content: ViewerContentUi,
+    onIntent: (ViewerIntent) -> Unit,
+    scrollRequests: Flow<Int>,
+    modifier: Modifier = Modifier,
+) {
+    val colors = PortusThemeTokens.colors
+    BackHandler { onIntent(ViewerIntent.Close) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.canvas),
+    ) {
+        ViewerTopBar(content = content, onIntent = onIntent)
+        PortusDottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+        when (content) {
+            is ViewerContentUi.Text -> TextViewerBody(content, onIntent, scrollRequests)
+            is ViewerContentUi.Media -> MediaViewerBody(content, onIntent)
+        }
+    }
+}
+
+@Composable
+private fun ViewerTopBar(
+    content: ViewerContentUi,
+    onIntent: (ViewerIntent) -> Unit,
+) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+    var menuOpen by remember { mutableStateOf(false) }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.canvas)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        PortusCircleButton(
+            icon = PortusIcons.ArrowLeft,
+            contentDescription = "Cerrar visor",
+            onClick = { onIntent(ViewerIntent.Close) },
+        )
+        Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
+            Text(
+                text = content.fileName,
+                fontFamily = InstrumentSansFamily,
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val subtitle = when (content) {
+                is ViewerContentUi.Text -> listOfNotNull(
+                    content.sizeLabel.takeIf { it.isNotBlank() },
+                    content.charset.takeIf { !content.isLoading && !content.isBinary },
+                    "${content.lines.size} líneas".takeIf { !content.isLoading && !content.isBinary },
+                ).joinToString(" · ")
+                is ViewerContentUi.Media -> content.sizeLabel
+            }
+            Text(
+                text = if (subtitle.isBlank()) content.remotePath else "$subtitle · ${content.remotePath}",
+                style = mono.meta,
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (content is ViewerContentUi.Text && !content.isBinary) {
+            PortusCircleButton(
+                icon = PortusIcons.Search,
+                contentDescription = "Buscar en el archivo",
+                containerColor = if (content.searchOpen) colors.accent else colors.surface,
+                contentColor = if (content.searchOpen) colors.onAccent else colors.textPrimary,
+                onClick = { onIntent(ViewerIntent.ToggleSearch) },
+            )
+            PortusCircleButton(
+                icon = PortusIcons.WrapText,
+                contentDescription = "Ajustar líneas",
+                containerColor = if (content.wrapLines) colors.surfaceElevated else colors.surface,
+                contentColor = if (content.wrapLines) colors.accent else colors.textMuted,
+                onClick = { onIntent(ViewerIntent.ToggleWrap) },
+            )
+        }
+        if (content is ViewerContentUi.Media && content.isReady) {
+            PortusCircleButton(
+                icon = PortusIcons.Share,
+                contentDescription = "Compartir",
+                onClick = { onIntent(ViewerIntent.Share) },
+            )
+        }
+        Box {
+            PortusCircleButton(
+                icon = PortusIcons.MoreHorizontal,
+                contentDescription = "Más acciones",
+                onClick = { menuOpen = true },
+            )
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                containerColor = colors.surfaceElevated,
+            ) {
+                if (content is ViewerContentUi.Text && !content.isBinary) {
+                    MenuEntry("Números de línea", PortusIcons.Hash) { menuOpen = false; onIntent(ViewerIntent.ToggleLineNumbers) }
+                    MenuEntry("Aumentar texto", PortusIcons.ZoomIn) { onIntent(ViewerIntent.ZoomIn) }
+                    MenuEntry("Reducir texto", PortusIcons.ZoomOut) { onIntent(ViewerIntent.ZoomOut) }
+                    if (content.canSwitchWindow) {
+                        if (content.window == ViewerWindow.TAIL) {
+                            MenuEntry("Ver el inicio del archivo", PortusIcons.ArrowToTop) {
+                                menuOpen = false
+                                onIntent(ViewerIntent.SwitchWindow(ViewerWindow.HEAD))
+                            }
+                        } else {
+                            MenuEntry("Ver el final del archivo", PortusIcons.ArrowToBottom) {
+                                menuOpen = false
+                                onIntent(ViewerIntent.SwitchWindow(ViewerWindow.TAIL))
+                            }
+                        }
+                    }
+                    MenuEntry("Copiar contenido", PortusIcons.Clipboard) { menuOpen = false; onIntent(ViewerIntent.CopyContent) }
+                    MenuEntry("Recargar", PortusIcons.Refresh) { menuOpen = false; onIntent(ViewerIntent.Reload) }
+                }
+                MenuEntry("Copiar ruta", PortusIcons.Copy) { menuOpen = false; onIntent(ViewerIntent.CopyPath) }
+                MenuEntry("Abrir con otra app", PortusIcons.ExternalLink) { menuOpen = false; onIntent(ViewerIntent.OpenExternally) }
+                MenuEntry("Descargar", PortusIcons.Download) { menuOpen = false; onIntent(ViewerIntent.Download) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuEntry(label: String, icon: ImageVector, onClick: () -> Unit) {
+    val colors = PortusThemeTokens.colors
+    DropdownMenuItem(
+        text = { Text(label, fontSize = 14.sp, color = colors.textPrimary) },
+        leadingIcon = { Icon(icon, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(17.dp)) },
+        onClick = onClick,
+    )
+}
+
+@Composable
+private fun TextViewerBody(
+    content: ViewerContentUi.Text,
+    onIntent: (ViewerIntent) -> Unit,
+    scrollRequests: Flow<Int>,
+) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(scrollRequests) {
+        scrollRequests.collect { line -> listState.scrollToItem(max(0, line - 3)) }
+    }
+
+    if (content.searchOpen) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.canvas)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            OutlinedTextField(
+                value = content.searchQuery,
+                onValueChange = { onIntent(ViewerIntent.UpdateSearch(it)) },
+                placeholder = { Text("Buscar en el archivo…", style = mono.meta, color = colors.textDim) },
+                singleLine = true,
+                textStyle = mono.path,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onIntent(ViewerIntent.NextMatch) }),
+                shape = RoundedCornerShape(18.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.accent,
+                    unfocusedBorderColor = Color.Transparent,
+                    focusedContainerColor = colors.surface,
+                    unfocusedContainerColor = colors.surface,
+                    focusedTextColor = colors.textPrimary,
+                    unfocusedTextColor = colors.textPrimary,
+                    cursorColor = colors.accent,
+                ),
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = content.matchLabel,
+                style = mono.meta,
+                color = if (content.searchQuery.isNotBlank() && content.matches.isEmpty()) colors.danger else colors.textMuted,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            PortusIconButton(PortusIcons.ChevronUp, "Anterior", { onIntent(ViewerIntent.PreviousMatch) }, size = 38.dp)
+            PortusIconButton(PortusIcons.ChevronDown, "Siguiente", { onIntent(ViewerIntent.NextMatch) }, size = 38.dp)
+        }
+        PortusDottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
+    }
+
+    content.windowLabel?.let { label ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(colors.surface)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            Text(
+                text = "$label · vista parcial sin descargar",
+                style = mono.meta,
+                color = colors.textPrimary,
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+            )
+            PortusMiniPill(
+                label = if (content.window == ViewerWindow.TAIL) "Ver inicio" else "Ver final",
+                active = true,
+                onClick = {
+                    onIntent(
+                        ViewerIntent.SwitchWindow(
+                            if (content.window == ViewerWindow.TAIL) ViewerWindow.HEAD else ViewerWindow.TAIL,
+                        ),
+                    )
+                },
+            )
+        }
+    }
+
+    when {
+        content.isLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = colors.accent)
+        }
+        content.error != null -> CenteredMessage(
+            title = "No se pudo abrir el archivo",
+            detail = content.error!!.toSpanishText(),
+            primaryLabel = "Reintentar",
+            onPrimary = { onIntent(ViewerIntent.Reload) },
+            secondaryLabel = "Abrir con otra app",
+            onSecondary = { onIntent(ViewerIntent.OpenExternally) },
+        )
+        content.isBinary -> CenteredMessage(
+            title = "Archivo binario",
+            detail = "No parece texto. Puedes abrirlo con otra app o descargarlo.",
+            primaryLabel = "Abrir con otra app",
+            onPrimary = { onIntent(ViewerIntent.OpenExternally) },
+            secondaryLabel = "Descargar",
+            onSecondary = { onIntent(ViewerIntent.Download) },
+        )
+        content.lines.isEmpty() || (content.lines.size == 1 && content.lines.first().text.isEmpty()) ->
+            CenteredMessage(title = "Archivo vacío", detail = content.remotePath)
+        else -> TextLines(content, listState)
+    }
+}
+
+@Composable
+private fun TextLines(
+    content: ViewerContentUi.Text,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+    val textStyle = mono.viewer.copy(
+        fontSize = (12f * content.fontScale).sp,
+        lineHeight = (17f * content.fontScale).sp,
+        color = colors.textPrimary,
+    )
+    val gutterStyle = textStyle.copy(color = colors.textDim)
+    val maxNumberDigits = (content.lines.lastOrNull { it.number != null }?.number ?: 1).toString().length
+    val measurer = rememberTextMeasurer()
+    val charWidthPx = remember(textStyle) { measurer.measure("0", textStyle).size.width.coerceAtLeast(1) }
+    val density = LocalDensity.current
+    val gutterWidth = with(density) { (charWidthPx * (maxNumberDigits + 1)).toDp() } + 8.dp
+
+    val matchesByLine = remember(content.matches, content.currentMatch) {
+        val current = content.matches.getOrNull(content.currentMatch)
+        content.matches.groupBy { it.line }.mapValues { (_, list) -> list.map { it to (it == current) } }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val viewportWidth = maxWidth
+        val contentWidth = if (content.wrapLines) {
+            viewportWidth
+        } else {
+            val longest = remember(content.lines) { content.lines.maxOfOrNull { it.text.length } ?: 0 }
+            val textWidth = with(density) { (charWidthPx * (longest + 2)).toDp() }
+            maxOf(viewportWidth, textWidth + (if (content.showLineNumbers) gutterWidth else 0.dp) + 20.dp)
+        }
+        val horizontal = rememberScrollState()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (content.wrapLines) Modifier else Modifier.horizontalScroll(horizontal)),
+        ) {
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(top = 8.dp, bottom = 40.dp),
+                modifier = Modifier.width(contentWidth).fillMaxSize(),
+            ) {
+                itemsIndexed(content.lines) { index, line ->
+                    TextLineRow(
+                        line = line,
+                        language = content.language,
+                        matches = matchesByLine[index].orEmpty(),
+                        showNumbers = content.showLineNumbers,
+                        gutterWidth = gutterWidth,
+                        textStyle = textStyle,
+                        gutterStyle = gutterStyle,
+                        wrap = content.wrapLines,
+                        colors = colors,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TextLineRow(
+    line: TextLineUi,
+    language: SyntaxLanguage,
+    matches: List<Pair<TextMatchUi, Boolean>>,
+    showNumbers: Boolean,
+    gutterWidth: androidx.compose.ui.unit.Dp,
+    textStyle: TextStyle,
+    gutterStyle: TextStyle,
+    wrap: Boolean,
+    colors: PortusColors,
+) {
+    val tokens = remember(line.text, language) {
+        runCatching { SyntaxHighlighter.highlight(line.text, language) }.getOrDefault(emptyList())
+    }
+    val annotated = remember(line.text, tokens, matches, colors) {
+        buildHighlighted(line.text, tokens, matches, colors)
+    }
+    Row(modifier = Modifier.padding(end = 10.dp)) {
+        if (showNumbers) {
+            Text(
+                text = line.number?.toString() ?: "",
+                style = gutterStyle,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                modifier = Modifier
+                    .width(gutterWidth)
+                    .padding(end = 8.dp),
+            )
+        } else {
+            Spacer(Modifier.width(12.dp))
+        }
+        Text(
+            text = annotated,
+            style = textStyle,
+            softWrap = wrap,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+    }
+}
+
+private fun buildHighlighted(
+    text: String,
+    tokens: List<sh.portus.presentation.viewer.TokenSpan>,
+    matches: List<Pair<TextMatchUi, Boolean>>,
+    colors: PortusColors,
+): AnnotatedString = buildAnnotatedString {
+    append(text)
+    for (token in tokens) {
+        val style = when (token.kind) {
+            TokenKind.COMMENT -> SpanStyle(color = colors.syntaxComment)
+            TokenKind.STRING -> SpanStyle(color = colors.syntaxString)
+            TokenKind.NUMBER -> SpanStyle(color = colors.syntaxNumber)
+            TokenKind.KEY -> SpanStyle(color = colors.syntaxKey)
+            TokenKind.KEYWORD -> SpanStyle(color = colors.syntaxKeyword, fontWeight = FontWeight.Medium)
+            TokenKind.LITERAL -> SpanStyle(color = colors.syntaxLiteral)
+            TokenKind.VARIABLE -> SpanStyle(color = colors.syntaxVariable)
+            TokenKind.SECTION -> SpanStyle(color = colors.syntaxSection, fontWeight = FontWeight.SemiBold)
+            TokenKind.TIMESTAMP -> SpanStyle(color = colors.textDim)
+            TokenKind.LOG_ERROR -> SpanStyle(color = colors.danger, fontWeight = FontWeight.SemiBold)
+            TokenKind.LOG_WARN -> SpanStyle(color = colors.warn, fontWeight = FontWeight.SemiBold)
+            TokenKind.LOG_INFO -> SpanStyle(color = colors.info)
+            TokenKind.LOG_DEBUG -> SpanStyle(color = colors.textDim)
+        }
+        addStyle(style, token.start.coerceIn(0, text.length), token.end.coerceIn(0, text.length))
+    }
+    for ((match, isCurrent) in matches) {
+        val start = match.start.coerceIn(0, text.length)
+        val end = match.end.coerceIn(start, text.length)
+        addStyle(
+            SpanStyle(
+                background = if (isCurrent) colors.searchHighlightActive else colors.searchHighlight,
+                color = if (isCurrent) colors.onAccent else Color.Unspecified,
+            ),
+            start,
+            end,
+        )
+    }
+}
+
+@Composable
+private fun MediaViewerBody(
+    content: ViewerContentUi.Media,
+    onIntent: (ViewerIntent) -> Unit,
+) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+    val dot = PortusThemeTokens.dot
+    val localPath = content.localPath
+    val isPdf = content.kind == MediaKind.PDF
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (isPdf) colors.canvas else Color.Black),
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            content.error != null -> CenteredMessage(
+                title = if (isPdf) "No se pudo cargar el PDF" else "No se pudo cargar la imagen",
+                detail = content.error!!.toSpanishText(),
+                primaryLabel = "Reintentar",
+                onPrimary = { onIntent(ViewerIntent.Reload) },
+                secondaryLabel = "Abrir con otra app",
+                onSecondary = { onIntent(ViewerIntent.OpenExternally) },
+            )
+            localPath == null -> Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(32.dp),
+            ) {
+                val progress = content.progress
+                if (progress != null && progress > 0f) {
+                    Text(
+                        text = "${(progress * 100).toInt()}%",
+                        style = dot.sectionTitle,
+                        color = colors.accent,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    PortusSegmentedBar(
+                        progress = progress,
+                        activeColor = colors.accent,
+                        height = 14.dp,
+                        modifier = Modifier.width(240.dp),
+                    )
+                } else {
+                    CircularProgressIndicator(color = colors.accent)
+                }
+                content.progressLabel?.let {
+                    Spacer(Modifier.height(12.dp))
+                    Text(it, style = mono.meta, color = colors.textMuted)
+                }
+            }
+            isPdf -> PdfDocumentView(path = localPath, onOpenExternally = { onIntent(ViewerIntent.OpenExternally) })
+            else -> ZoomableLocalImage(path = localPath)
+        }
+    }
+}
+
+@Composable
+private fun ZoomableLocalImage(path: String) {
+    val colors = PortusThemeTokens.colors
+    val image by rememberViewerImage(path, maxDimensionPx = 2560)
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
+
+    fun clamp(raw: Offset, s: Float): Offset {
+        val maxX = viewport.width * (s - 1f) / 2f
+        val maxY = viewport.height * (s - 1f) / 2f
+        return Offset(raw.x.coerceIn(-maxX, maxX), raw.y.coerceIn(-maxY, maxY))
+    }
+
+    when (val state = image) {
+        LocalImageState.Loading -> CircularProgressIndicator(color = colors.accent)
+        LocalImageState.Failed -> CenteredMessage(
+            title = "Formato no compatible",
+            detail = "Android no puede mostrar esta imagen. Prueba «Abrir con otra app».",
+        )
+        is LocalImageState.Ready -> Image(
+            bitmap = state.bitmap,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { viewport = it }
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (scale > 1f) {
+                                scale = 1f
+                                offset = Offset.Zero
+                            } else {
+                                scale = 2.5f
+                            }
+                        },
+                    )
+                }
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val newScale = (scale * zoom).coerceIn(1f, 8f)
+                        scale = newScale
+                        offset = if (newScale > 1f) clamp(offset + pan, newScale) else Offset.Zero
+                    }
+                }
+                .graphicsLayer(
+                    scaleX = scale,
+                    scaleY = scale,
+                    translationX = offset.x,
+                    translationY = offset.y,
+                ),
+        )
+    }
+}
+
+@Composable
+internal fun CenteredMessage(
+    title: String,
+    detail: String,
+    primaryLabel: String? = null,
+    onPrimary: (() -> Unit)? = null,
+    secondaryLabel: String? = null,
+    onSecondary: (() -> Unit)? = null,
+) {
+    val colors = PortusThemeTokens.colors
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(28.dp),
+    ) {
+        Text(
+            text = title,
+            fontFamily = InstrumentSansFamily,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.textPrimary,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = detail,
+            fontFamily = InstrumentSansFamily,
+            fontSize = 13.5.sp,
+            color = colors.textMuted,
+            textAlign = TextAlign.Center,
+        )
+        if (primaryLabel != null && onPrimary != null) {
+            Spacer(Modifier.height(20.dp))
+            PortusPillButton(
+                label = primaryLabel,
+                containerColor = colors.accent,
+                contentColor = colors.onAccent,
+                onClick = onPrimary,
+            )
+        }
+        if (secondaryLabel != null && onSecondary != null) {
+            Spacer(Modifier.height(10.dp))
+            PortusPillButton(
+                label = secondaryLabel,
+                containerColor = colors.surfaceElevated,
+                contentColor = colors.textPrimary,
+                onClick = onSecondary,
+            )
+        }
+    }
+}
