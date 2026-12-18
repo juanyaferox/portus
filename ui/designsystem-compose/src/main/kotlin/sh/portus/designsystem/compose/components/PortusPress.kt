@@ -1,5 +1,8 @@
 package sh.portus.designsystem.compose.components
 
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.DpSize
 import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -34,7 +37,7 @@ private const val MIN_PRESS_MILLIS = 150L
 
 /**
  * How every Portus control answers a press: it sinks to [pressedScale] and its [shape] lifts a
- * tone, then springs back. Inside scrolling lists Compose reports a quick tap's press and release
+ * tone (drawn [inset] inside the element), then springs back. Inside scrolling lists Compose reports a quick tap's press and release
  * almost together, so the pressed look is held for [MIN_PRESS_MILLIS] to stay visible. Put it
  * before the element's clip and background so both move together.
  */
@@ -42,6 +45,7 @@ fun Modifier.portusPressFeedback(
     interactionSource: InteractionSource,
     shape: Shape,
     pressedScale: Float = 0.94f,
+    inset: DpSize = DpSize.Zero,
 ): Modifier = composed {
     var pressed by remember { mutableStateOf(false) }
     LaunchedEffect(interactionSource) {
@@ -75,7 +79,12 @@ fun Modifier.portusPressFeedback(
         scaleY = scale
     }.drawWithContent {
         drawContent()
-        if (lift.alpha > 0f) drawOutline(shape.createOutline(size, layoutDirection, this), lift)
+        if (lift.alpha > 0f) {
+            val dx = inset.width.toPx()
+            val dy = inset.height.toPx()
+            val area = Size(size.width - 2 * dx, size.height - 2 * dy)
+            translate(dx, dy) { drawOutline(shape.createOutline(area, layoutDirection, this), lift) }
+        }
     }
 }
 
@@ -88,10 +97,11 @@ fun Modifier.portusPressable(
     enabled: Boolean = true,
     role: Role = Role.Button,
     pressedScale: Float = 0.94f,
+    inset: DpSize = DpSize.Zero,
 ): Modifier = composed {
     val interaction = remember { MutableInteractionSource() }
     val haptics = LocalHapticFeedback.current
-    portusPressFeedback(interaction, shape, pressedScale)
+    portusPressFeedback(interaction, shape, pressedScale, inset)
         .combinedClickable(
             interactionSource = interaction,
             indication = null,

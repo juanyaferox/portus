@@ -1,5 +1,12 @@
 package sh.portus.designsystem.compose.components
 
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.runtime.getValue
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.runtime.remember
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -373,6 +380,8 @@ fun PortusFileRow(
     metaText: String?,
     isSelected: Boolean,
     showTopDivider: Boolean,
+    /** False while the row above is selected: the divider keeps its slot but is not drawn. */
+    dividerVisible: Boolean = true,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -388,36 +397,57 @@ fun PortusFileRow(
         TileDensity.SPACIOUS -> 58.dp
     }
 
-    val primaryInk = if (isSelected) colors.onAccent else colors.textPrimary
-    val mutedInk = if (isSelected) colors.onAccent.copy(alpha = 0.68f) else colors.textDim
-    val slashColor = if (isSelected) colors.onAccent.copy(alpha = 0.72f) else colors.accent
+    // Selecting only paints: the row keeps its 10 dp inset and its divider slot either way.
+    val selection by animateFloatAsState(
+        targetValue = if (isSelected) 1f else 0f,
+        animationSpec = tween(durationMillis = 220, easing = PortusMotion.Arrive),
+        label = "row-selection",
+    )
+    val primaryInk by animateColorAsState(if (isSelected) colors.onAccent else colors.textPrimary, label = "row-ink")
+    val mutedInk by animateColorAsState(if (isSelected) colors.onAccent.copy(alpha = 0.68f) else colors.textDim, label = "row-muted")
+    val slashColor by animateColorAsState(if (isSelected) colors.onAccent.copy(alpha = 0.72f) else colors.accent, label = "row-slash")
+    val pill = RoundedCornerShape(16.dp)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .alpha(if (isHidden && !isSelected) 0.62f else 1f),
     ) {
-        if (showTopDivider && !isSelected) {
+        if (showTopDivider) {
             PortusDottedDivider(
-                color = colors.borderSubtle,
+                color = colors.borderSubtle.copy(alpha = colors.borderSubtle.alpha * if (dividerVisible) 1f - selection else 0f),
                 modifier = Modifier.padding(start = 52.dp, end = 20.dp),
             )
         }
 
-        val rowShape = if (isSelected) RoundedCornerShape(16.dp) else RoundedCornerShape(0.dp)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(
-                    horizontal = if (isSelected) 10.dp else 0.dp,
-                    vertical = if (isSelected) 2.dp else 0.dp,
+                .heightIn(min = minRowHeight + 4.dp)
+                // The press highlight sits inside the selection pill, so pressing reads smaller
+                // than selecting, and selecting grows the pill out from it.
+                .portusPressable(
+                    pill,
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                    pressedScale = 0.98f,
+                    inset = DpSize(16.dp, 6.dp),
                 )
-                .heightIn(min = minRowHeight)
-                .portusPressable(RoundedCornerShape(16.dp), onClick = onClick, onLongClick = onLongClick, pressedScale = 0.98f)
-                .clip(rowShape)
-                .background(if (isSelected) colors.accent else Color.Transparent)
-                .padding(horizontal = if (isSelected) 10.dp else 20.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 2.dp)
+                .drawBehind {
+                    if (selection > 0f) {
+                        val dx = (1f - selection) * 6.dp.toPx()
+                        val dy = (1f - selection) * 4.dp.toPx()
+                        drawRoundRect(
+                            color = colors.accent.copy(alpha = selection),
+                            topLeft = Offset(dx, dy),
+                            size = Size(size.width - 2 * dx, size.height - 2 * dy),
+                            cornerRadius = CornerRadius(16.dp.toPx()),
+                        )
+                    }
+                }
+                .padding(horizontal = 10.dp, vertical = 10.dp),
         ) {
             Box(
                 contentAlignment = Alignment.CenterStart,
