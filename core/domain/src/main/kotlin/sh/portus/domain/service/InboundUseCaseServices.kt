@@ -11,7 +11,9 @@ import sh.portus.domain.model.ConcurrentTransfers
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.GridColumns
 import sh.portus.domain.model.LockGracePeriod
+import sh.portus.domain.model.ThumbnailKind
 import sh.portus.domain.model.ThumbnailMode
+import sh.portus.domain.model.thumbnailKeyOf
 import sh.portus.domain.model.UserPreferences
 import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostId
@@ -358,6 +360,15 @@ class ManagePreferencesService(
 
     override suspend fun setThumbnailMode(mode: ThumbnailMode) {
         preferencesRepository.update { it.copy(thumbnailMode = mode) }
+    }
+
+    override suspend fun setThumbnailKindShown(kind: ThumbnailKind, shown: Boolean) {
+        preferencesRepository.update { it.copy(thumbnailKinds = if (shown) it.thumbnailKinds + kind else it.thumbnailKinds - kind) }
+    }
+
+    override suspend fun setThumbnailsHidden(hostId: HostId, paths: List<RemotePath>, hidden: Boolean) {
+        val keys = paths.map { thumbnailKeyOf(hostId, it) }
+        preferencesRepository.update { it.copy(hiddenThumbnails = if (hidden) it.hiddenThumbnails + keys else it.hiddenThumbnails - keys.toSet()) }
     }
 
     override suspend fun setAccentColor(accent: AccentColor) {

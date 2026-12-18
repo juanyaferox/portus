@@ -117,6 +117,10 @@ data class UserPreferences(
     val showItemIndex: Boolean = true,
     val cellDensity: CellDensity = CellDensity.COMFORTABLE,
     val thumbnailMode: ThumbnailMode = ThumbnailMode.WIFI_ONLY,
+    /** The kinds of file that show a thumbnail. */
+    val thumbnailKinds: Set<ThumbnailKind> = ThumbnailKind.entries.toSet(),
+    /** Files whose own thumbnail the user removed, by [thumbnailKeyOf]. */
+    val hiddenThumbnails: Set<String> = emptySet(),
 
     // Appearance
     val themeMode: ThemeMode = ThemeMode.CARBON,
@@ -133,3 +137,14 @@ data class UserPreferences(
     val appLockEnabled: Boolean = false,
     val appLockGrace: LockGracePeriod = LockGracePeriod.DEFAULT,
 )
+
+/** Whether files of [kind] show thumbnails at all. */
+fun UserPreferences.showsThumbnailsOf(kind: ThumbnailKind): Boolean =
+    thumbnailMode != ThumbnailMode.NEVER && kind in thumbnailKinds
+
+/** Whether the user removed the thumbnail of [path] on [hostId]. */
+fun UserPreferences.hidesThumbnailOf(hostId: HostId, path: RemotePath): Boolean =
+    thumbnailKeyOf(hostId, path) in hiddenThumbnails
+
+/** One file on one host, as thumbnails are tracked and removed. */
+fun thumbnailKeyOf(hostId: HostId, path: RemotePath): String = "${hostId.value}|${path.value}"

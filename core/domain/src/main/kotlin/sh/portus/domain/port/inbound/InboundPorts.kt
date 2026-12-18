@@ -29,11 +29,13 @@ import sh.portus.domain.model.SortDirection
 import sh.portus.domain.model.SortField
 import sh.portus.domain.model.TextPreview
 import sh.portus.domain.model.ThemeMode
+import sh.portus.domain.model.ThumbnailKind
 import sh.portus.domain.model.ThumbnailMode
 import sh.portus.domain.model.TransferId
 import sh.portus.domain.model.TransferTask
 import sh.portus.domain.model.UploadPlan
 import sh.portus.domain.model.UserPreferences
+import sh.portus.domain.model.thumbnailKeyOf
 
 sealed interface AuthInput {
     data class Password(val password: String?) : AuthInput
@@ -116,6 +118,10 @@ interface ManagePreferencesUseCase {
     suspend fun setShowItemIndex(enabled: Boolean)
     suspend fun setCellDensity(density: CellDensity)
     suspend fun setThumbnailMode(mode: ThumbnailMode)
+    suspend fun setThumbnailKindShown(kind: ThumbnailKind, shown: Boolean)
+
+    /** Removes ([hidden]) or brings back the thumbnails of [paths] on [hostId]. */
+    suspend fun setThumbnailsHidden(hostId: HostId, paths: List<RemotePath>, hidden: Boolean)
     suspend fun setFoldersFirst(enabled: Boolean)
     suspend fun setSort(field: SortField, direction: SortDirection)
     suspend fun cycleSort()
@@ -207,6 +213,6 @@ interface ThumbnailUseCase {
     fun cancelPending()
 
     companion object {
-        fun keyOf(hostId: HostId, path: RemotePath): String = "${hostId.value}|${path.value}"
+        fun keyOf(hostId: HostId, path: RemotePath): String = thumbnailKeyOf(hostId, path)
     }
 }

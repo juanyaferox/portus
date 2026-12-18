@@ -23,6 +23,7 @@ import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.SortDirection
 import sh.portus.domain.model.SortField
 import sh.portus.domain.model.ThemeMode
+import sh.portus.domain.model.ThumbnailKind
 import sh.portus.domain.model.ThumbnailMode
 import sh.portus.domain.model.UserPreferences
 import sh.portus.domain.port.outbound.BookmarkRepository
@@ -212,6 +213,8 @@ object PreferencesRepositoryContractSuite {
             showItemIndex = false,
             cellDensity = CellDensity.COMPACT,
             thumbnailMode = ThumbnailMode.ALWAYS,
+            thumbnailKinds = setOf(ThumbnailKind.IMAGE),
+            hiddenThumbnails = setOf("host-1|/srv/a.png", "host-1|/srv/b c.jpg"),
             themeMode = ThemeMode.SLATE,
             accentColor = AccentColor.VIOLET,
             inAppPreview = false,
@@ -230,6 +233,11 @@ object PreferencesRepositoryContractSuite {
         val partial = repo.observePreferences().first()
         contractCheck(partial == customized.copy(themeMode = ThemeMode.OLED, accentColor = AccentColor.EMERALD)) {
             "Partial update must keep every other field, got $partial"
+        }
+
+        repo.update { it.copy(thumbnailKinds = emptySet()) }
+        contractCheck(repo.observePreferences().first().thumbnailKinds.isEmpty()) {
+            "Turning every kind of thumbnail off must persist as none, not fall back to the default"
         }
     }
 }

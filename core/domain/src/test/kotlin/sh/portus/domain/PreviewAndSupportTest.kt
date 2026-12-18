@@ -2,6 +2,7 @@ package sh.portus.domain
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -42,6 +43,7 @@ import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.SaveHostRequest
 import sh.portus.domain.port.inbound.ThumbnailUseCase
 import sh.portus.domain.service.ManageHostsService
+import sh.portus.domain.service.ManagePreferencesService
 import sh.portus.domain.service.PreviewRemoteFileService
 import sh.portus.domain.service.RetryPolicy
 import sh.portus.domain.service.SessionCoordinator
@@ -280,6 +282,46 @@ class PreviewAndSupportTest {
             )
             h.scope.advanceUntilIdle()
             assertEquals(3, store.storeCalls, "NEVER disables image and PDF thumbnails")
+        } finally {
+            h.scope.cancel()
+        }
+    }
+
+    @Test
+    fun `thumbnails skip the kinds turned off and the files whose thumbnail was removed`() = runTest {
+        val h = RemoteHarness(this)
+        try {
+            h.connect()
+            val prefs = FakePreferencesRepository()
+            val store = FakeThumbnailStore()
+            val thumbs = ThumbnailService(
+                coordinator = h.coordinator,
+                store = store,
+                networkMonitor = FakeNetworkMonitor(online = true, metered = false),
+                preferences = prefs,
+                dispatchers = TestDispatcherProvider(h.dispatcher),
+                scope = h.scope,
+            )
+            val manage = ManagePreferencesService(prefs, FakeKnownHostRepository())
+            listOf("a.png", "b.jpg", "manual.pdf").forEach { h.fs.putFile(RemotePath.of("/srv/$it"), ByteArray(2048) { 1 }) }
+            val nodes: List<RemoteNode> = listOf("a.png", "b.jpg", "manual.pdf").map { h.fs.nodes.getValue(RemotePath.of("/srv/$it")) }
+
+            manage.setThumbnailKindShown(ThumbnailKind.PDF, shown = false)
+            manage.setThumbnailsHidden(h.hostId, listOf(RemotePath.of("/srv/b.jpg")), hidden = true)
+            h.scope.advanceUntilIdle()
+            thumbs.request(h.hostId, nodes)
+            h.scope.advanceUntilIdle()
+            assertEquals(setOf(ThumbnailUseCase.keyOf(h.hostId, RemotePath.of("/srv/a.png"))), thumbs.thumbnails.value.keys)
+            assertEquals(1, store.storeCalls, "neither the PDF nor the removed image is downloaded")
+
+            manage.setThumbnailKindShown(ThumbnailKind.PDF, shown = true)
+            manage.setThumbnailsHidden(h.hostId, listOf(RemotePath.of("/srv/b.jpg")), hidden = false)
+            h.scope.advanceUntilIdle()
+            assertEquals(setOf(ThumbnailKind.IMAGE, ThumbnailKind.PDF), prefs.observePreferences().first().thumbnailKinds)
+            assertEquals(emptySet<String>(), prefs.observePreferences().first().hiddenThumbnails)
+            thumbs.request(h.hostId, nodes)
+            h.scope.advanceUntilIdle()
+            assertEquals(3, store.storeCalls, "turned back on, both are downloaded")
         } finally {
             h.scope.cancel()
         }

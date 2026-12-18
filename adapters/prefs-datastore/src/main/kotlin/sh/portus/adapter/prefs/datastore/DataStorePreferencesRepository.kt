@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -21,6 +22,7 @@ import sh.portus.domain.model.LockGracePeriod
 import sh.portus.domain.model.SortDirection
 import sh.portus.domain.model.SortField
 import sh.portus.domain.model.ThemeMode
+import sh.portus.domain.model.ThumbnailKind
 import sh.portus.domain.model.ThumbnailMode
 import sh.portus.domain.model.UserPreferences
 import sh.portus.domain.port.outbound.PreferencesRepository
@@ -65,6 +67,8 @@ class DataStorePreferencesRepository(
         this[KEY_SHOW_ITEM_INDEX] = next.showItemIndex
         this[KEY_CELL_DENSITY] = next.cellDensity.name
         this[KEY_THUMBNAILS] = next.thumbnailMode.name
+        this[KEY_THUMBNAIL_KINDS] = next.thumbnailKinds.map { it.name }.toSet()
+        this[KEY_HIDDEN_THUMBNAILS] = next.hiddenThumbnails
         this[KEY_THEME] = next.themeMode.name
         this[KEY_ACCENT] = next.accentColor.name
         this[KEY_IN_APP_PREVIEW] = next.inAppPreview
@@ -88,6 +92,11 @@ class DataStorePreferencesRepository(
             showItemIndex = this[KEY_SHOW_ITEM_INDEX] ?: defaults.showItemIndex,
             cellDensity = enumOrDefault(this[KEY_CELL_DENSITY], defaults.cellDensity),
             thumbnailMode = enumOrDefault(this[KEY_THUMBNAILS], defaults.thumbnailMode),
+            // Absent means never chosen (every kind); an empty set means every kind turned off.
+            thumbnailKinds = this[KEY_THUMBNAIL_KINDS]
+                ?.mapNotNull { name -> ThumbnailKind.entries.firstOrNull { it.name == name } }?.toSet()
+                ?: defaults.thumbnailKinds,
+            hiddenThumbnails = this[KEY_HIDDEN_THUMBNAILS] ?: defaults.hiddenThumbnails,
             themeMode = enumOrDefault(this[KEY_THEME], defaults.themeMode),
             accentColor = enumOrDefault(this[KEY_ACCENT], defaults.accentColor),
             inAppPreview = this[KEY_IN_APP_PREVIEW] ?: defaults.inAppPreview,
@@ -113,6 +122,8 @@ class DataStorePreferencesRepository(
         private val KEY_SHOW_ITEM_INDEX = booleanPreferencesKey("show_item_index")
         private val KEY_CELL_DENSITY = stringPreferencesKey("cell_density")
         private val KEY_THUMBNAILS = stringPreferencesKey("thumbnail_mode")
+        private val KEY_THUMBNAIL_KINDS = stringSetPreferencesKey("thumbnail_kinds")
+        private val KEY_HIDDEN_THUMBNAILS = stringSetPreferencesKey("hidden_thumbnails")
         private val KEY_THEME = stringPreferencesKey("theme_mode")
         private val KEY_ACCENT = stringPreferencesKey("accent_color")
         private val KEY_IN_APP_PREVIEW = booleanPreferencesKey("in_app_preview")

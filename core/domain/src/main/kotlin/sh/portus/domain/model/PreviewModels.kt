@@ -126,7 +126,10 @@ object PreviewClassifier {
         return ext in textExt
     }
 
-    fun thumbnailKindOf(node: RemoteNode, maxSourceBytes: Long): ThumbnailKind? {
+    /** Above this, a file is not downloaded for its thumbnail. */
+    const val MAX_THUMBNAIL_SOURCE_BYTES: Long = 24L * 1024 * 1024
+
+    fun thumbnailKindOf(node: RemoteNode, maxSourceBytes: Long = MAX_THUMBNAIL_SOURCE_BYTES): ThumbnailKind? {
         if (node.isNavigableDirectory) return null
         if (node.sizeBytes <= 0L || node.sizeBytes > maxSourceBytes) return null
         val ext = FileKindClassifier.extensionOf(node.name)

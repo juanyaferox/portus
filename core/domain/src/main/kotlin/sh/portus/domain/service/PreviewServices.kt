@@ -20,6 +20,9 @@ import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.TextPreview
 import sh.portus.domain.model.ThumbnailKind
 import sh.portus.domain.model.ThumbnailMode
+import sh.portus.domain.model.UserPreferences
+import sh.portus.domain.model.hidesThumbnailOf
+import sh.portus.domain.model.showsThumbnailsOf
 import sh.portus.domain.port.inbound.PreviewRemoteFileUseCase
 import sh.portus.domain.port.inbound.ThumbnailUseCase
 import sh.portus.domain.port.outbound.DispatcherProvider
@@ -189,7 +192,8 @@ object TextPreviewDecoder {
 
 /**
  * Fetches and caches thumbnails for the image and PDF files of the visible directory, honoring the
- * user's data-saving rule (always / Wi-Fi only / never) and never fetching the same file twice.
+ * user's data-saving rule (always / Wi-Fi only / never), the kinds they show and the files whose
+ * thumbnail they removed, and never fetching the same file twice.
  */
 class ThumbnailService(
     private val coordinator: SessionCoordinator,
@@ -208,7 +212,7 @@ class ThumbnailService(
     private val failedKeys = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
-    private var mode: ThumbnailMode = ThumbnailMode.WIFI_ONLY
+    private var prefs: UserPreferences = UserPreferences()
 
     @Volatile
     private var batchJob: Job? = null
@@ -217,7 +221,7 @@ class ThumbnailService(
     private var batchHost: HostId? = null
 
     init {
-        scope.launch { preferences.observePreferences().collect { mode = it.thumbnailMode } }
+        scope.launch { preferences.observePreferences().collect { prefs = it } }
         scope.launch {
             coordinator.explicitDisconnects.collect { host -> if (host == batchHost) cancelPending() }
         }
@@ -225,9 +229,12 @@ class ThumbnailService(
 
     override fun request(hostId: HostId, nodes: List<RemoteNode>) {
         batchJob?.cancel()
-        if (mode == ThumbnailMode.NEVER) return
+        val prefs = prefs
+        if (prefs.thumbnailMode == ThumbnailMode.NEVER) return
         val candidates = nodes.mapNotNull { node ->
-            PreviewClassifier.thumbnailKindOf(node, maxSourceBytes)?.let { kind -> node to kind }
+            PreviewClassifier.thumbnailKindOf(node, maxSourceBytes)
+                ?.takeIf { kind -> prefs.showsThumbnailsOf(kind) && !prefs.hidesThumbnailOf(hostId, node.path) }
+                ?.let { kind -> node to kind }
         }
         if (candidates.isEmpty()) return
 
@@ -281,7 +288,7 @@ class ThumbnailService(
 
     private fun mayFetch(): Boolean {
         val status = networkMonitor.status.value
-        return when (mode) {
+        return when (prefs.thumbnailMode) {
             ThumbnailMode.ALWAYS -> status.isOnline
             ThumbnailMode.WIFI_ONLY -> status.isOnline && !status.isMetered
             ThumbnailMode.NEVER -> false
@@ -301,7 +308,7 @@ class ThumbnailService(
     }
 
     companion object {
-        const val MAX_THUMBNAIL_SOURCE_BYTES: Long = 24L * 1024 * 1024
+        const val MAX_THUMBNAIL_SOURCE_BYTES: Long = PreviewClassifier.MAX_THUMBNAIL_SOURCE_BYTES
         private const val MAX_TRACKED_THUMBNAILS = 3_000
 
         /** Content-derived key: a changed remote image (size or mtime) gets a fresh thumbnail. */
