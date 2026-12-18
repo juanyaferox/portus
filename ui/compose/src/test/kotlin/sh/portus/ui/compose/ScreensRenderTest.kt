@@ -10,6 +10,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import sh.portus.designsystem.compose.components.portusMenuBackdropSource
+import sh.portus.designsystem.compose.components.PortusMenuSurface
+import sh.portus.designsystem.compose.components.PortusMenuItem
+import sh.portus.designsystem.compose.components.PortusMenuBackdrop
+import sh.portus.designsystem.compose.components.LocalPortusMenuBackdrop
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
@@ -966,6 +974,50 @@ class ScreensRenderTest {
             listOf<Any>(SettingsIntent.SetImageThumbnails(false), SettingsIntent.SetPdfThumbnails(true)),
             intents.toList(),
         )
+    }
+
+    /**
+     * A menu panel over a red stripe, beside the content it was opened over (a popup is another
+     * window, which a capture of this one would miss). Returns the red of the panel over the stripe.
+     */
+    private fun menuPanelRedOverAStripe(name: String): Int {
+        val backdrop = PortusMenuBackdrop()
+        render(name) {
+            CompositionLocalProvider(LocalPortusMenuBackdrop provides backdrop) {
+                Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize().portusMenuBackdropSource(backdrop)) {
+                        Box(Modifier.offset(x = 150.dp).size(width = 40.dp, height = 800.dp).background(Color.Red))
+                    }
+                    PortusMenuSurface(Modifier.offset(x = 100.dp, y = 200.dp)) {
+                        PortusMenuItem("Nueva carpeta", onClick = {})
+                        PortusMenuItem("Subir archivos", onClick = {})
+                    }
+                }
+            }
+        }
+        val dp = compose.density.density
+        val screen = drawnScreen()
+        // Beside "Nueva carpeta"'s text, inside the panel: over the stripe, and well left of it.
+        val overStripe = screen.getPixel((170 * dp).toInt(), (206 * dp).toInt())
+        val beside = screen.getPixel((112 * dp).toInt(), (206 * dp).toInt())
+        assertTrue("away from the stripe the panel shows no red: ${Integer.toHexString(beside)}", android.graphics.Color.red(beside) < 60)
+        return android.graphics.Color.red(overStripe)
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun aMenuIsAcrylicOverWhatIsRightBehindIt() {
+        // Its own copy of what lies behind it, lined up, shows through a 65 % tint (the blur
+        // itself is not drawn by the test renderer).
+        val red = menuPanelRedOverAStripe("menu-acrylic")
+        assertTrue("the stripe shows through the panel: red $red", red > 90)
+    }
+
+    @Test
+    fun withoutBlurAMenuStaysNearlyOpaque() {
+        // Before Android 12 nothing can be blurred: the panel hides what is behind it instead.
+        val red = menuPanelRedOverAStripe("menu-opaque")
+        assertTrue("the stripe hardly shows: red $red", red < 55)
     }
 
     @Test
