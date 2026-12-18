@@ -17,11 +17,13 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Small in-memory cache of decoded thumbnails (they are tiny WebP files on disk) so scrolling a
- * photo folder never decodes the same file twice.
+ * In-memory cache of decoded thumbnails so scrolling a photo folder never decodes the same file
+ * twice. A thumbnail is about 1.4 MB decoded (512 px on its short side), so the budget is a slice
+ * of the heap: a sixth of it, between 24 and 96 MB.
  */
 private object ThumbnailMemoryCache {
-    private val cache = object : LruCache<String, ImageBitmap>(24 * 1024 * 1024) {
+    private val budgetBytes = (Runtime.getRuntime().maxMemory() / 6).coerceIn(24L shl 20, 96L shl 20).toInt()
+    private val cache = object : LruCache<String, ImageBitmap>(budgetBytes) {
         override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4
     }
 

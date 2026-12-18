@@ -88,7 +88,7 @@ class UploadSourcesAndThumbnailsTest {
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun thumbnailsAreDownscaledCachedAndPrunedByAge() = runTest {
-        val store = AndroidThumbnailStore(context, maxDimensionPx = 200, maxCacheBytes = Long.MAX_VALUE)
+        val store = AndroidThumbnailStore(context, shortSidePx = 200, maxCacheBytes = Long.MAX_VALUE)
         val original = Bitmap.createBitmap(1200, 800, Bitmap.Config.ARGB_8888).apply {
             Canvas(this).drawColor(Color.rgb(34, 197, 94))
         }
@@ -105,7 +105,7 @@ class UploadSourcesAndThumbnailsTest {
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, bounds)
-        assertTrue("longest side must be <= 200, was ${bounds.outWidth}x${bounds.outHeight}", maxOf(bounds.outWidth, bounds.outHeight) <= 200)
+        assertTrue("short side must be <= 200, was ${bounds.outWidth}x${bounds.outHeight}", minOf(bounds.outWidth, bounds.outHeight) <= 200)
         assertTrue("aspect ratio is kept", bounds.outWidth > bounds.outHeight)
 
         // Garbage input never leaves a thumbnail behind.
@@ -117,7 +117,7 @@ class UploadSourcesAndThumbnailsTest {
         assertNull(store.lookup("k2"))
 
         // LRU pruning keeps the newest thumbnail.
-        val tinyBudget = AndroidThumbnailStore(context, maxDimensionPx = 200, maxCacheBytes = 1L)
+        val tinyBudget = AndroidThumbnailStore(context, shortSidePx = 200, maxCacheBytes = 1L)
         File(path).setLastModified(System.currentTimeMillis() - 60_000L)
         val second = tinyBudget.store("k3") { out ->
             out.write(png)
@@ -131,25 +131,24 @@ class UploadSourcesAndThumbnailsTest {
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun pdfThumbnailsRenderFirstPageAsWebpAndHandleEncryptedOrCorruptFiles() = runTest {
-        // 1. Verify PDF page scaling math across portrait, landscape, tiny, and degenerate pages.
-        assertEquals(141 to 200, AndroidThumbnailStore.computePdfThumbnailSize(595, 842, 200))
-        assertEquals(200 to 113, AndroidThumbnailStore.computePdfThumbnailSize(1920, 1080, 200))
-        assertEquals(144 to 200, AndroidThumbnailStore.computePdfThumbnailSize(72, 100, 200))
-        assertEquals(200 to 200, AndroidThumbnailStore.computePdfThumbnailSize(0, 0, 200))
+        // 1. Verify page scaling across portrait, landscape, tiny, and degenerate pages.
+        assertEquals(200 to 283, AndroidThumbnailStore.thumbnailSizeFor(595, 842, shortSide = 200))
+        assertEquals(356 to 200, AndroidThumbnailStore.thumbnailSizeFor(1920, 1080, shortSide = 200))
+        assertEquals(72 to 100, AndroidThumbnailStore.thumbnailSizeFor(72, 100, shortSide = 200))
 
         // 2. Verify PDF pipeline end-to-end: magic header gate, rendering, WebP compression, caching & cleanup.
         //    (Robolectric stubs native PDFium PdfRenderer to 0 pages on host JVM, so inject a deterministic renderer.)
         var rendererInvocations = 0
         val store = AndroidThumbnailStore(
             context = context,
-            maxDimensionPx = 200,
+            shortSidePx = 200,
             maxCacheBytes = Long.MAX_VALUE,
-            pdfPageRenderer = { file, maxDim ->
+            pdfPageRenderer = { file, sizeFor ->
                 rendererInvocations++
                 val content = file.readText()
                 if (content.contains("ENCRYPTED")) throw SecurityException("password required")
                 if (content.contains("CORRUPT")) return@AndroidThumbnailStore null
-                val (w, h) = AndroidThumbnailStore.computePdfThumbnailSize(595, 842, maxDim)
+                val (w, h) = sizeFor(595, 842)
                 Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
                     Canvas(this).drawColor(Color.WHITE)
                 }
@@ -169,8 +168,8 @@ class UploadSourcesAndThumbnailsTest {
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, bounds)
-        assertEquals(141, bounds.outWidth)
-        assertEquals(200, bounds.outHeight)
+        assertEquals(200, bounds.outWidth)
+        assertEquals(283, bounds.outHeight)
 
         // Non-PDF garbage is rejected by header check before ever touching PdfRenderer.
         val notPdf = store.store("pdf-garbage", ThumbnailKind.PDF) { out ->
@@ -210,6 +209,45 @@ class UploadSourcesAndThumbnailsTest {
         // No temporary .src-* or .tmp-* files left behind in thumbs directory.
         val thumbsDir = File(context.cacheDir, AndroidThumbnailStore.THUMBS_DIR)
         assertTrue(thumbsDir.listFiles().orEmpty().none { it.name.startsWith(".src-") || it.name.startsWith(".tmp-") })
+    }
+
+    @Test
+    fun thumbnailsKeepEnoughPixelsOnTheShortSideToFillACell() {
+        // A cell crops the picture to fill itself, so the short side is what ends up on screen.
+        assertEquals(683 to 512, AndroidThumbnailStore.thumbnailSizeFor(4000, 3000))
+        assertEquals(512 to 910, AndroidThumbnailStore.thumbnailSizeFor(3000, 5333))
+        // A panorama is capped on its long side, not shrunk to a sliver.
+        assertEquals(1536 to 256, AndroidThumbnailStore.thumbnailSizeFor(6000, 1000))
+        // A small picture is never blown up, and an A4 page keeps its proportions.
+        assertEquals(300 to 200, AndroidThumbnailStore.thumbnailSizeFor(300, 200))
+        assertEquals(512 to 725, AndroidThumbnailStore.thumbnailSizeFor(595, 842))
+        assertEquals(1 to 1, AndroidThumbnailStore.thumbnailSizeFor(0, 0))
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aPhotoThumbnailIsStoredAtThatSizeAndOldSmallOnesAreDropped() = runTest {
+        // Thumbnails cached by older versions were 320 px on the long side: they must not be reused.
+        val legacy = File(context.cacheDir, "thumbs").apply { mkdirs() }
+        File(legacy, "k-old.webp").writeBytes(byteArrayOf(1, 2, 3))
+        val store = AndroidThumbnailStore(context, maxCacheBytes = Long.MAX_VALUE)
+        val photo = Bitmap.createBitmap(2000, 1500, Bitmap.Config.ARGB_8888).apply {
+            Canvas(this).drawColor(Color.rgb(30, 64, 175))
+        }
+        val png = java.io.ByteArrayOutputStream().also { photo.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+
+        val stored = store.store("big") { out ->
+            out.write(png)
+            DomainResult.ok(png.size.toLong())
+        }
+
+        val path = (stored as DomainResult.Success).value
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        assertEquals(683, bounds.outWidth)
+        assertEquals(512, bounds.outHeight)
+        assertNull(store.lookup("k-old"))
+        assertFalse("the old 320 px cache is deleted", legacy.exists())
     }
 
     /** Builds a valid, minimal single-page PDF 1.4 document with exact byte xref offsets. */
