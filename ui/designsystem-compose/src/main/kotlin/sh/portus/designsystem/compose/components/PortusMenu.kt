@@ -1,6 +1,15 @@
 package sh.portus.designsystem.compose.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -14,21 +23,37 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import sh.portus.designsystem.compose.theme.InstrumentSansFamily
 import sh.portus.designsystem.compose.theme.PortusThemeTokens
 
@@ -36,8 +61,9 @@ private val MenuShape = RoundedCornerShape(24.dp)
 private val MenuItemShape = RoundedCornerShape(18.dp)
 
 /**
- * The look of every Portus menu, in the dock's language: a raised surface with full rounding, a
- * 6 dp inset and a black shadow, an optional micro-label [title], and pill-shaped items.
+ * The look of every Portus menu, in the dock's language: full rounding, a 6 dp inset, an optional
+ * micro-label [title] and pill-shaped items, on an acrylic panel: 86 % opaque with a hairline of
+ * light, over a screen that [portusMenuBlur] softens while the menu is open.
  */
 @Composable
 fun PortusMenuSurface(
@@ -48,9 +74,9 @@ fun PortusMenuSurface(
     Column(
         modifier = modifier
             .widthIn(min = 208.dp, max = 288.dp)
-            .shadow(elevation = 20.dp, shape = MenuShape, ambientColor = Color.Black, spotColor = Color.Black)
             .clip(MenuShape)
-            .background(PortusThemeTokens.colors.surfaceElevated)
+            .background(PortusThemeTokens.colors.surfaceElevated.copy(alpha = 0.86f))
+            .border(1.dp, PortusThemeTokens.colors.textPrimary.copy(alpha = 0.08f), MenuShape)
             .padding(6.dp),
     ) {
         if (title != null) {
@@ -121,25 +147,94 @@ fun PortusMenuDivider() {
     PortusDottedDivider(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
 }
 
-/** A dropdown that opens from its anchor and shows a [PortusMenuSurface]. */
+/** Room around the surface inside the popup window, so nothing at its edge gets clipped. */
+private val ShadowRoom = 12.dp
+
+/** Counts open menus so the app root can soften what lies behind them. */
+class PortusMenuBackdrop {
+    var openMenus by mutableIntStateOf(0)
+}
+
+val LocalPortusMenuBackdrop = staticCompositionLocalOf { PortusMenuBackdrop() }
+
+/**
+ * Softens this content while a menu is open, which makes the translucent menu read as acrylic
+ * (blur needs Android 12; older versions only see the translucency).
+ */
+fun Modifier.portusMenuBlur(backdrop: PortusMenuBackdrop): Modifier = composed {
+    val radius by animateDpAsState(
+        targetValue = if (backdrop.openMenus > 0) 14.dp else 0.dp,
+        animationSpec = tween(durationMillis = 200),
+        label = "menu-blur",
+    )
+    if (radius > 0.dp) blur(radius, BlurredEdgeTreatment.Unbounded) else this
+}
+
+/**
+ * A menu that opens below its anchor (above it if there is no room), with the surface's edge on
+ * the anchor's visible edge: its right edge for an anchor in the right half, else its left edge.
+ * [anchorInset] is the gap between the anchor's touch box and what is drawn (2 dp for circle
+ * buttons).
+ */
 @Composable
 fun PortusMenu(
     expanded: Boolean,
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
     title: String? = null,
-    offset: DpOffset = DpOffset(0.dp, 6.dp),
+    anchorInset: Dp = 2.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    DropdownMenu(
-        expanded = expanded,
+    val visible = remember { MutableTransitionState(false) }
+    visible.targetState = expanded
+    val backdrop = LocalPortusMenuBackdrop.current
+    DisposableEffect(expanded) {
+        if (expanded) backdrop.openMenus++
+        onDispose { if (expanded) backdrop.openMenus-- }
+    }
+    if (!visible.currentState && !visible.targetState) return
+    val density = LocalDensity.current
+    val position = remember(density, anchorInset) {
+        with(density) { MenuPosition(ShadowRoom.roundToPx(), 6.dp.roundToPx(), anchorInset.roundToPx()) }
+    }
+    Popup(
+        popupPositionProvider = position,
         onDismissRequest = onDismissRequest,
-        offset = offset,
-        containerColor = Color.Transparent,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        modifier = modifier,
+        properties = PopupProperties(focusable = true),
     ) {
-        PortusMenuSurface(title = title, modifier = Modifier.padding(horizontal = 8.dp), content = content)
+        AnimatedVisibility(
+            visibleState = visible,
+            enter = fadeIn(PortusMotion.arrive(180)) + scaleIn(PortusMotion.arrive(180), initialScale = 0.94f, transformOrigin = TransformOrigin(0.5f, 0f)),
+            exit = fadeOut(PortusMotion.leave(120)) + scaleOut(PortusMotion.leave(120), targetScale = 0.97f, transformOrigin = TransformOrigin(0.5f, 0f)),
+        ) {
+            PortusMenuSurface(title = title, modifier = Modifier.padding(ShadowRoom).then(modifier), content = content)
+        }
+    }
+}
+
+/** Places a menu popup (which includes [room] on every side) against its anchor; see [PortusMenu]. */
+internal class MenuPosition(private val room: Int, private val gap: Int, private val anchorInset: Int) : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ): IntOffset {
+        val endAligned = anchorBounds.center.x > windowSize.width / 2
+        val x = if (endAligned) {
+            anchorBounds.right - anchorInset + room - popupContentSize.width
+        } else {
+            anchorBounds.left + anchorInset - room
+        }
+        val below = anchorBounds.bottom + gap - room
+        val y = if (below + popupContentSize.height - room <= windowSize.height) {
+            below
+        } else {
+            anchorBounds.top - gap - popupContentSize.height + room
+        }
+        return IntOffset(
+            x.coerceIn(-room, maxOf(-room, windowSize.width - popupContentSize.width + room)),
+            y.coerceAtLeast(-room),
+        )
     }
 }

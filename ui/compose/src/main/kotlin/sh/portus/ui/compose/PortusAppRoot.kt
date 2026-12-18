@@ -1,5 +1,9 @@
 package sh.portus.ui.compose
 
+import androidx.compose.runtime.CompositionLocalProvider
+import sh.portus.designsystem.compose.components.portusMenuBlur
+import sh.portus.designsystem.compose.components.LocalPortusMenuBackdrop
+import sh.portus.designsystem.compose.components.PortusMenuBackdrop
 import sh.portus.designsystem.compose.components.DockClearance
 import androidx.compose.animation.EnterTransition
 import sh.portus.designsystem.compose.components.PortusMotion
@@ -343,6 +347,8 @@ fun PortusAppRoot(
             view.context.findActivity()?.window?.setBackgroundDrawable(ColorDrawable(colors.canvas.toArgb()))
         }
 
+        val menuBackdrop = remember { PortusMenuBackdrop() }
+        CompositionLocalProvider(LocalPortusMenuBackdrop provides menuBackdrop) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -351,6 +357,7 @@ fun PortusAppRoot(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .portusMenuBlur(menuBackdrop)
                     .windowInsetsPadding(WindowInsets.statusBars),
             ) {
                 PortusScreenSwitch(
@@ -386,7 +393,7 @@ fun PortusAppRoot(
             }
 
             // One floating dock: navigation, or the selection actions in the same capsule.
-            PortusOverlay(visible = viewerState.content == null, modifier = Modifier.align(Alignment.BottomCenter)) {
+            PortusOverlay(visible = viewerState.content == null, modifier = Modifier.align(Alignment.BottomCenter).portusMenuBlur(menuBackdrop)) {
               Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
                 PortusBottomFade(height = DockClearance + 16.dp, modifier = Modifier.align(Alignment.BottomCenter))
                 PortusBottomDock(
@@ -414,7 +421,7 @@ fun PortusAppRoot(
               }
             }
 
-            PortusOverlay(value = viewerState.content) { content ->
+            PortusOverlay(value = viewerState.content, modifier = Modifier.portusMenuBlur(menuBackdrop)) { content ->
                 ViewerScreen(
                     content = content,
                     onIntent = viewerViewModel::dispatch,
@@ -476,6 +483,7 @@ fun PortusAppRoot(
                     onExitApp = platform::exitApp,
                 )
             }
+        }
         }
     }
 }
