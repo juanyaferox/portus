@@ -10,6 +10,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -306,6 +309,9 @@ class ScreensRenderTest {
         compose.onNode(hasText(name, substring = true) or hasContentDescription(name))
             .fetchSemanticsNode().boundsInRoot.height
 
+    private fun topOf(name: String): Float =
+        compose.onNode(hasText(name, substring = true)).fetchSemanticsNode().boundsInRoot.top
+
     private fun gridWithLongNameAndSelection(columns: Int): BrowserState {
         val base = sampleBrowser(columns)
         val long = base.items.first { it.fullName == "docker-compose.yml" }.copy(
@@ -344,6 +350,41 @@ class ScreensRenderTest {
         longCell.assertTextContains("…", substring = true)
         if (columns <= 4) longCell.assertTextContains("docker-compos….yml")
         assertEquals("long name at $columns columns", reference, longCell.fetchSemanticsNode().boundsInRoot.height, 0.5f)
+    }
+
+    @Test
+    fun enteringSelectionKeepsEveryRowInPlace() {
+        val normal = sampleBrowser(columns = 1)
+        var state by mutableStateOf(normal)
+        compose.setContent {
+            PortusTheme(style = PortusThemeStyle.CARBON, accent = PortusAccent.EMERALD) {
+                BrowserScreen(
+                    state = state,
+                    transfers = TransfersState(),
+                    onIntent = {},
+                    onTransfersIntent = {},
+                    onGoToHosts = {},
+                    onPickFilesToUpload = {},
+                )
+            }
+        }
+        compose.waitForIdle()
+        val rows = listOf("conf.d/", "docker-compose.yml", "app.log", "README.md")
+        val before = rows.associateWith(::topOf)
+
+        compose.runOnIdle {
+            state = normal.copy(
+                selectionMode = true,
+                selectedPaths = setOf("/srv/app.log"),
+                items = normal.items.map { it.copy(isSelected = it.path == "/srv/app.log") },
+            )
+        }
+        compose.waitForIdle()
+
+        for (row in rows) assertEquals("row '$row' moved", before.getValue(row), topOf(row), 0.5f)
+        compose.onNodeWithText("SELECCIONADO").assertIsDisplayed()
+        compose.onNodeWithText("TODO").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Salir de la selección").assertIsDisplayed()
     }
 
     @Test

@@ -1,6 +1,7 @@
 package sh.portus.ui.compose.browser
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -147,16 +148,9 @@ fun BrowserScreen(
             .fillMaxSize()
             .background(colors.canvas),
     ) {
-        if (state.selectionMode) {
-            SelectionHeroHeader(state = state, onIntent = onIntent)
-            BrowserPathBreadcrumbs(
-                state = state,
-                showCurrentSegment = true,
-                onIntent = onIntent,
-                modifier = Modifier.padding(top = 12.dp),
-            )
-            SelectionHintStrip()
-        } else {
+        // One header for both modes: selection only swaps the title and the control strip's
+        // contents in place, so nothing below moves.
+        run {
             BrowserTopBar(
                 state = state,
                 transfers = transfers,
@@ -458,20 +452,45 @@ private fun BrowserDirectoryHero(
     ) {
         BrowserPathBreadcrumbs(
             state = state,
-            showCurrentSegment = false,
+            // While selecting, the title shows the count, so the path names the folder.
+            showCurrentSegment = state.selectionMode,
             onIntent = onIntent,
         )
-        Text(
-            text = folderTitle,
-            style = titleStyle,
-            color = colors.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onIntent(BrowserIntent.OpenEditPath) }
-                .padding(horizontal = 20.dp, vertical = 2.dp),
-        )
+        Crossfade(targetState = state.selectionMode, label = "title", modifier = Modifier.fillMaxWidth()) { selecting ->
+            if (selecting) {
+                // Same style as the folder title, so the slot keeps its height.
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = state.selectedCount.toString().padStart(2, '0'),
+                        style = titleStyle,
+                        color = colors.accent,
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    PortusMicroLabel(
+                        text = if (state.selectedCount == 1) "seleccionado" else "seleccionados",
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
+                }
+            } else {
+                Text(
+                    text = folderTitle,
+                    style = titleStyle,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onIntent(BrowserIntent.OpenEditPath) }
+                        .padding(horizontal = 20.dp, vertical = 2.dp),
+                )
+            }
+        }
     }
 }
 
@@ -499,6 +518,7 @@ private fun BrowserPathBreadcrumbs(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = 30.dp)
             .padding(horizontal = 20.dp),
     ) {
         if (state.canNavigateBack && !state.selectionMode) {
@@ -626,11 +646,14 @@ private fun InstrumentControlStrip(
             .padding(top = 12.dp),
     ) {
         PortusDottedDivider(modifier = Modifier.padding(horizontal = 20.dp))
-        Row(
+        Crossfade(targetState = state.selectionMode, label = "controls", modifier = Modifier.fillMaxWidth()) { selecting ->
+        if (selecting) {
+            SelectionControls(state = state, onIntent = onIntent)
+        } else Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 44.dp)
+                .heightIn(min = STRIP_HEIGHT)
                 .padding(horizontal = 20.dp),
         ) {
             Row(
@@ -720,7 +743,57 @@ private fun InstrumentControlStrip(
                 color = colors.textPrimary,
             )
         }
+        }
         PortusDottedDivider(modifier = Modifier.padding(horizontal = 20.dp))
+    }
+}
+
+/** Both strip variants share this height, so switching between them moves nothing. */
+private val STRIP_HEIGHT = 48.dp
+
+@Composable
+private fun SelectionControls(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+    val allSelected = state.items.isNotEmpty() && state.selectedCount >= state.items.size
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(STRIP_HEIGHT)
+            .padding(start = 20.dp, end = 6.dp),
+    ) {
+        Text(
+            text = if (allSelected) "NINGUNO" else "TODO",
+            style = mono.micro,
+            color = colors.textPrimary,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(role = Role.Button) {
+                    onIntent(if (allSelected) BrowserIntent.ClearSelection else BrowserIntent.SelectAll)
+                }
+                .padding(vertical = 8.dp),
+        )
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = "DE ${state.totalCount}",
+            style = mono.micro,
+            color = colors.textMuted,
+        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(STRIP_HEIGHT)
+                .clip(CircleShape)
+                .clickable(role = Role.Button) { onIntent(BrowserIntent.ClearSelection) },
+        ) {
+            Icon(
+                imageVector = PortusIcons.Close,
+                contentDescription = "Salir de la selección",
+                tint = colors.textPrimary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
 
@@ -733,90 +806,6 @@ private fun sortControlParts(sort: SortLabel): Pair<String, Boolean> = when (sor
     SortLabel.MODIFIED_DESC -> "fecha" to false
     SortLabel.TYPE_ASC -> "tipo" to true
     SortLabel.TYPE_DESC -> "tipo" to false
-}
-
-@Composable
-private fun SelectionHeroHeader(
-    state: BrowserState,
-    onIntent: (BrowserIntent) -> Unit,
-) {
-    val colors = PortusThemeTokens.colors
-    val dot = PortusThemeTokens.dot
-    val allSelected = state.items.isNotEmpty() && state.selectedCount >= state.items.size
-
-    Row(
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.SpaceBetween,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 20.dp, end = 16.dp, top = 12.dp),
-    ) {
-        Column {
-            Text(
-                text = state.selectedCount.toString().padStart(2, '0'),
-                style = dot.selectionCount,
-                color = colors.accent,
-            )
-            Spacer(Modifier.height(4.dp))
-            PortusMicroLabel(
-                text = if (state.selectedCount == 1) "seleccionado" else "seleccionados",
-            )
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button) {
-                        if (allSelected) {
-                            onIntent(BrowserIntent.ClearSelection)
-                        } else {
-                            onIntent(BrowserIntent.SelectAll)
-                        }
-                    }
-                    .padding(horizontal = 12.dp),
-            ) {
-                PortusMicroLabel(
-                    text = if (allSelected) "ninguno" else "todo",
-                    color = colors.textPrimary,
-                )
-            }
-            PortusCircleButton(
-                icon = PortusIcons.Close,
-                contentDescription = "Salir de la selección",
-                onClick = { onIntent(BrowserIntent.ClearSelection) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun SelectionHintStrip() {
-    val colors = PortusThemeTokens.colors
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 10.dp),
-    ) {
-        PortusDottedDivider(modifier = Modifier.padding(horizontal = 20.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(38.dp)
-                .padding(horizontal = 20.dp),
-        ) {
-            PortusMicroLabel(
-                text = "toca para añadir o quitar",
-                color = colors.textMuted,
-            )
-        }
-        PortusDottedDivider(modifier = Modifier.padding(horizontal = 20.dp))
-    }
 }
 
 @Composable
