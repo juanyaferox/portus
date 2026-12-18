@@ -2,6 +2,15 @@
 
 Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Compose**, **arquitectura hexagonal estricta (11 módulos)**, **Koin** y explorador en **lista por defecto o cuadrícula de 2–6 columnas (con *pinch-to-zoom*)**.
 
+## Capturas
+
+<table>
+  <tr><td align="center"><img src="docs/screenshots/hosts.png" width="190" alt="Servidores"><br><sub>Servidores</sub></td><td align="center"><img src="docs/screenshots/browser-list.png" width="190" alt="Explorador (lista)"><br><sub>Explorador (lista)</sub></td><td align="center"><img src="docs/screenshots/browser-grid.png" width="190" alt="Cuadrícula"><br><sub>Cuadrícula</sub></td><td align="center"><img src="docs/screenshots/browser-selection.png" width="190" alt="Selección"><br><sub>Selección</sub></td></tr>
+  <tr><td align="center"><img src="docs/screenshots/transfers-sheet.png" width="190" alt="Transferencias"><br><sub>Transferencias</sub></td><td align="center"><img src="docs/screenshots/viewer-yaml.png" width="190" alt="Visor de texto"><br><sub>Visor de texto</sub></td><td align="center"><img src="docs/screenshots/settings.png" width="190" alt="Ajustes"><br><sub>Ajustes</sub></td><td align="center"><img src="docs/screenshots/lock.png" width="190" alt="Bloqueo"><br><sub>Bloqueo</sub></td></tr>
+</table>
+
+<sub>Generadas por <code>ScreensRenderTest</code> (Robolectric, 384 dp, sin emulador); para regenerarlas, ver «Comandos útiles».</sub>
+
 ## Alcance MVP (Fases 1 y 2)
 
 * **Gestión de servidores SFTP orientada a VPN:** Alta/edición de perfiles (Host/IP, Puerto, Usuario Linux y contraseña Linux — con opción plegable de clave SSH), bookmarks de rutas rápidas y cifrado silencioso en reposo mediante **Android Keystore (AES-256-GCM)**.
