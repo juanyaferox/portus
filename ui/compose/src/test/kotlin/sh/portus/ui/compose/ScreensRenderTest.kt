@@ -1,0 +1,656 @@
+package sh.portus.ui.compose
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import java.io.File
+import kotlinx.coroutines.flow.emptyFlow
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import sh.portus.designsystem.compose.components.PortusBottomFade
+import sh.portus.designsystem.compose.components.PortusToast
+import sh.portus.designsystem.compose.theme.PortusAccent
+import sh.portus.designsystem.compose.theme.PortusTheme
+import sh.portus.designsystem.compose.theme.PortusThemeStyle
+import sh.portus.designsystem.compose.theme.PortusThemeTokens
+import sh.portus.presentation.browser.BreadcrumbSegmentUi
+import sh.portus.presentation.browser.BrowserState
+import sh.portus.presentation.browser.FileItemUi
+import sh.portus.presentation.browser.SessionTabUi
+import sh.portus.presentation.common.ErrorKind
+import sh.portus.presentation.common.FileVisualKind
+import sh.portus.presentation.common.UiMessage
+import sh.portus.presentation.hosts.BookmarkChipUi
+import sh.portus.presentation.hosts.HostCardUi
+import sh.portus.presentation.hosts.HostsState
+import sh.portus.presentation.lock.LockState
+import sh.portus.presentation.settings.KnownHostItemUi
+import sh.portus.presentation.settings.SettingsState
+import sh.portus.presentation.transfers.PendingShareUi
+import sh.portus.presentation.transfers.TransferDirectionUi
+import sh.portus.presentation.transfers.TransferItemUi
+import sh.portus.presentation.transfers.TransferStatusUi
+import sh.portus.presentation.transfers.TransfersState
+import sh.portus.presentation.viewer.MediaKind
+import sh.portus.presentation.viewer.SyntaxLanguage
+import sh.portus.presentation.viewer.ViewerContentUi
+import sh.portus.presentation.viewer.ViewerStore
+import sh.portus.ui.compose.browser.BrowserScreen
+import sh.portus.ui.compose.browser.BrowserSelectionActionBar
+import sh.portus.ui.compose.common.toSpanishText
+import sh.portus.ui.compose.common.toastIcon
+import sh.portus.ui.compose.common.toastTone
+import sh.portus.ui.compose.hosts.HostsScreen
+import sh.portus.ui.compose.lock.LockScreen
+import sh.portus.ui.compose.settings.SettingsScreen
+import sh.portus.ui.compose.transfers.TransfersSheetContent
+import sh.portus.ui.compose.viewer.ViewerScreen
+
+/**
+ * Renders every Portus Instrument screen headless (Robolectric native graphics) to catch
+ * layout/measure regressions and writes PNG captures to build/screenshots for visual review.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w384dp-h832dp-xxhdpi") // Galaxy S24 Ultra at its default FHD+ / 384 dp width
+class ScreensRenderTest {
+
+    @get:Rule
+    val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private fun render(
+        name: String,
+        style: PortusThemeStyle = PortusThemeStyle.CARBON,
+        fontScale: Float = 1f,
+        content: @Composable () -> Unit,
+    ) {
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, fontScale)) {
+                PortusTheme(style = style, accent = PortusAccent.EMERALD) {
+                    Box(Modifier.fillMaxSize()) { content() }
+                }
+            }
+        }
+        compose.mainClock.advanceTimeBy(1_500)
+        compose.waitForIdle()
+        val root = compose.activity.window.decorView
+        val bitmap = Bitmap.createBitmap(root.width.coerceAtLeast(1), root.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        root.draw(Canvas(bitmap))
+        val dir = File("build/screenshots").apply { mkdirs() }
+        File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test
+    fun browserInstrumentListDefault() {
+        render("browser-list") {
+            BrowserScreen(
+                state = sampleBrowser(columns = 1),
+                transfers = TransfersState(),
+                onIntent = {},
+                onTransfersIntent = {},
+                onGoToHosts = {},
+                onPickFilesToUpload = {},
+            )
+        }
+        compose.onNodeWithText("srv").assertIsDisplayed()
+        compose.onNodeWithText("LISTA").assertIsDisplayed()
+        compose.onNodeWithText("conf.d/").assertExists()
+        compose.onNodeWithText("docker-compose.yml").assertExists()
+    }
+
+    @Test
+    fun browserInstrumentListLargeFontScale() {
+        render("browser-list-large-font", fontScale = 1.35f) {
+            BrowserScreen(
+                state = sampleBrowser(columns = 1),
+                transfers = TransfersState(),
+                onIntent = {},
+                onTransfersIntent = {},
+                onGoToHosts = {},
+                onPickFilesToUpload = {},
+            )
+        }
+        compose.onNodeWithText("srv").assertIsDisplayed()
+        compose.onNodeWithText("conf.d/").assertExists()
+    }
+
+    @Test
+    fun browserSelectionInvertedWithActionDock() {
+        val base = sampleBrowser(columns = 1)
+        val selectedState = base.copy(
+            selectionMode = true,
+            selectedPaths = setOf("/srv/app.log"),
+            items = base.items.map { it.copy(isSelected = it.path == "/srv/app.log") },
+        )
+        render("browser-selection") {
+            Box(Modifier.fillMaxSize()) {
+                BrowserScreen(
+                    state = selectedState,
+                    transfers = TransfersState(),
+                    onIntent = {},
+                    onTransfersIntent = {},
+                    onGoToHosts = {},
+                    onPickFilesToUpload = {},
+                )
+                PortusBottomFade(height = 150.dp, modifier = Modifier.align(Alignment.BottomCenter))
+                BrowserSelectionActionBar(
+                    selectedCount = 1,
+                    selectedPaths = listOf("/srv/app.log"),
+                    singleSelectedItem = selectedState.items.first { it.path == "/srv/app.log" },
+                    onIntent = {},
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(start = 10.dp, end = 10.dp, bottom = 16.dp),
+                )
+            }
+        }
+        // "01" is both the selection counter and the first row's index.
+        compose.onAllNodesWithText("01").assertCountEquals(2)
+        compose.onNodeWithText("SELECCIONADO").assertIsDisplayed()
+        // Path "/srv" reads "/ srv": the root slash is its own separator.
+        compose.onAllNodesWithText(" / ").assertCountEquals(0)
+        compose.onNodeWithText("TODO").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Salir de la selección").assertExists()
+        compose.onNodeWithText("BAJAR").assertIsDisplayed()
+        compose.onNodeWithText("BORRAR").assertIsDisplayed()
+        compose.onNodeWithText("MÁS").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.waitForIdle()
+        compose.onNodeWithText("Abrir con otra app").assertIsDisplayed()
+        compose.onNodeWithText("Renombrar").assertIsDisplayed()
+    }
+
+    @Test
+    fun browserGridWithTransferStripAndSharedFilesBanner() {
+        render("browser-grid") {
+            BrowserScreen(
+                state = sampleBrowser(columns = 4),
+                transfers = sampleTransfers().copy(
+                    pendingShare = PendingShareUi(listOf("content://a", "content://b"), listOf("IMG_2026.jpg", "notas.txt"), "3.4 MB"),
+                ),
+                onIntent = {},
+                onTransfersIntent = {},
+                onGoToHosts = {},
+                onPickFilesToUpload = {},
+            )
+        }
+        compose.onNodeWithText("docker-compose.yml").assertExists()
+        compose.onNodeWithText("Subir aquí").assertExists()
+        compose.onNodeWithText("4 COL").assertExists()
+    }
+
+    @Test
+    fun browserGridWithPdfAndPhotoThumbnails() {
+        val cacheDir = File(compose.activity.cacheDir, "test_thumbs").apply { mkdirs() }
+        val pdfThumbFile = File(cacheDir, "factura.webp").apply {
+            val bmp = Bitmap.createBitmap(226, 320, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            canvas.drawColor(android.graphics.Color.WHITE)
+            val accentPaint = android.graphics.Paint().apply { color = android.graphics.Color.rgb(16, 185, 129) }
+            val linePaint = android.graphics.Paint().apply { color = android.graphics.Color.rgb(51, 65, 85) }
+            val mutedPaint = android.graphics.Paint().apply { color = android.graphics.Color.rgb(148, 163, 184) }
+            canvas.drawRect(0f, 0f, 226f, 44f, accentPaint)
+            canvas.drawRect(18f, 64f, 160f, 78f, linePaint)
+            for (row in 0..8) {
+                val y = 98f + row * 22f
+                canvas.drawRect(18f, y, if (row % 3 == 2) 150f else 204f, y + 8f, mutedPaint)
+            }
+            outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bmp.recycle()
+        }
+        val photoThumbFile = File(cacheDir, "photo.webp").apply {
+            val bmp = Bitmap.createBitmap(240, 180, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            canvas.drawColor(android.graphics.Color.rgb(30, 64, 175))
+            val sunPaint = android.graphics.Paint().apply { color = android.graphics.Color.rgb(251, 191, 36) }
+            canvas.drawCircle(170f, 52f, 26f, sunPaint)
+            outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bmp.recycle()
+        }
+
+        val base = sampleBrowser(columns = 4)
+        val enriched = base.items.map {
+            if (it.fullName == "photo.jpg") it.copy(thumbnailPath = photoThumbFile.absolutePath) else it
+        } + FileItemUi(
+            path = "/srv/factura_2026.pdf",
+            fullName = "factura_2026.pdf",
+            displayName = "factura_2026.pdf",
+            kind = FileVisualKind.DOCUMENT,
+            extensionBadge = "PDF",
+            isDirectory = false,
+            isSymlink = false,
+            symlinkTarget = null,
+            isHidden = false,
+            sizeFormatted = "420 KB",
+            sizeBytes = 430_080,
+            octalPermissions = "644",
+            rwxPermissions = "rw-r--r--",
+            modeBits = 0x1A4,
+            owner = "ferox",
+            group = "ops",
+            modifiedAtEpochMillis = 1_765_000_000_000,
+            isSelected = false,
+            thumbnailPath = pdfThumbFile.absolutePath,
+        )
+
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            PortusTheme(style = PortusThemeStyle.CARBON, accent = PortusAccent.EMERALD) {
+                Box(Modifier.fillMaxSize()) {
+                    BrowserScreen(
+                        state = base.copy(items = enriched, totalCount = enriched.size),
+                        transfers = sampleTransfers(),
+                        onIntent = {},
+                        onTransfersIntent = {},
+                        onGoToHosts = {},
+                        onPickFilesToUpload = {},
+                    )
+                }
+            }
+        }
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.mainClock.advanceTimeBy(50)
+            compose.waitForIdle()
+            compose.onAllNodesWithText("JPG").fetchSemanticsNodes().isEmpty()
+        }
+        compose.mainClock.advanceTimeBy(300)
+        compose.waitForIdle()
+        val root = compose.activity.window.decorView
+        val bitmap = Bitmap.createBitmap(root.width.coerceAtLeast(1), root.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        root.draw(Canvas(bitmap))
+        val dir = File("build/screenshots").apply { mkdirs() }
+        File(dir, "browser-pdf-thumbnails.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+
+        compose.onNodeWithText("factura_2026.pdf").assertExists()
+        compose.onNodeWithText("PDF").assertExists()
+        compose.onAllNodesWithText("JPG").assertCountEquals(0)
+    }
+
+    @Test
+    fun browserTwoColumnsInSelectionModeLight() {
+        render("browser-2col-selection-light", style = PortusThemeStyle.LIGHT) {
+            BrowserScreen(
+                state = sampleBrowser(columns = 2).let { s ->
+                    s.copy(
+                        selectionMode = true,
+                        selectedPaths = setOf("/srv/app.log"),
+                        items = s.items.map { it.copy(isSelected = it.path == "/srv/app.log") },
+                    )
+                },
+                transfers = TransfersState(),
+                onIntent = {},
+                onTransfersIntent = {},
+                onGoToHosts = {},
+                onPickFilesToUpload = {},
+            )
+        }
+        compose.onNodeWithText("01").assertIsDisplayed()
+        compose.onNodeWithText("TODO").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Salir de la selección").assertExists()
+    }
+
+    @Test
+    fun transferQueueShowsEveryState() {
+        render("transfers-sheet") {
+            Box(Modifier.fillMaxSize().background(PortusThemeTokens.colors.canvas)) {
+                TransfersSheetContent(state = sampleTransfers(), onIntent = {})
+            }
+        }
+        compose.onNodeWithText("42").assertIsDisplayed()
+        compose.onNodeWithText("Pausar").assertExists()
+        compose.onNodeWithText("Cancelar").assertExists()
+        compose.onNodeWithText("LIMPIAR").assertIsDisplayed()
+        compose.onNodeWithText("Conexión perdida · reintento 2/8 · 41%").assertExists()
+        compose.onAllNodesWithContentDescription("Quitar de la lista", useUnmergedTree = true).assertCountEquals(2)
+    }
+
+    @Test
+    fun textViewerHighlightsYamlAndSearchMatches() {
+        val yaml = """
+            # docker compose para el NAS
+            services:
+              nginx:
+                image: "nginx:1.27"   # pinned
+                ports:
+                  - "443:443"
+                environment:
+                  TZ: Europe/Madrid
+                  DEBUG: false
+                restart: unless-stopped
+        """.trimIndent()
+        val lines = ViewerStore.splitDisplayLines(yaml)
+        val matches = ViewerStore.computeMatches(lines, "nginx")
+        render("viewer-yaml") {
+            ViewerScreen(
+                content = ViewerContentUi.Text(
+                    hostId = "h1",
+                    remotePath = "/srv/compose.yml",
+                    fileName = "compose.yml",
+                    isLoading = false,
+                    lines = lines,
+                    language = SyntaxLanguage.YAML,
+                    sizeLabel = "312 B",
+                    searchOpen = true,
+                    searchQuery = "nginx",
+                    matches = matches,
+                    currentMatch = 1,
+                ),
+                onIntent = {},
+                scrollRequests = emptyFlow(),
+            )
+        }
+        compose.onNodeWithText("2/2").assertExists()
+    }
+
+    @Test
+    fun textViewerShowsTailOfLogsWithoutWrapping() {
+        val log = (1..40).joinToString("\n") { i ->
+            val level = when (i % 7) { 0 -> "ERROR"; 3 -> "WARN"; else -> "INFO" }
+            "2026-12-15 10:${(i % 60).toString().padStart(2, '0')}:00 $level [worker-$i] request /api/v1/files?path=/srv/data/$i served in ${i * 3}ms"
+        }
+        render("viewer-log-nowrap") {
+            ViewerScreen(
+                content = ViewerContentUi.Text(
+                    hostId = "h1",
+                    remotePath = "/var/log/portus/app.log",
+                    fileName = "app.log",
+                    isLoading = false,
+                    lines = ViewerStore.splitDisplayLines(log),
+                    language = SyntaxLanguage.LOG,
+                    sizeLabel = "230 MB",
+                    windowLabel = "Últimos 1 MB de 230 MB",
+                    canSwitchWindow = true,
+                    window = sh.portus.presentation.viewer.ViewerWindow.TAIL,
+                    wrapLines = false,
+                ),
+                onIntent = {},
+                scrollRequests = emptyFlow(),
+            )
+        }
+        compose.onNodeWithText("Ver inicio").assertExists()
+    }
+
+    @Test
+    fun imageViewerLoadingState() {
+        render("viewer-image-loading") {
+            ViewerScreen(
+                content = ViewerContentUi.Media(
+                    hostId = "h1",
+                    remotePath = "/srv/photos/IMG_2041.jpg",
+                    fileName = "IMG_2041.jpg",
+                    kind = MediaKind.IMAGE,
+                    sizeLabel = "8.4 MB",
+                    mimeType = "image/jpeg",
+                    progress = 0.42f,
+                    progressLabel = "3.5 MB / 8.4 MB · 12 MB/s",
+                ),
+                onIntent = {},
+                scrollRequests = emptyFlow(),
+            )
+        }
+        compose.onNodeWithText("3.5 MB / 8.4 MB · 12 MB/s").assertExists()
+    }
+
+    @Test
+    fun settingsShowsPersonalizationSections() {
+        render("settings", style = PortusThemeStyle.SLATE) {
+            SettingsScreen(
+                state = SettingsState(
+                    knownHosts = listOf(KnownHostItemUi("10.8.0.5", 22, "ssh-ed25519", "SHA256:q2T0…", 1L)),
+                ),
+                onIntent = {},
+                deviceAuthAvailable = true,
+                onToggleAppLock = {},
+                appVersion = "0.4.0",
+            )
+        }
+        compose.onNodeWithText("Ajustes").assertIsDisplayed()
+        compose.onNodeWithText("Elementos por fila").assertExists()
+    }
+
+    @Test
+    @Config(qualifiers = "w384dp-h2600dp-mdpi")
+    fun settingsFullLength() {
+        render("settings-full", style = PortusThemeStyle.CARBON) {
+            SettingsScreen(
+                state = SettingsState(
+                    knownHosts = listOf(KnownHostItemUi("10.8.0.5", 22, "ssh-ed25519", "SHA256:q2T0…", 1L)),
+                ),
+                onIntent = {},
+                deviceAuthAvailable = true,
+                onToggleAppLock = {},
+                appVersion = "0.4.0",
+            )
+        }
+        compose.onNodeWithText("Elementos por fila").assertExists()
+    }
+
+    @Test
+    fun hostsWithBookmarks() {
+        render("hosts") {
+            HostsScreen(
+                state = HostsState(
+                    hosts = listOf(
+                        HostCardUi(
+                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@feroxmain.duckdns.org:2222",
+                            username = "ferox", accentKey = "emerald", usesSshKey = false, isConnected = false,
+                            isConnecting = false, initialPath = "~/portus",
+                            bookmarks = listOf(
+                                BookmarkChipUi("b1", "portus", "~/portus"),
+                                BookmarkChipUi("b2", "dev", "~/dev"),
+                            ),
+                            lastConnectedAtEpochMillis = System.currentTimeMillis() - 7_200_000L,
+                        ),
+                        HostCardUi(
+                            id = "2", name = "nas-casa", initials = "NC", addressDisplay = "ferox@10.8.0.5:22",
+                            username = "ferox", accentKey = "amber", usesSshKey = true, isConnected = true,
+                            isConnecting = false, initialPath = "/srv", bookmarks = emptyList(),
+                            lastConnectedAtEpochMillis = System.currentTimeMillis(),
+                        ),
+                    ),
+                    activeSessionCount = 1,
+                    isLoading = false,
+                ),
+                onIntent = {},
+            )
+        }
+        compose.onNodeWithText("PORTUS").assertIsDisplayed()
+        // "02" is both the server counter and the quick-access count.
+        compose.onAllNodesWithText("02").assertCountEquals(2)
+        compose.onNodeWithText("SERVIDORES").assertIsDisplayed()
+        compose.onNodeWithText("01").assertExists()
+        compose.onNodeWithText("PC").assertExists()
+        compose.onNodeWithText("nas-casa").assertExists()
+    }
+
+    @Test
+    @Config(qualifiers = "w832dp-h384dp-xxhdpi")
+    fun hostsLandscapeLayout() {
+        render("hosts-landscape") {
+            HostsScreen(
+                state = HostsState(
+                    hosts = listOf(
+                        HostCardUi(
+                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@feroxmain.duckdns.org:2222",
+                            username = "ferox", accentKey = "emerald", usesSshKey = false, isConnected = false,
+                            isConnecting = false, initialPath = "~/portus", bookmarks = emptyList(),
+                        ),
+                    ),
+                    activeSessionCount = 0,
+                    isLoading = false,
+                ),
+                onIntent = {},
+            )
+        }
+        compose.onNodeWithText("PORTUS").assertIsDisplayed()
+        compose.onNodeWithText("PC").assertExists()
+    }
+
+    @Test
+    fun toastsForEachTone() {
+        val messages = listOf(
+            UiMessage.FolderCreated("backups"),
+            UiMessage.TransfersQueued(3, "Descargas/Portus"),
+            UiMessage.UploadsSkipped(2),
+            UiMessage.ConnectionError(ErrorKind.UNREACHABLE, "10.8.0.5"),
+            UiMessage.Renamed("nginx.conf", "nginx.conf.bak"),
+        )
+        render("toasts") {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize().background(PortusThemeTokens.colors.canvas).padding(vertical = 24.dp),
+            ) {
+                messages.forEach { m ->
+                    PortusToast(
+                        message = m.toSpanishText(),
+                        icon = m.toastIcon(),
+                        tone = m.toastTone(),
+                        onDismiss = {},
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("Carpeta «backups» creada").assertExists()
+    }
+
+    @Test
+    fun lockScreen() {
+        render("lock") {
+            LockScreen(state = LockState(lockEnabled = true, isLocked = true), onUnlockRequest = {}, onExitApp = {})
+        }
+        compose.onNodeWithText("Bloqueado").assertExists()
+        compose.onNodeWithText("PORTUS ESTÁ BLOQUEADO").assertExists()
+    }
+
+    private fun sampleBrowser(columns: Int): BrowserState {
+        fun item(
+            name: String,
+            kind: FileVisualKind,
+            dir: Boolean = false,
+            badge: String? = null,
+            size: String = "4 KB",
+            mode: String = "644",
+        ) = FileItemUi(
+            path = "/srv/$name",
+            fullName = name,
+            displayName = name,
+            kind = kind,
+            extensionBadge = badge,
+            isDirectory = dir,
+            isSymlink = false,
+            symlinkTarget = null,
+            isHidden = name.startsWith("."),
+            sizeFormatted = if (dir) "DIR" else size,
+            sizeBytes = 4096,
+            octalPermissions = if (dir) "755" else mode,
+            rwxPermissions = "rw-r--r--",
+            modeBits = 0x1A4,
+            owner = "ferox",
+            group = "ops",
+            modifiedAtEpochMillis = 1_765_000_000_000,
+            isSelected = false,
+        )
+        val items = listOf(
+            item("conf.d", FileVisualKind.FOLDER, dir = true),
+            item("nginx", FileVisualKind.FOLDER, dir = true),
+            item("portus", FileVisualKind.FOLDER, dir = true),
+            item("docker-compose.yml", FileVisualKind.CONFIG, badge = "YML", size = "2.1 KB"),
+            item("backup.tar.gz", FileVisualKind.ARCHIVE, badge = "TGZ", size = "1.2 GB"),
+            item("deploy.sh", FileVisualKind.EXECUTABLE, badge = "SH", mode = "755"),
+            item("app.log", FileVisualKind.LOG, badge = "LOG", size = "230 MB"),
+            item("photo.jpg", FileVisualKind.IMAGE, badge = "JPG", size = "8.4 MB"),
+            item("movie.mkv", FileVisualKind.VIDEO, badge = "MKV", size = "3.9 GB"),
+            item(".env", FileVisualKind.SECRET, badge = "ENV", mode = "600"),
+            item("README.md", FileVisualKind.DOCUMENT, badge = "MD"),
+        )
+        return BrowserState(
+            tabs = listOf(
+                SessionTabUi("1", "nas-casa", isConnected = true, isActive = true, accentKey = "emerald"),
+            ),
+            activeHostId = "1",
+            currentPath = "/srv",
+            defaultPath = "/srv",
+            breadcrumbs = listOf(
+                BreadcrumbSegmentUi("/", "/", isCurrent = false),
+                BreadcrumbSegmentUi("srv", "/srv", isCurrent = true),
+            ),
+            items = items,
+            totalCount = items.size,
+            gridColumns = columns,
+        )
+    }
+
+    private fun sampleTransfers(): TransfersState {
+        fun t(
+            id: String,
+            name: String,
+            direction: TransferDirectionUi,
+            status: TransferStatusUi,
+            detail: String,
+            progress: Float?,
+            route: String,
+        ) = TransferItemUi(
+            id = id,
+            fileName = name,
+            hostName = "nas-casa",
+            routeText = route,
+            direction = direction,
+            status = status,
+            progressFraction = progress,
+            detailText = detail,
+            canPause = status == TransferStatusUi.RUNNING || status == TransferStatusUi.QUEUED || status == TransferStatusUi.RETRYING,
+            canResume = status == TransferStatusUi.PAUSED,
+            canRetry = status == TransferStatusUi.FAILED,
+            canCancel = status != TransferStatusUi.COMPLETED && status != TransferStatusUi.FAILED,
+        )
+        val items = listOf(
+            t("1", "backup.tar.gz", TransferDirectionUi.DOWNLOAD, TransferStatusUi.RUNNING, "512 MB / 1.2 GB (42%) · 38 MB/s · ~18 s", 0.42f, "nas-casa → Descargas/Portus"),
+            t("2", "IMG_2026.jpg", TransferDirectionUi.UPLOAD, TransferStatusUi.RETRYING, "Conexión perdida · reintento 2/8 · 41%", 0.41f, "→ nas-casa:/srv/fotos"),
+            t("3", "movie.mkv", TransferDirectionUi.DOWNLOAD, TransferStatusUi.PAUSED, "En pausa · 1 GB / 3.9 GB", 0.26f, "nas-casa → Descargas/Portus"),
+            t("4", "deploy.sh", TransferDirectionUi.UPLOAD, TransferStatusUi.COMPLETED, "Subido · 2 KB", 1f, "→ nas-casa:/srv"),
+            t("5", "secret.key", TransferDirectionUi.DOWNLOAD, TransferStatusUi.FAILED, "Permiso denegado", null, "nas-casa → Descargas/Portus"),
+        )
+        return TransfersState(
+            items = items,
+            activeCount = 2,
+            pausedCount = 1,
+            finishedCount = 2,
+            summary = "1 descarga · 1 subida · 42% · 38 MB/s",
+            summaryProgress = 0.42f,
+            heroTitle = "Descargando de nas-casa",
+            speedLabel = "38 MB/s",
+            etaLabel = "00:18",
+            transferredLabel = "512 MB / 1.2 GB",
+            destinationLabel = "Descargas/Portus",
+            maxConcurrent = 3,
+        )
+    }
+}
