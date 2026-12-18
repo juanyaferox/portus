@@ -1,5 +1,6 @@
 package sh.portus.designsystem.compose.components
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -19,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -26,10 +28,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -46,6 +52,8 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import sh.portus.designsystem.compose.icons.PortusIcons
 import sh.portus.designsystem.compose.theme.InstrumentSansFamily
 import sh.portus.designsystem.compose.theme.PortusThemeTokens
@@ -121,32 +129,40 @@ fun PortusFileTile(
     val mutedInk = if (isSelected) colors.onAccent.copy(alpha = 0.68f) else colors.textDim
     val slashColor = if (isSelected) colors.onAccent.copy(alpha = 0.72f) else colors.accent
 
-    // A photo covers the whole cell, like a poster. The texts on it take light or dark ink and the
-    // least veil that keeps them legible over the part of the photo behind them (see posterFor).
-    // A selected cell inverts as usual, without the photo.
+    // A photo covers the whole cell, like a poster. Behind its texts it is frosted (blurred), so
+    // nothing in it competes with them, and they take light or dark ink and the least veil that
+    // keeps them legible there (see posterFor). A selected cell inverts as usual, without the photo.
     var cellSize by remember { mutableStateOf(IntSize.Zero) }
     var topLineHeight by remember { mutableIntStateOf(0) }
     var bottomBlockHeight by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    val poster = if (thumbnail != null && !isSelected && cellSize != IntSize.Zero && bottomBlockHeight > 0) {
-        remember(thumbnail, thumbnailFromTop, cellSize, topLineHeight, bottomBlockHeight, showTop, density) {
-            with(density) {
-                posterFor(
-                    photo = thumbnail,
-                    fromTop = thumbnailFromTop,
-                    cell = cellSize,
-                    padding = scale.padding.toPx(),
-                    topText = if (showTop) topLineHeight.toFloat() else 0f,
-                    bottomText = bottomBlockHeight.toFloat(),
-                    margin = PosterVeilMargin.toPx(),
-                )
+    // A tall picture (a phone screenshot) is cropped from its top, where its title is.
+    val fromTop = thumbnailFromTop || (thumbnail != null && thumbnail.height > thumbnail.width * TallPicture)
+    val ready = thumbnail != null && cellSize != IntSize.Zero && bottomBlockHeight > 0
+    // Cropping, blurring and reading pixels happen off the main thread, once per photo and size.
+    val poster by produceState<Poster?>(null, thumbnail, fromTop, cellSize, topLineHeight, bottomBlockHeight, scale, density) {
+        value = if (!ready || thumbnail == null) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                with(density) {
+                    posterFor(
+                        photo = thumbnail,
+                        fromTop = fromTop,
+                        cell = cellSize,
+                        padding = scale.padding.toPx(),
+                        topText = if (showTop) topLineHeight.toFloat() else 0f,
+                        bottomText = bottomBlockHeight.toFloat(),
+                        margin = PosterVeilMargin.toPx(),
+                        reach = PosterVeilReach.toPx(),
+                    )
+                }
             }
         }
-    } else {
-        null
     }
-    val topInk = poster?.top?.let(::inkOf)
-    val bottomInk = poster?.bottom?.let(::inkOf)
+    val shownPoster = poster.takeIf { !isSelected }
+    val topInk = shownPoster?.top?.let(::inkOf)
+    val bottomInk = shownPoster?.bottom?.let(::inkOf)
 
     Column(
         modifier = modifier
@@ -156,7 +172,7 @@ fun PortusFileTile(
             .clip(RoundedCornerShape(scale.corner))
             .background(if (isSelected) colors.accent else colors.surface)
             .onSizeChanged { cellSize = it }
-            .then(if (poster != null && thumbnail != null) Modifier.posterBackdrop(thumbnail, poster) else Modifier)
+            .then(if (shownPoster != null && thumbnail != null) Modifier.posterBackdrop(thumbnail, shownPoster) else Modifier)
             .padding(scale.padding),
     ) {
         // Selection changes colour, never size: the check takes the index's slot (or, with no
@@ -312,6 +328,9 @@ private fun CellGlyph(
 /** An ease-in-out curve (t to amount): a gradient sampled from it has no visible start or end. */
 private val Ease = listOf(0f to 0f, 0.15f to 0.06f, 0.3f to 0.22f, 0.5f to 0.5f, 0.7f to 0.78f, 0.85f to 0.94f, 1f to 1f)
 
+/** Taller than this times its width, a picture is cropped from its top. */
+private const val TallPicture = 1.6f
+
 /** A veil covers its text and this much more around it at full strength... */
 private val PosterVeilMargin = 3.dp
 
@@ -320,7 +339,8 @@ private val PosterVeilReach = 22.dp
 
 /**
  * A photo cropped to fill a cell, and how the texts sit on it: the [top] line (none at 5-6 columns)
- * up to [topEnd] px and the name block from [bottomStart] px down, each with its ink and veil.
+ * up to [topEnd] px and the name block from [bottomStart] px down, each with its ink and veil, over
+ * a [frost] (a blurred copy of the crop) that [frostMask] keeps to the texts.
  */
 private class Poster(
     val srcOffset: IntOffset,
@@ -329,12 +349,15 @@ private class Poster(
     val topEnd: Float,
     val bottom: PhotoInk,
     val bottomStart: Float,
+    val frost: ImageBitmap?,
+    val frostMask: Brush,
 )
 
 /**
- * Crops [photo] to fill a [cell] (from its top for documents) and reads the pixels behind the top
- * line ([topText] px tall, 0 for none) and the name block ([bottomText] px tall), both inside
- * [padding], to pick each one's ink and veil.
+ * Crops [photo] to fill a [cell] (from its top for documents and tall pictures), blurs a copy of
+ * the crop, and reads that copy behind the top line ([topText] px tall, 0 for none) and the name
+ * block ([bottomText] px tall), both inside [padding], to pick each one's ink and veil. The frost
+ * and the veils are full over their text plus [margin] and ease off over [reach].
  */
 private fun posterFor(
     photo: ImageBitmap,
@@ -344,6 +367,7 @@ private fun posterFor(
     topText: Float,
     bottomText: Float,
     margin: Float,
+    reach: Float,
 ): Poster {
     val w = cell.width.toFloat()
     val h = cell.height.toFloat()
@@ -353,16 +377,19 @@ private fun posterFor(
     val srcX = (photo.width - srcW) / 2
     val srcY = if (fromTop) 0f else (photo.height - srcH) / 2
     val pixels = runCatching { photo.asAndroidBitmap() }.getOrNull()
+    val frost = pixels?.let { runCatching { frostedCopy(it, srcX.toInt(), srcY.toInt(), srcW.toInt(), srcH.toInt(), cell.width) }.getOrNull() }
 
-    /** A 16 x 6 grid of the photo's pixels behind the band from [y0] to [y1] px in the cell. */
+    /** A 16 x 6 grid of what is behind the band from [y0] to [y1] px in the cell: the frosted copy. */
     fun inkFor(y0: Float, y1: Float): PhotoInk {
         val samples = runCatching {
             IntArray(16 * 6) { i ->
                 val x = padding + (w - 2 * padding) * ((i % 16) + 0.5f) / 16
                 val y = y0 + (y1 - y0) * ((i / 16) + 0.5f) / 6
-                val bx = (srcX + x / scale).toInt().coerceIn(0, photo.width - 1)
-                val by = (srcY + y / scale).toInt().coerceIn(0, photo.height - 1)
-                pixels!!.getPixel(bx, by)
+                if (frost != null) {
+                    frost.getPixel((x / w * frost.width).toInt().coerceIn(0, frost.width - 1), (y / h * frost.height).toInt().coerceIn(0, frost.height - 1))
+                } else {
+                    pixels!!.getPixel((srcX + x / scale).toInt().coerceIn(0, photo.width - 1), (srcY + y / scale).toInt().coerceIn(0, photo.height - 1))
+                }
             }
         }.getOrNull()
         // Unreadable pixels (a hardware bitmap): light ink on a strong veil is always legible.
@@ -370,19 +397,75 @@ private fun posterFor(
     }
 
     val bottomTextTop = h - padding - bottomText
+    val topEnd = padding + topText + margin
+    val bottomStart = bottomTextTop - margin
+    val frostMask = buildList {
+        if (topText > 0f) {
+            add(0f to Color.Black)
+            Ease.forEach { (t, e) -> add(((topEnd + reach * t) / h).coerceAtMost(1f) to Color.Black.copy(alpha = 1 - e)) }
+        }
+        Ease.forEach { (t, e) -> add(((bottomStart - reach * (1 - t)) / h).coerceAtLeast(0f) to Color.Black.copy(alpha = e)) }
+        add(1f to Color.Black)
+    }.sortedBy { it.first }
     return Poster(
         srcOffset = IntOffset(srcX.toInt(), srcY.toInt()),
         srcSize = IntSize(srcW.toInt().coerceAtLeast(1), srcH.toInt().coerceAtLeast(1)),
         top = if (topText > 0f) inkFor(padding, padding + topText) else null,
-        topEnd = padding + topText + margin,
+        topEnd = topEnd,
         bottom = inkFor(bottomTextTop, h - padding),
-        bottomStart = bottomTextTop - margin,
+        bottomStart = bottomStart,
+        frost = frost?.asImageBitmap(),
+        frostMask = Brush.verticalGradient(*frostMask.toTypedArray()),
     )
+}
+
+/**
+ * A blurred copy of the [w] x [h] crop at ([x], [y]) of [photo]: halved step by step (each step
+ * averages, so thin lines like text melt instead of flickering) to about a twelfth of the
+ * [cellWidth], then box-blurred three times. Tiny, so cheap to make and to keep.
+ */
+private fun frostedCopy(photo: Bitmap, x: Int, y: Int, w: Int, h: Int, cellWidth: Int): Bitmap {
+    val target = (cellWidth / 12).coerceAtLeast(4)
+    var copy = Bitmap.createBitmap(photo, x.coerceIn(0, photo.width - 1), y.coerceIn(0, photo.height - 1), w.coerceIn(1, photo.width), h.coerceIn(1, photo.height))
+    while (copy.width / 2 >= target) {
+        copy = Bitmap.createScaledBitmap(copy, copy.width / 2, (copy.height / 2).coerceAtLeast(1), true)
+    }
+    val pixels = IntArray(copy.width * copy.height)
+    copy.getPixels(pixels, 0, copy.width, 0, 0, copy.width, copy.height)
+    repeat(3) { boxBlur(pixels, copy.width, copy.height) }
+    return Bitmap.createBitmap(pixels, copy.width, copy.height, Bitmap.Config.ARGB_8888)
+}
+
+/** One box blur of radius 1, across then down, over opaque ARGB [pixels]. */
+private fun boxBlur(pixels: IntArray, w: Int, h: Int) {
+    val out = IntArray(pixels.size)
+    fun pass(across: Boolean) {
+        val lines = if (across) h else w
+        val length = if (across) w else h
+        for (line in 0 until lines) {
+            for (i in 0 until length) {
+                var r = 0
+                var g = 0
+                var b = 0
+                for (k in -1..1) {
+                    val j = (i + k).coerceIn(0, length - 1)
+                    val c = if (across) pixels[line * w + j] else pixels[j * w + line]
+                    r += c shr 16 and 0xFF
+                    g += c shr 8 and 0xFF
+                    b += c and 0xFF
+                }
+                out[if (across) line * w + i else i * w + line] = (0xFF shl 24) or ((r / 3) shl 16) or ((g / 3) shl 8) or (b / 3)
+            }
+        }
+        out.copyInto(pixels)
+    }
+    pass(across = true)
+    pass(across = false)
 }
 
 private fun inkOf(ink: PhotoInk): Color = Color(if (ink.light) LightInkArgb else DarkInkArgb)
 
-/** Draws the photo across the cell, then each text's veil: full behind the text, easing off away from it. */
+/** Draws the photo across the cell, its frost behind the texts, then each text's veil: full behind the text, easing off away from it. */
 private fun Modifier.posterBackdrop(photo: ImageBitmap, poster: Poster): Modifier = drawBehind {
     drawImage(
         image = photo,
@@ -390,6 +473,18 @@ private fun Modifier.posterBackdrop(photo: ImageBitmap, poster: Poster): Modifie
         srcSize = poster.srcSize,
         dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
     )
+    poster.frost?.let { frost ->
+        // The frosted copy, kept by its mask to the texts and easing off around them.
+        drawContext.canvas.saveLayer(Rect(0f, 0f, size.width, size.height), Paint())
+        drawImage(
+            image = frost,
+            srcOffset = IntOffset.Zero,
+            srcSize = IntSize(frost.width, frost.height),
+            dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+        )
+        drawRect(poster.frostMask, blendMode = BlendMode.DstIn)
+        drawContext.canvas.restore()
+    }
     val h = size.height
     val reach = PosterVeilReach.toPx()
     fun veilColor(ink: PhotoInk) = if (ink.light) Color.Black else Color.White

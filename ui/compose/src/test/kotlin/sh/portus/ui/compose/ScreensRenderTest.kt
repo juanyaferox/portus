@@ -440,8 +440,13 @@ class ScreensRenderTest {
             compose.onAllNodesWithText("JPG").fetchSemanticsNodes().isEmpty() &&
                 compose.onAllNodesWithText("jpg").fetchSemanticsNodes().isEmpty()
         }
-        compose.mainClock.advanceTimeBy(300)
-        compose.waitForIdle()
+        // Decoding the thumbnail and preparing a grid cell's poster happen on background threads,
+        // which the test clock does not wait for: give them real time.
+        repeat(20) {
+            compose.mainClock.advanceTimeBy(50)
+            Thread.sleep(25)
+            compose.waitForIdle()
+        }
     }
 
     private fun withPhoto(state: BrowserState): BrowserState {
@@ -520,6 +525,61 @@ class ScreensRenderTest {
         for (y in listOf(cell.top + 2 * dp, cell.center.y, cell.bottom - 2 * dp)) {
             assertTrue("photo at y=$y", screen.blueness(cell.center.x, y) > 100)
         }
+    }
+
+    /** A picture of thin black and white stripes: as busy behind a text as a screenshot is. */
+    private fun stripedPhoto(): String {
+        val file = File(File(compose.activity.cacheDir, "test_thumbs").apply { mkdirs() }, "stripes.webp")
+        val bmp = Bitmap.createBitmap(683, 512, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(android.graphics.Color.WHITE)
+        val ink = android.graphics.Paint().apply { color = android.graphics.Color.BLACK }
+        for (x in 0 until 683 step 8) canvas.drawRect(x.toFloat(), 0f, x + 4f, 512f, ink)
+        file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bmp.recycle()
+        return file.absolutePath
+    }
+
+    /** How much the green channel swings along a horizontal segment: stripes swing, a blur does not. */
+    private fun Bitmap.swing(y: Float, from: Float, to: Float): Int {
+        val greens = (from.toInt() until to.toInt()).map { android.graphics.Color.green(getPixel(it, y.toInt())) }
+        return greens.max() - greens.min()
+    }
+
+    @Test
+    fun aBusyPhotoIsFrostedBehindItsTextsAndSharpInBetween() {
+        val base = sampleBrowser(columns = 4).copy(showItemIndex = false)
+        val stripes = stripedPhoto()
+        renderWithPhoto("browser-grid-photo-frost", base.copy(items = base.items.map { if (it.fullName == "photo.jpg") it.copy(thumbnailPath = stripes) else it }))
+        val screen = drawnScreen()
+        val cell = compose.onNode(hasText("photo.jpg", substring = true)).fetchSemanticsNode().boundsInRoot
+        val size = nameBounds("8.4 MB")
+        val dp = compose.density.density
+        // Beside the size, where the selection check would go, the stripes are blurred away...
+        val besideSize = screen.swing(size.center.y, cell.right - 24 * dp, cell.right - 10 * dp)
+        assertTrue("stripes behind the size swing by $besideSize", besideSize < 16)
+        // ...while across the middle of the cell the photo stays sharp.
+        val middle = screen.swing(cell.center.y, cell.left + 10 * dp, cell.right - 10 * dp)
+        assertTrue("the middle swings by $middle", middle > 150)
+    }
+
+    @Test
+    fun aTallPictureIsCroppedFromItsTop() {
+        // A phone screenshot: its header (red, top 40%) says what it is; the rest is a blue list.
+        val file = File(File(compose.activity.cacheDir, "test_thumbs").apply { mkdirs() }, "tall.webp")
+        val bmp = Bitmap.createBitmap(512, 1109, Bitmap.Config.ARGB_8888)
+        Canvas(bmp).apply {
+            drawColor(android.graphics.Color.rgb(30, 64, 175))
+            drawRect(0f, 0f, 512f, 444f, android.graphics.Paint().apply { color = android.graphics.Color.rgb(200, 30, 30) })
+        }
+        file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val base = sampleBrowser(columns = 4).copy(showItemIndex = false)
+        renderWithPhoto("browser-grid-photo-tall", base.copy(items = base.items.map { if (it.fullName == "photo.jpg") it.copy(thumbnailPath = file.absolutePath) else it }))
+        val screen = drawnScreen()
+        val cell = compose.onNode(hasText("photo.jpg", substring = true)).fetchSemanticsNode().boundsInRoot
+        // Cropped around its centre the middle of the cell would be blue; from the top it is the red header.
+        val middle = screen.getPixel(cell.center.x.toInt(), cell.center.y.toInt())
+        assertTrue("middle of the cell is ${Integer.toHexString(middle)}", android.graphics.Color.red(middle) > 150 && android.graphics.Color.blue(middle) < 80)
     }
 
     @Test
