@@ -1,27 +1,52 @@
 package sh.portus.designsystem.compose.components
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
 import sh.portus.designsystem.compose.theme.PortusThemeTokens
 
-private const val SOFT_BREAK = '​'
+/**
+ * What a [PortusFileName] printed, line by line ("\n" between lines); a faded stretch is marked
+ * "[fade]" just before the pinned extension. Lets tests check the layout rules.
+ */
+val PrintedFileName = SemanticsPropertyKey<String>("PrintedFileName")
+private var SemanticsPropertyReceiver.printedFileName by PrintedFileName
+
+/** How a name is laid out: one line, two lines, or a last line that fades before its pinned end. */
+internal data class NameLayout(val lines: List<AnnotatedString>, val fadedHead: AnnotatedString?, val pinnedTail: AnnotatedString?) {
+    val printed: String
+        get() = (lines.map { it.text } + listOfNotNull(fadedHead?.let { it.text + "[fade]" + pinnedTail?.text.orEmpty() }))
+            .joinToString("\n")
+}
 
 /**
- * A file or folder name as Portus prints it, fitted to [maxLines]: it wraps at its words, and if
- * it still does not fit it is shortened in the middle. A file's extension is never hidden.
+ * A file or folder name as Portus prints it within [maxLines]:
+ * 1. It stays on one line if it fits.
+ * 2. Otherwise the line is classed as snake_case, kebab-case, camelCase/PascalCase or none, and
+ *    it breaks at the first "_", "-" or capital found going left from the last character that
+ *    fits (no case: where the width ends). The extension is never split.
+ * 3. If what is left still does not fit its line, its end fades out and the extension (or a
+ *    folder's "/") stays pinned and visible at the right.
  * With [reserveLines] it always takes [maxLines] lines, anchored to the bottom.
  */
 @Composable
@@ -39,80 +64,118 @@ fun PortusFileName(
 ) {
     val measurer = rememberTextMeasurer()
     BoxWithConstraints(contentAlignment = Alignment.BottomStart, modifier = modifier) {
-        val width = constraints.maxWidth
-        val shown = remember(fullName, isDirectory, isSymlink, width, style, maxLines) {
-            fitFileName(fullName, isDirectory, maxLines) { candidate ->
-                measurer.measure(
-                    text = styledFileName(candidate, isDirectory, isSymlink, primaryInk, mutedInk, slashColor),
-                    style = style,
-                    constraints = Constraints(maxWidth = width),
-                ).lineCount
+        val width = constraints.maxWidth.toFloat()
+        val styled = styledFileName(fullName, isDirectory, isSymlink, primaryInk, mutedInk, slashColor)
+        val tailStart = if (isDirectory) fullName.length else splitFileExtension(fullName).first.length
+        val layout = remember(styled, width, style, maxLines) {
+            layoutFileName(styled, tailStart, width, maxLines) { text ->
+                measurer.measure(text, style, softWrap = false, maxLines = 1).size.width.toFloat()
             }
         }
         if (reserveLines) {
             Text(text = "", style = style, minLines = maxLines, modifier = Modifier.clearAndSetSemantics {})
         }
-        val styled = styledFileName(shown, isDirectory, isSymlink, primaryInk, mutedInk, slashColor)
-        val shortened = shown.replace(SOFT_BREAK.toString(), "") != fullName
-        Text(
-            text = styled,
-            style = style,
-            maxLines = maxLines,
-            overflow = TextOverflow.Clip,
-            // Screen readers and tests get exactly what is printed, without the soft breaks.
+        Column(
             modifier = Modifier.clearAndSetSemantics {
-                text = AnnotatedString(styled.text.replace(SOFT_BREAK.toString(), ""))
-                if (shortened) contentDescription = fullName
+                text = AnnotatedString(styled.text)
+                printedFileName = layout.printed
             },
+        ) {
+            layout.lines.forEach { line -> Text(text = line, style = style, maxLines = 1, softWrap = false) }
+            if (layout.fadedHead != null) {
+                Row {
+                    Text(
+                        text = layout.fadedHead,
+                        style = style,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Clip,
+                        modifier = Modifier.weight(1f, fill = false).fadeOutEnd(),
+                    )
+                    layout.pinnedTail?.let { Text(text = it, style = style, maxLines = 1, softWrap = false) }
+                }
+            }
+        }
+    }
+}
+
+/** Fades the last 22 dp of the content to transparent. */
+private fun Modifier.fadeOutEnd(): Modifier = this
+    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        val fade = 22.dp.toPx().coerceAtMost(size.width)
+        drawRect(
+            brush = Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), startX = size.width - fade, endX = size.width),
+            blendMode = BlendMode.DstIn,
         )
     }
-}
 
 /**
- * Picks what to print for [name] so [lineCount] stays within [maxLines]: the name with soft breaks
- * at its words, else the plain name, else the start of the name, "…" and the extension.
+ * The layout rule behind [PortusFileName]. [tailStart] is where the part that must stay visible
+ * begins (the extension, or a folder's "/"); [widthOf] measures one unwrapped line.
  */
-internal fun fitFileName(name: String, isDirectory: Boolean, maxLines: Int, lineCount: (String) -> Int): String {
-    val hinted = withWordBreaks(name, isDirectory)
-    if (lineCount(hinted) <= maxLines) return hinted
-    if (lineCount(name) <= maxLines) return name
-    val (stem, extension) = if (isDirectory) name to "" else splitFileExtension(name)
-    fun cut(keep: Int) = stem.take(keep).trimEnd('.', '-', '_', ' ') + "…" + extension
+internal fun layoutFileName(
+    styled: AnnotatedString,
+    tailStart: Int,
+    width: Float,
+    maxLines: Int,
+    widthOf: (AnnotatedString) -> Float,
+): NameLayout {
+    if (widthOf(styled) <= width) return NameLayout(listOf(styled), null, null)
+    val tail = styled.subSequence(tailStart, styled.length)
+    if (maxLines <= 1) return NameLayout(emptyList(), styled.subSequence(0, tailStart), tail)
+
+    // Characters of the first line that fit the width.
     var low = 1
-    var high = stem.length - 1
-    var best = cut(0)
+    var high = styled.length
+    var fit = 1
     while (low <= high) {
-        val keep = (low + high) / 2
-        if (lineCount(cut(keep)) <= maxLines) {
-            best = cut(keep)
-            low = keep + 1
+        val mid = (low + high) / 2
+        if (widthOf(styled.subSequence(0, mid)) <= width) {
+            fit = mid
+            low = mid + 1
         } else {
-            high = keep - 1
+            high = mid - 1
         }
     }
-    return best
+    var breakAt = minOf(fit, tailStart).coerceAtLeast(1)
+    if (breakAt < tailStart) {
+        val head = styled.text.substring(0, tailStart)
+        breakBefore(head, breakAt)?.let { breakAt = it }
+    }
+    val line1 = styled.subSequence(0, breakAt)
+    val rest = styled.subSequence(breakAt, styled.length)
+    if (widthOf(rest) <= width) return NameLayout(listOf(line1, rest), null, null)
+    return NameLayout(listOf(line1), styled.subSequence(breakAt, maxOf(breakAt, tailStart)), tail)
+}
+
+private enum class NameCase { SNAKE, KEBAB, CAMEL, NONE }
+
+private fun classify(name: String): NameCase = when {
+    '_' in name -> NameCase.SNAKE
+    '-' in name -> NameCase.KEBAB
+    name.zipWithNext().any { (a, b) -> (a.isLowerCase() || a.isDigit()) && b.isUpperCase() } -> NameCase.CAMEL
+    else -> NameCase.NONE
 }
 
 /**
- * Inserts invisible break points where a name may wrap: after "_" and inner dots, at camelCase and
- * PascalCase humps, between letters and digits, and before the extension. Hyphens and spaces
- * already allow a break. A leading dot (".env") and the extension itself are kept whole.
+ * Going left from [limit] (the first character that does not fit), the index to break before:
+ * after the nearest "_" (snake) or "-" (kebab), or before the nearest capital (camel/Pascal).
+ * Null when the name has no case or no break point on the line.
  */
-internal fun withWordBreaks(name: String, isDirectory: Boolean): String {
-    val (stem, extension) = if (isDirectory) name to "" else splitFileExtension(name)
-    val out = StringBuilder()
-    stem.forEachIndexed { i, c ->
-        if (i > 0) {
-            val prev = stem[i - 1]
-            val next = stem.getOrNull(i + 1)
-            val afterSeparator = prev == '_' || (prev == '.' && i > 1)
-            val hump = ((prev.isLowerCase() || prev.isDigit()) && c.isUpperCase()) ||
-                (prev.isUpperCase() && c.isUpperCase() && next?.isLowerCase() == true)
-            val digitEdge = (prev.isLetter() && c.isDigit()) || (prev.isDigit() && c.isLetter())
-            if (afterSeparator || hump || digitEdge) out.append(SOFT_BREAK)
+private fun breakBefore(head: String, limit: Int): Int? {
+    val case = classify(head)
+    for (i in limit downTo 1) {
+        val prev = head[i - 1]
+        val at = head.getOrNull(i)
+        val ok = when (case) {
+            NameCase.SNAKE -> prev == '_'
+            NameCase.KEBAB -> prev == '-'
+            NameCase.CAMEL -> at != null && at.isUpperCase() && (prev.isLowerCase() || prev.isDigit())
+            NameCase.NONE -> false
         }
-        out.append(c)
+        if (ok && i < head.length) return i
     }
-    if (extension.isNotEmpty() && stem.isNotEmpty()) out.append(SOFT_BREAK)
-    return out.append(extension).toString()
+    return null
 }

@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import java.io.File
 import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -44,6 +45,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import sh.portus.designsystem.compose.components.PortusBottomFade
 import sh.portus.designsystem.compose.components.PortusDockCapsule
+import sh.portus.designsystem.compose.components.PrintedFileName
 import sh.portus.designsystem.compose.components.PortusToast
 import sh.portus.designsystem.compose.theme.PortusAccent
 import sh.portus.designsystem.compose.theme.PortusTheme
@@ -180,9 +182,8 @@ class ScreensRenderTest {
         }
         compose.onNodeWithText("srv").assertIsDisplayed()
         compose.onNodeWithText("conf.d/").assertExists()
-        // A name too long for its row is shortened in the middle: the extension stays.
-        compose.onNode(hasContentDescription("docker-compose.yml") or hasText("docker-compose.yml"))
-            .assertTextContains(".yml", substring = true)
+        // A name too long for its one-line row fades before its extension, which stays.
+        assertEquals("docker-compose[fade].yml", printed("docker-compose.yml"))
     }
 
     @Test
@@ -349,6 +350,35 @@ class ScreensRenderTest {
         compose.onNode(hasText(name, substring = true) or hasContentDescription(name))
             .fetchSemanticsNode().boundsInRoot.height
 
+    /** What the file name component printed for [name], line by line. */
+    private fun printed(name: String): String =
+        compose.onNode(hasText(name), useUnmergedTree = true).fetchSemanticsNode().config[PrintedFileName]
+
+    @Test
+    fun fileNamesBreakAtTheirCaseAndKeepTheExtension() {
+        val base = sampleBrowser(columns = 4)
+        val file = base.items.first { it.fullName == "deploy.sh" }
+        val names = listOf("docker-compose.yml", "my_backup_file_v2.tar.gz", "PortusAppRootScreen.kt", "abcdefghijklmnopqrstuvwxyz.txt")
+        val items = names.map { file.copy(path = "/srv/$it", fullName = it, displayName = it) }
+        render("browser-grid-names") {
+            BrowserScreen(
+                state = base.copy(items = items, totalCount = items.size),
+                transfers = TransfersState(),
+                onIntent = {},
+                onTransfersIntent = {},
+                onGoToHosts = {},
+                onPickFilesToUpload = {},
+            )
+        }
+        // kebab-case breaks after the hyphen, snake_case after an underscore, PascalCase before a capital.
+        assertEquals("docker-", printed("docker-compose.yml").lines().first())
+        assertTrue(printed("my_backup_file_v2.tar.gz").lines().first().endsWith("_"))
+        assertTrue(printed("PortusAppRootScreen.kt").lines()[1].first().isUpperCase())
+        // No case: breaks where the width ends; what does not fit fades before the extension.
+        assertTrue(printed("abcdefghijklmnopqrstuvwxyz.txt").contains("[fade]"))
+        for (name in names) assertTrue("$name keeps its extension", printed(name).endsWith(name.substringAfter('.').let { "." + it }) || printed(name).endsWith(".tar.gz"))
+    }
+
     private fun topOf(name: String): Float =
         compose.onNode(hasText(name, substring = true)).fetchSemanticsNode().boundsInRoot.top
 
@@ -385,12 +415,9 @@ class ScreensRenderTest {
         for (name in listOf("nginx/", "docker-compose.yml", "backup.tar.gz", "deploy.sh", "app.log")) {
             assertEquals("cell '$name' at $columns columns", reference, heightOf(name), 0.5f)
         }
-        // Too long for its lines: shortened, keeping the extension while there is room for it.
-        val longCell = compose.onNodeWithContentDescription("docker-compose.override.yml")
-        longCell.assertTextContains("…", substring = true)
         // The extension is never hidden, at any density.
-        longCell.assertTextContains(".yml", substring = true)
-        assertEquals("long name at $columns columns", reference, longCell.fetchSemanticsNode().boundsInRoot.height, 0.5f)
+        assertTrue(printed("docker-compose.override.yml").endsWith(".yml"))
+        assertEquals("long name at $columns columns", reference, heightOf("docker-compose.override.yml"), 0.5f)
     }
 
     @Test
@@ -460,9 +487,8 @@ class ScreensRenderTest {
             )
         }
         compose.onNodeWithText("6 COL").assertExists()
-        // One line is too short for it: shortened in the middle, full name kept for screen readers.
-        compose.onNodeWithContentDescription("docker-compose.yml").assertTextContains("…", substring = true)
-            .assertTextContains(".yml", substring = true)
+        // Too long for its lines: the rest fades, the extension stays at the end.
+        assertTrue(printed("docker-compose.yml").endsWith(".yml"))
         // At six columns a cell has room for its glyph and name only: no index, no metadata.
         compose.onAllNodesWithText("01").assertCountEquals(0)
         compose.onAllNodesWithText("755").assertCountEquals(0)
