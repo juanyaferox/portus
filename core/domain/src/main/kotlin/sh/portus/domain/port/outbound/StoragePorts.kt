@@ -1,0 +1,183 @@
+package sh.portus.domain.port.outbound
+
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import sh.portus.domain.model.Bookmark
+import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.HostId
+import sh.portus.domain.model.HostProfile
+import sh.portus.domain.model.HostWithBookmarks
+import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.LocalFileRef
+import sh.portus.domain.model.LocalSourceInfo
+import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.ThumbnailKind
+import sh.portus.domain.model.TransferTask
+import sh.portus.domain.model.UserPreferences
+import java.io.OutputStream
+
+interface HostRepository {
+    fun observeHostsWithBookmarks(): Flow<List<HostWithBookmarks>>
+    suspend fun getById(id: HostId): HostProfile?
+    suspend fun upsert(profile: HostProfile)
+    suspend fun updateLastConnected(id: HostId, epochMillis: Long)
+    suspend fun delete(id: HostId)
+}
+
+interface BookmarkRepository {
+    fun observeForHost(hostId: HostId): Flow<List<Bookmark>>
+    suspend fun upsert(bookmark: Bookmark)
+    suspend fun delete(bookmarkId: String)
+}
+
+interface KnownHostRepository {
+    fun observeAll(): Flow<List<KnownHost>>
+    suspend fun find(host: String, port: Int): KnownHost?
+    suspend fun trust(knownHost: KnownHost)
+    suspend fun revoke(host: String, port: Int)
+}
+
+interface PreferencesRepository {
+    fun observePreferences(): Flow<UserPreferences>
+    suspend fun update(transform: (UserPreferences) -> UserPreferences)
+}
+
+interface SecretVault {
+    suspend fun store(secretId: String, secretValue: String)
+    suspend fun retrieve(secretId: String): String?
+    suspend fun delete(secretId: String)
+}
+
+interface LocalFileGateway {
+    val downloadsDisplayLabel: String
+    val supportsRandomAccessWrite: Boolean get() = false
+
+    suspend fun writeToCache(
+        fileName: String,
+        mimeType: String,
+        chunks: Flow<ByteArray>,
+    ): DomainResult<LocalFileRef, SftpError>
+
+    suspend fun writeToDownloads(
+        fileName: String,
+        mimeType: String,
+        chunks: Flow<ByteArray>,
+    ): DomainResult<LocalFileRef, SftpError>
+
+    suspend fun writeStreamToCache(
+        fileName: String,
+        mimeType: String,
+        writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
+    ): DomainResult<LocalFileRef, SftpError>
+
+    suspend fun writeStreamToDownloads(
+        fileName: String,
+        mimeType: String,
+        writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
+    ): DomainResult<LocalFileRef, SftpError>
+
+    suspend fun writeRandomAccessToCache(
+        fileName: String,
+        mimeType: String,
+        writer: suspend (RandomAccessSink) -> DomainResult<Long, SftpError>,
+    ): DomainResult<LocalFileRef, SftpError> =
+        DomainResult.err(SftpError.Unknown("Random-access cache writes not supported"))
+
+    suspend fun writeRandomAccessToDownloads(
+        fileName: String,
+        mimeType: String,
+        writer: suspend (RandomAccessSink) -> DomainResult<Long, SftpError>,
+    ): DomainResult<LocalFileRef, SftpError> =
+        DomainResult.err(SftpError.Unknown("Random-access download writes not supported"))
+}
+
+/**
+ * Resolves and opens local device content selected for upload (SAF documents, share-sheet streams).
+ * References are opaque strings (e.g. `content://` URIs) so the domain never sees Android types.
+ */
+interface LocalSourceGateway {
+    /** Display name, size and MIME type of each readable reference (unreadable ones are dropped). */
+    suspend fun describe(refs: List<String>): List<LocalSourceInfo>
+
+    /**
+     * Opens [ref] immediately and keeps it open until [UploadSource.close], so the upload still works
+     * after the granting Activity is gone (URI grants are checked only when opening).
+     */
+    suspend fun open(ref: String): DomainResult<UploadSource, SftpError>
+}
+
+object NoLocalSourceGateway : LocalSourceGateway {
+    override suspend fun describe(refs: List<String>): List<LocalSourceInfo> = emptyList()
+    override suspend fun open(ref: String): DomainResult<UploadSource, SftpError> =
+        DomainResult.err(SftpError.Unknown("Subidas no disponibles en esta plataforma"))
+}
+
+data class NetworkStatus(
+    val isOnline: Boolean,
+    /** Mobile data / metered Wi-Fi: thumbnails may be skipped to save data. */
+    val isMetered: Boolean,
+)
+
+/** Platform connectivity observer used to pause retries while offline and to honor data-saving rules. */
+interface NetworkMonitor {
+    val status: StateFlow<NetworkStatus>
+}
+
+object AlwaysOnlineNetworkMonitor : NetworkMonitor {
+    override val status: StateFlow<NetworkStatus> =
+        MutableStateFlow(NetworkStatus(isOnline = true, isMetered = false)).asStateFlow()
+}
+
+/**
+ * Local cache of small image and PDF first-page thumbnails keyed by an opaque, content-derived key
+ * (host + path + size + mtime), so unchanged remote files are never fetched twice.
+ */
+interface ThumbnailStore {
+    /** Absolute path of the cached thumbnail for [key], or null. */
+    fun lookup(key: String): String?
+
+    /**
+     * Streams the original file through [writer] into a temporary file, renders a downscaled thumbnail
+     * according to [kind], stores it under [key] and returns its absolute path.
+     */
+    suspend fun store(
+        key: String,
+        kind: ThumbnailKind = ThumbnailKind.IMAGE,
+        writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
+    ): DomainResult<String, SftpError>
+}
+
+/**
+ * Driven port bridging domain TransferManager to platform background execution
+ * and notifications (e.g. Android ForegroundService + NotificationManager).
+ */
+interface TransferBackgroundBridge {
+    fun onActiveTransfersChanged(activeTasks: List<TransferTask>)
+    fun onTransferCompleted(task: TransferTask, localFile: LocalFileRef)
+    fun onTransferFailed(task: TransferTask, error: SftpError)
+    fun onLocalFileOpened(localFilePath: String) = Unit
+    fun onUploadCompleted(task: TransferTask, remotePath: RemotePath) = Unit
+}
+
+object NoOpTransferBackgroundBridge : TransferBackgroundBridge {
+    override fun onActiveTransfersChanged(activeTasks: List<TransferTask>) = Unit
+    override fun onTransferCompleted(task: TransferTask, localFile: LocalFileRef) = Unit
+    override fun onTransferFailed(task: TransferTask, error: SftpError) = Unit
+}
+
+interface ClockPort {
+    fun nowEpochMillis(): Long
+}
+
+interface IdGenerator {
+    fun nextId(): String
+}
+
+interface DispatcherProvider {
+    val io: CoroutineDispatcher
+    val default: CoroutineDispatcher
+}

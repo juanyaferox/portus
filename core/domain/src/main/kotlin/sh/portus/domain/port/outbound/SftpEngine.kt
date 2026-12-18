@@ -1,0 +1,183 @@
+package sh.portus.domain.port.outbound
+
+import kotlinx.coroutines.flow.Flow
+import sh.portus.domain.model.ByteSpan
+import sh.portus.domain.model.ConnectionTarget
+import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.HostAddress
+import sh.portus.domain.model.HostKeyFingerprint
+import sh.portus.domain.model.PosixPermissions
+import sh.portus.domain.model.RemoteNode
+import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.ResolvedCredentials
+import sh.portus.domain.model.SftpError
+import java.io.OutputStream
+
+sealed interface HostKeyVerificationResult {
+    data object Trusted : HostKeyVerificationResult
+    data class Unknown(val fingerprint: HostKeyFingerprint) : HostKeyVerificationResult
+    data class Mismatch(
+        val expected: HostKeyFingerprint,
+        val actual: HostKeyFingerprint,
+    ) : HostKeyVerificationResult
+}
+
+fun interface HostKeyVerifier {
+    suspend fun verify(
+        host: String,
+        port: Int,
+        fingerprint: HostKeyFingerprint,
+    ): HostKeyVerificationResult
+}
+
+/**
+ * Driven Port for the wire SFTP protocol.
+ * Kept intentionally thin so swapping :adapters:sftp-jsch -> :adapters:sftp-rust
+ * requires zero changes to session pooling, TOFU policy, or UI.
+ */
+interface SftpEngine {
+    suspend fun connect(
+        target: ConnectionTarget,
+        credentials: ResolvedCredentials,
+        hostKeyVerifier: HostKeyVerifier,
+    ): DomainResult<SftpSession, SftpError>
+}
+
+/**
+ * Lightweight, non-intrusive reachability probe (typically TCP connect) used on app launch
+ * to auto-connect when exactly one configured SSH server is reachable.
+ */
+fun interface HostReachabilityProbe {
+    suspend fun isReachable(address: HostAddress, timeoutMillis: Long): Boolean
+}
+
+interface SftpBrowserOps {
+    suspend fun homeDirectory(): DomainResult<RemotePath, SftpError>
+    suspend fun realPath(path: RemotePath): DomainResult<RemotePath, SftpError>
+    suspend fun listDirectory(path: RemotePath): DomainResult<List<RemoteNode>, SftpError>
+    suspend fun stat(path: RemotePath): DomainResult<RemoteNode, SftpError>
+    suspend fun mkdir(path: RemotePath): DomainResult<Unit, SftpError>
+    suspend fun rename(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError>
+    suspend fun delete(path: RemotePath, recursive: Boolean = true): DomainResult<Unit, SftpError>
+    suspend fun chmod(path: RemotePath, permissions: PosixPermissions): DomainResult<Unit, SftpError>
+    suspend fun copy(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError>
+}
+
+/**
+ * Thread-safe positional write sink (typically backed by POSIX pwrite / NIO FileChannel).
+ * Enables parallel multi-connection segmented SFTP downloads with O(1) RAM and zero temp copies.
+ */
+interface RandomAccessSink {
+    fun writeAt(fileOffset: Long, data: ByteArray, dataOffset: Int, length: Int)
+    fun flush() = Unit
+}
+
+/**
+ * Local content to upload (SAF document, shared file...), read by absolute position so an
+ * interrupted upload can resume from any offset without reopening the source.
+ */
+interface UploadSource {
+    /** Size in bytes, or -1 when the provider does not report it. */
+    val sizeBytes: Long
+
+    /** Whether [readAt] accepts any position (false for forward-only streams such as pipes). */
+    val isSeekable: Boolean get() = true
+
+    /**
+     * Reads up to [length] bytes starting at [position] into [buffer].
+     * Returns the number of bytes read, or -1 at end of file.
+     */
+    fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int
+
+    fun close() = Unit
+}
+
+/**
+ * Segregated capability interface for streaming & pipelined transfers.
+ * Implementations should open independent SFTP channels/sessions per transfer so
+ * multiple downloads run concurrently without blocking directory browsing.
+ */
+interface SftpTransferOps {
+    fun readChunks(path: RemotePath, chunkSizeBytes: Int = 64 * 1024): Flow<ByteArray>
+    suspend fun writeChunks(path: RemotePath, chunks: Flow<ByteArray>): DomainResult<Long, SftpError>
+
+    suspend fun downloadTo(
+        path: RemotePath,
+        destination: OutputStream,
+        onProgress: (bytesTransferred: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+    ): DomainResult<Long, SftpError>
+
+    /**
+     * Downloads [path] with positional writes. Spans listed in [skip] are already persisted
+     * locally (resume after a dropped connection) and must not be requested again.
+     * [onProgress] reports the bytes of the whole file that are done, skipped spans included.
+     */
+    suspend fun downloadToRandomAccess(
+        path: RemotePath,
+        destination: RandomAccessSink,
+        onProgress: (bytesTransferred: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+        skip: List<ByteSpan> = emptyList(),
+    ): DomainResult<Long, SftpError> {
+        if (skip.isNotEmpty()) {
+            return DomainResult.err(SftpError.Unknown("Este motor SFTP no admite reanudar descargas"))
+        }
+        return downloadTo(
+            path = path,
+            destination = object : OutputStream() {
+                private var position = 0L
+                override fun write(b: Int) {
+                    val single = byteArrayOf(b.toByte())
+                    destination.writeAt(position, single, 0, 1)
+                    position += 1L
+                }
+
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    if (len <= 0) return
+                    destination.writeAt(position, b, off, len)
+                    position += len
+                }
+
+                override fun flush() {
+                    destination.flush()
+                }
+            },
+            onProgress = onProgress,
+            isCancelled = isCancelled,
+        )
+    }
+
+    /**
+     * Uploads [source] into [destination] starting at [startOffset] (resume) using pipelined writes.
+     * When [truncate] is true the remote file is created/emptied first; otherwise it is opened
+     * for in-place writes so already uploaded bytes are kept.
+     * [onProgress] reports acknowledged bytes of the whole file (offset included).
+     */
+    suspend fun uploadFrom(
+        destination: RemotePath,
+        source: UploadSource,
+        startOffset: Long = 0L,
+        truncate: Boolean = true,
+        onProgress: (bytesTransferred: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+    ): DomainResult<Long, SftpError> =
+        DomainResult.err(SftpError.Unknown("Este motor SFTP no admite subidas"))
+
+    /**
+     * Reads at most [maxBytes] bytes of [path] starting at [offset] (text previews, thumbnails).
+     * Returns fewer bytes when the end of file is reached.
+     */
+    suspend fun readRange(
+        path: RemotePath,
+        offset: Long,
+        maxBytes: Int,
+    ): DomainResult<ByteArray, SftpError> =
+        DomainResult.err(SftpError.Unknown("Este motor SFTP no admite lecturas parciales"))
+}
+
+interface SftpSession : SftpBrowserOps {
+    val isAlive: Boolean
+    val transferOps: SftpTransferOps? get() = null
+    suspend fun close()
+}

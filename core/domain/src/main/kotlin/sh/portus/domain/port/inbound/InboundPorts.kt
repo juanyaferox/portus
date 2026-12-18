@@ -1,0 +1,211 @@
+package sh.portus.domain.port.inbound
+
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import sh.portus.domain.model.AccentColor
+import sh.portus.domain.model.ActiveSessionInfo
+import sh.portus.domain.model.Bookmark
+import sh.portus.domain.model.CellDensity
+import sh.portus.domain.model.ConcurrentTransfers
+import sh.portus.domain.model.ConflictPolicy
+import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.GridColumns
+import sh.portus.domain.model.HostAddress
+import sh.portus.domain.model.HostId
+import sh.portus.domain.model.HostKeyFingerprint
+import sh.portus.domain.model.HostProfile
+import sh.portus.domain.model.HostWithBookmarks
+import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.LocalFileRef
+import sh.portus.domain.model.LocalSourceInfo
+import sh.portus.domain.model.LockGracePeriod
+import sh.portus.domain.model.PosixPermissions
+import sh.portus.domain.model.PreviewWindow
+import sh.portus.domain.model.RemoteNode
+import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.SortDirection
+import sh.portus.domain.model.SortField
+import sh.portus.domain.model.TextPreview
+import sh.portus.domain.model.ThemeMode
+import sh.portus.domain.model.ThumbnailMode
+import sh.portus.domain.model.TransferId
+import sh.portus.domain.model.TransferTask
+import sh.portus.domain.model.UploadPlan
+import sh.portus.domain.model.UserPreferences
+
+sealed interface AuthInput {
+    data class Password(val password: String?) : AuthInput
+    data class SshKey(
+        val privateKeyPem: String?,
+        val passphrase: String? = null,
+    ) : AuthInput
+}
+
+data class SaveHostRequest(
+    val existingId: HostId? = null,
+    val name: String,
+    val host: String,
+    val port: Int = HostAddress.DEFAULT_SSH_PORT,
+    val username: String,
+    val auth: AuthInput,
+    val initialPath: String? = null,
+    val accentColorKey: String = "emerald",
+)
+
+data class DirectoryListing(
+    val resolvedPath: RemotePath,
+    val nodes: List<RemoteNode>,
+)
+
+interface ManageHostsUseCase {
+    fun observeHosts(): Flow<List<HostWithBookmarks>>
+    suspend fun getHost(hostId: HostId): HostProfile?
+    suspend fun saveHost(request: SaveHostRequest): DomainResult<HostProfile, SftpError>
+    suspend fun deleteHost(hostId: HostId)
+    suspend fun addBookmark(hostId: HostId, label: String, path: RemotePath): Bookmark
+    suspend fun removeBookmark(bookmarkId: String)
+}
+
+interface ManageSessionsUseCase {
+    fun observeSessions(): StateFlow<Map<HostId, ActiveSessionInfo>>
+    suspend fun connect(hostId: HostId, targetPath: RemotePath? = null): DomainResult<ActiveSessionInfo, SftpError>
+    suspend fun trustHostKeyAndConnect(
+        hostId: HostId,
+        fingerprint: HostKeyFingerprint,
+        targetPath: RemotePath? = null,
+    ): DomainResult<ActiveSessionInfo, SftpError>
+    suspend fun disconnect(hostId: HostId)
+    suspend fun findAutoConnectHost(probeTimeoutMillis: Long = 1_500L): HostProfile?
+}
+
+interface BrowseRemoteUseCase {
+    suspend fun listDirectory(hostId: HostId, path: RemotePath): DomainResult<DirectoryListing, SftpError>
+    suspend fun stat(hostId: HostId, path: RemotePath): DomainResult<RemoteNode, SftpError>
+}
+
+interface MutateRemoteNodeUseCase {
+    suspend fun createDirectory(hostId: HostId, parent: RemotePath, name: String): DomainResult<RemotePath, SftpError>
+    suspend fun rename(hostId: HostId, from: RemotePath, newName: String): DomainResult<RemotePath, SftpError>
+    suspend fun deleteAll(hostId: HostId, paths: List<RemotePath>): DomainResult<Int, SftpError>
+    suspend fun chmodAll(
+        hostId: HostId,
+        paths: List<RemotePath>,
+        permissions: PosixPermissions,
+    ): DomainResult<Int, SftpError>
+    suspend fun copyAll(
+        hostId: HostId,
+        sources: List<RemotePath>,
+        destinationDir: RemotePath,
+    ): DomainResult<Int, SftpError>
+    suspend fun moveAll(
+        hostId: HostId,
+        sources: List<RemotePath>,
+        destinationDir: RemotePath,
+    ): DomainResult<Int, SftpError>
+}
+
+interface ManagePreferencesUseCase {
+    fun observePreferences(): Flow<UserPreferences>
+    suspend fun setColumns(columns: GridColumns)
+    suspend fun setShowDotfiles(enabled: Boolean)
+    suspend fun setShowSize(enabled: Boolean)
+    suspend fun setShowPermissions(enabled: Boolean)
+    suspend fun setShowExtensionBadge(enabled: Boolean)
+    suspend fun setCellDensity(density: CellDensity)
+    suspend fun setThumbnailMode(mode: ThumbnailMode)
+    suspend fun setFoldersFirst(enabled: Boolean)
+    suspend fun setSort(field: SortField, direction: SortDirection)
+    suspend fun cycleSort()
+    suspend fun setThemeMode(mode: ThemeMode)
+    suspend fun setAccentColor(accent: AccentColor)
+    suspend fun setInAppPreview(enabled: Boolean)
+    suspend fun setMaxConcurrentTransfers(value: ConcurrentTransfers)
+    suspend fun setAutoRetryTransfers(enabled: Boolean)
+    suspend fun setAppLockEnabled(enabled: Boolean)
+    suspend fun setAppLockGrace(grace: LockGracePeriod)
+    fun observeKnownHosts(): Flow<List<KnownHost>>
+    suspend fun revokeKnownHost(host: String, port: Int)
+}
+
+/** Emitted when an [sh.portus.domain.model.TransferPurpose.OPEN_PREVIEW] transfer has its file ready locally. */
+data class OpenReadyEvent(
+    val transferId: TransferId,
+    val hostId: HostId,
+    val remotePath: RemotePath,
+    val localFile: LocalFileRef,
+)
+
+interface TransferRemoteFileUseCase {
+    val tasks: StateFlow<List<TransferTask>>
+    val openReadyEvents: SharedFlow<OpenReadyEvent>
+    val downloadsDisplayLabel: String
+
+    suspend fun enqueueOpenFile(
+        hostId: HostId,
+        path: RemotePath,
+        sizeHintBytes: Long = -1L,
+    ): DomainResult<TransferId, SftpError>
+
+    suspend fun enqueueDownloads(hostId: HostId, paths: List<RemotePath>): DomainResult<Int, SftpError>
+
+    /** Resolves names/sizes of local content picked by the user (SAF / share sheet). */
+    suspend fun describeLocalSources(refs: List<String>): List<LocalSourceInfo>
+
+    /** Checks the destination for name conflicts before anything is uploaded. */
+    suspend fun planUpload(
+        hostId: HostId,
+        destinationDir: RemotePath,
+        refs: List<String>,
+    ): DomainResult<UploadPlan, SftpError>
+
+    suspend fun enqueueUploads(plan: UploadPlan, policy: ConflictPolicy): DomainResult<Int, SftpError>
+
+    fun pauseTransfer(transferId: TransferId)
+    fun resumeTransfer(transferId: TransferId)
+
+    /** Re-queues a failed or cancelled transfer from scratch. */
+    fun retryTransfer(transferId: TransferId)
+    fun pauseAll()
+    fun resumeAll()
+    fun cancelTransfer(transferId: TransferId)
+    fun cancelAllActive()
+    fun cancelTransfersForHost(hostId: HostId)
+    fun clearFinished()
+
+    /** Removes one finished transfer from the queue (e.g. a preview already shown in the viewer). */
+    fun dismissTransfer(transferId: TransferId)
+    fun notifyLocalFileOpened(localFilePath: String) = Unit
+}
+
+interface PreviewRemoteFileUseCase {
+    /**
+     * Streams at most [maxBytes] of a remote text file (beginning or end) for the integrated viewer,
+     * without downloading the whole file.
+     */
+    suspend fun loadText(
+        hostId: HostId,
+        path: RemotePath,
+        window: PreviewWindow,
+        maxBytes: Int = DEFAULT_TEXT_PREVIEW_BYTES,
+    ): DomainResult<TextPreview, SftpError>
+
+    companion object {
+        const val DEFAULT_TEXT_PREVIEW_BYTES: Int = 1024 * 1024
+    }
+}
+
+interface ThumbnailUseCase {
+    /** [keyOf] -> absolute path of a ready thumbnail. */
+    val thumbnails: StateFlow<Map<String, String>>
+
+    /** Replaces the pending queue with the image nodes of [nodes] (visible directory, in display order). */
+    fun request(hostId: HostId, nodes: List<RemoteNode>)
+
+    fun cancelPending()
+
+    companion object {
+        fun keyOf(hostId: HostId, path: RemotePath): String = "${hostId.value}|${path.value}"
+    }
+}
