@@ -20,3 +20,5 @@ rootProject.name = "portus"
 include(":core:domain")
 include(":core:presentation")
 
+include(":adapters:sftp-jsch")
+
