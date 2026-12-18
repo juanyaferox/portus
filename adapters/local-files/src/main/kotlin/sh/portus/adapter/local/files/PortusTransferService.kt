@@ -1,0 +1,468 @@
+package sh.portus.adapter.local.files
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.core.net.toUri
+import sh.portus.domain.model.LocalFileRef
+import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.RetryReason
+import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.TransferPurpose
+import sh.portus.domain.model.TransferState
+import sh.portus.domain.model.TransferTask
+import sh.portus.domain.port.outbound.TransferBackgroundBridge
+import sh.portus.domain.service.ByteSizeFormatter
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Foreground Service keeping active SFTP downloads & file previews alive
+ * when the user switches apps or locks the screen, with live progress notifications.
+ */
+class PortusTransferService : Service() {
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureChannels(this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Always satisfy startForegroundService() contract before inspecting stop/cancel actions
+        val summary = currentSummary.get()
+        val notification = buildOngoingNotification(this, summary)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                ONGOING_NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+        } else {
+            startForeground(ONGOING_NOTIFICATION_ID, notification)
+        }
+
+        when {
+            intent?.action == ACTION_CANCEL_ALL -> {
+                onCancelAllCallback.get()?.invoke()
+                stopSelfCleanly()
+            }
+            intent?.action == ACTION_STOP || summary.activeCount == 0 -> {
+                stopSelfCleanly()
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        super.onDestroy()
+    }
+
+    private fun stopSelfCleanly() {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    internal data class OngoingSummary(
+        val title: String = "Portus SFTP",
+        val content: String = "Preparando archivo…",
+        val progressPercent: Int = 0,
+        val indeterminate: Boolean = true,
+        val activeCount: Int = 0,
+        val isPreviewOnly: Boolean = false,
+        val isUploadOnly: Boolean = false,
+        val isWaitingOnly: Boolean = false,
+    )
+
+    companion object {
+        const val CHANNEL_ONGOING = "portus_transfers_ongoing"
+        const val CHANNEL_DONE = "portus_transfers_done"
+        const val ONGOING_NOTIFICATION_ID = 4101
+
+        const val ACTION_UPDATE = "sh.portus.action.TRANSFER_UPDATE"
+        const val ACTION_STOP = "sh.portus.action.TRANSFER_STOP"
+        const val ACTION_CANCEL_ALL = "sh.portus.action.TRANSFER_CANCEL_ALL"
+
+        internal val currentSummary = AtomicReference(OngoingSummary())
+        internal val onCancelAllCallback = AtomicReference<(() -> Unit)?>(null)
+        private val completionNotificationId = AtomicInteger(4200)
+
+        fun ensureChannels(context: Context) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val ongoing = NotificationChannel(
+                CHANNEL_ONGOING,
+                "Transferencias SFTP en curso",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = "Progreso en vivo de descargas, subidas y apertura de archivos SFTP"
+                setShowBadge(false)
+            }
+            val done = NotificationChannel(
+                CHANNEL_DONE,
+                "Transferencias SFTP completadas",
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
+                description = "Avisos cuando termina o falla una transferencia SFTP"
+            }
+            nm.createNotificationChannel(ongoing)
+            nm.createNotificationChannel(done)
+        }
+
+        internal fun buildOngoingNotification(context: Context, summary: OngoingSummary): Notification {
+            ensureChannels(context)
+            val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            val contentPi = launchIntent?.let {
+                PendingIntent.getActivity(
+                    context,
+                    1,
+                    it,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            }
+            val cancelIntent = Intent(context, PortusTransferService::class.java).apply {
+                action = ACTION_CANCEL_ALL
+            }
+            val cancelPi = PendingIntent.getService(
+                context,
+                2,
+                cancelIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val cancelLabel = if (summary.activeCount > 1) "Cancelar todo" else "Cancelar"
+
+            val smallIcon = when {
+                summary.isWaitingOnly -> R.drawable.ic_portus_notif_retry
+                summary.isPreviewOnly -> R.drawable.ic_portus_notif_open
+                summary.isUploadOnly -> R.drawable.ic_portus_notif_upload
+                else -> R.drawable.ic_portus_notif_download
+            }
+
+            return NotificationCompat.Builder(context, CHANNEL_ONGOING)
+                .setColor(ContextCompat.getColor(context, R.color.portus_notification_accent))
+                .setSmallIcon(smallIcon)
+                .setContentTitle(summary.title)
+                .setContentText(summary.content)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setProgress(100, summary.progressPercent, summary.indeterminate)
+                .setContentIntent(contentPi)
+                .addAction(0, cancelLabel, cancelPi)
+                .build()
+        }
+
+        internal fun nextCompletionId(): Int = completionNotificationId.getAndIncrement()
+    }
+}
+
+class AndroidTransferBackgroundBridge(
+    private val context: Context,
+) : TransferBackgroundBridge {
+
+    @Volatile
+    private var serviceActive: Boolean = false
+
+    @Volatile
+    private var lastNotifyAtMs: Long = 0L
+
+    @Volatile
+    private var appInForeground: Boolean = false
+
+    private val completionNotificationIds = ConcurrentHashMap<String, Int>()
+
+    fun bindCancelAllHandler(handler: () -> Unit) {
+        PortusTransferService.onCancelAllCallback.set(handler)
+    }
+
+    fun setAppInForeground(inForeground: Boolean) {
+        appInForeground = inForeground
+    }
+
+    override fun onActiveTransfersChanged(activeTasks: List<TransferTask>) {
+        val appContext = context.applicationContext
+        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+
+        if (activeTasks.isEmpty()) {
+            PortusTransferService.currentSummary.set(PortusTransferService.OngoingSummary(activeCount = 0))
+            if (serviceActive) {
+                serviceActive = false
+                runCatching {
+                    appContext.stopService(Intent(appContext, PortusTransferService::class.java))
+                }
+            }
+            nm?.cancel(PortusTransferService.ONGOING_NOTIFICATION_ID)
+            return
+        }
+
+        val summary = buildSummary(activeTasks)
+        PortusTransferService.currentSummary.set(summary)
+
+        if (!serviceActive) {
+            serviceActive = true
+            lastNotifyAtMs = System.currentTimeMillis()
+            val started = runCatching {
+                val start = Intent(appContext, PortusTransferService::class.java).apply {
+                    action = PortusTransferService.ACTION_UPDATE
+                }
+                ContextCompat.startForegroundService(appContext, start)
+            }.isSuccess
+            if (!started) {
+                serviceActive = false
+                runCatching {
+                    nm?.notify(
+                        PortusTransferService.ONGOING_NOTIFICATION_ID,
+                        PortusTransferService.buildOngoingNotification(appContext, summary),
+                    )
+                }
+            }
+        } else {
+            val now = System.currentTimeMillis()
+            if (now - lastNotifyAtMs >= 400L || summary.progressPercent >= 100) {
+                lastNotifyAtMs = now
+                runCatching {
+                    nm?.notify(
+                        PortusTransferService.ONGOING_NOTIFICATION_ID,
+                        PortusTransferService.buildOngoingNotification(appContext, summary),
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onTransferCompleted(task: TransferTask, localFile: LocalFileRef) {
+        val appContext = context.applicationContext
+        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+
+        // When opening a preview file while the app is already in foreground, Portus launches
+        // the viewer immediately so we avoid leaving a lingering "Listo para abrir" notification.
+        if (task.purpose == TransferPurpose.OPEN_PREVIEW && appInForeground) {
+            completionNotificationIds.remove(localFile.absolutePath)?.let { oldId ->
+                runCatching { nm.cancel(oldId) }
+            }
+            return
+        }
+
+        // Uploads never produce a local file; their completion goes through onUploadCompleted.
+        if (task.purpose == TransferPurpose.UPLOAD) return
+
+        PortusTransferService.ensureChannels(appContext)
+
+        val isPreview = task.purpose == TransferPurpose.OPEN_PREVIEW
+        val title = if (isPreview) "Listo para abrir" else "Descarga completada"
+        val sizeText = ByteSizeFormatter.format(localFile.sizeBytes)
+        val subtitle = if (isPreview) {
+            "${localFile.fileName} ($sizeText) · Caché temporal · Toca para abrir"
+        } else {
+            "${localFile.fileName} ($sizeText) · Descargas/Portus"
+        }
+        val completedIcon = if (isPreview) R.drawable.ic_portus_notif_open else R.drawable.ic_portus_notif_done
+
+        val openPendingIntent = buildOpenFilePendingIntent(appContext, localFile)
+
+        val notification = NotificationCompat.Builder(appContext, PortusTransferService.CHANNEL_DONE)
+            .setColor(ContextCompat.getColor(appContext, R.color.portus_notification_accent))
+            .setSmallIcon(completedIcon)
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setAutoCancel(true)
+            .setContentIntent(openPendingIntent)
+            .build()
+
+        val notifId = PortusTransferService.nextCompletionId()
+        completionNotificationIds.put(localFile.absolutePath, notifId)?.let { previousId ->
+            runCatching { nm.cancel(previousId) }
+        }
+        runCatching { nm.notify(notifId, notification) }
+    }
+
+    override fun onLocalFileOpened(localFilePath: String) {
+        val appContext = context.applicationContext
+        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        completionNotificationIds.remove(localFilePath)?.let { notifId ->
+            runCatching { nm.cancel(notifId) }
+        }
+        if (!serviceActive) {
+            runCatching { nm.cancel(PortusTransferService.ONGOING_NOTIFICATION_ID) }
+        }
+    }
+
+    override fun onUploadCompleted(task: TransferTask, remotePath: RemotePath) {
+        // In the foreground the transfer sheet and the refreshed listing already show it.
+        if (appInForeground) return
+        val appContext = context.applicationContext
+        PortusTransferService.ensureChannels(appContext)
+        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val launchIntent = appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)
+        val contentPi = launchIntent?.let {
+            PendingIntent.getActivity(
+                appContext,
+                3,
+                it,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+        val notification = NotificationCompat.Builder(appContext, PortusTransferService.CHANNEL_DONE)
+            .setColor(ContextCompat.getColor(appContext, R.color.portus_notification_accent))
+            .setSmallIcon(R.drawable.ic_portus_notif_done)
+            .setContentTitle("Subida completada")
+            .setContentText("${remotePath.name} → ${task.hostName}:${remotePath.parent().value}")
+            .setAutoCancel(true)
+            .setContentIntent(contentPi)
+            .build()
+        runCatching { nm.notify(PortusTransferService.nextCompletionId(), notification) }
+    }
+
+    override fun onTransferFailed(task: TransferTask, error: SftpError) {
+        val appContext = context.applicationContext
+        PortusTransferService.ensureChannels(appContext)
+        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+
+        val reason = when (error) {
+            is SftpError.Disconnected -> "Conexión SFTP interrumpida"
+            is SftpError.PermissionDenied -> "Permiso denegado"
+            is SftpError.NotFound -> "Archivo no encontrado"
+            is SftpError.Unreachable -> "Servidor inaccesible"
+            is SftpError.AlreadyExists -> "Ya existe en el destino"
+            is SftpError.Unknown -> error.detail
+            else -> "Error en transferencia"
+        }
+
+        val verb = when (task.purpose) {
+            TransferPurpose.UPLOAD -> "No se pudo subir"
+            TransferPurpose.OPEN_PREVIEW -> "No se pudo abrir"
+            TransferPurpose.DOWNLOAD -> "No se pudo descargar"
+        }
+        val notification = NotificationCompat.Builder(appContext, PortusTransferService.CHANNEL_DONE)
+            .setColor(ContextCompat.getColor(appContext, R.color.portus_notification_accent))
+            .setSmallIcon(R.drawable.ic_portus_notif_error)
+            .setContentTitle("$verb ${task.fileName}")
+            .setContentText(reason)
+            .setAutoCancel(true)
+            .build()
+
+        runCatching { nm.notify(PortusTransferService.nextCompletionId(), notification) }
+    }
+
+    private fun buildSummary(activeTasks: List<TransferTask>): PortusTransferService.OngoingSummary {
+        val running = activeTasks.filter { it.state is TransferState.Running }
+        val waiting = activeTasks.filter { it.state is TransferState.Retrying }
+        val measured = activeTasks.filter { it.bytesTotal > 0L }
+        val totalDone = measured.sumOf { it.bytesDone }
+        val totalKnown = measured.sumOf { it.bytesTotal }
+        val totalSpeed = running.sumOf { (it.state as TransferState.Running).bytesPerSecond }
+        val isPreviewOnly = activeTasks.isNotEmpty() && activeTasks.all { it.purpose == TransferPurpose.OPEN_PREVIEW }
+        val isUploadOnly = activeTasks.isNotEmpty() && activeTasks.all { it.purpose == TransferPurpose.UPLOAD }
+        val isWaitingOnly = activeTasks.isNotEmpty() && running.isEmpty() && waiting.isNotEmpty()
+
+        val pct = if (totalKnown > 0L) ((totalDone * 100L) / totalKnown).toInt().coerceIn(0, 100) else 0
+        val indeterminate = totalKnown <= 0L || isWaitingOnly
+        val speedPart = if (totalSpeed > 0L) " · ${ByteSizeFormatter.format(totalSpeed)}/s" else ""
+
+        if (activeTasks.size == 1) {
+            val single = activeTasks.first()
+            val verb = when (single.purpose) {
+                TransferPurpose.OPEN_PREVIEW -> "Abriendo"
+                TransferPurpose.UPLOAD -> "Subiendo"
+                TransferPurpose.DOWNLOAD -> "Descargando"
+            }
+            val state = single.state
+            val content = when {
+                state is TransferState.Retrying -> retryText(state)
+                state is TransferState.Queued -> "En cola…"
+                totalKnown > 0L -> {
+                    val base = "${ByteSizeFormatter.format(totalDone)} / ${ByteSizeFormatter.format(totalKnown)} ($pct%)$speedPart"
+                    if (single.purpose == TransferPurpose.OPEN_PREVIEW) "$base · caché temporal" else base
+                }
+                single.purpose == TransferPurpose.OPEN_PREVIEW -> "Preparando caché temporal…"
+                else -> "Conectando canal SFTP…"
+            }
+            return PortusTransferService.OngoingSummary(
+                title = "$verb ${single.fileName}",
+                content = content,
+                progressPercent = pct,
+                indeterminate = indeterminate,
+                activeCount = 1,
+                isPreviewOnly = isPreviewOnly,
+                isUploadOnly = isUploadOnly,
+                isWaitingOnly = isWaitingOnly,
+            )
+        }
+
+        val names = activeTasks.take(2).joinToString(", ") { it.fileName }
+        val extra = if (activeTasks.size > 2) " +${activeTasks.size - 2}" else ""
+        val uploads = activeTasks.count { it.purpose == TransferPurpose.UPLOAD }
+        val downloads = activeTasks.size - uploads
+        val title = when {
+            isWaitingOnly -> "${activeTasks.size} transferencias en espera"
+            isPreviewOnly -> "Abriendo ${activeTasks.size} archivos"
+            uploads == 0 -> "$downloads descargas activas"
+            downloads == 0 -> "$uploads subidas activas"
+            else -> "${countEs(downloads, "descarga", "descargas")} · ${countEs(uploads, "subida", "subidas")}"
+        }
+        val progressPart = when {
+            isWaitingOnly -> retryText(waiting.first().state as TransferState.Retrying)
+            totalKnown > 0L -> "$pct%$speedPart"
+            else -> "En curso$speedPart"
+        }
+        return PortusTransferService.OngoingSummary(
+            title = title,
+            content = "$names$extra · $progressPart",
+            progressPercent = pct,
+            indeterminate = indeterminate,
+            activeCount = activeTasks.size,
+            isPreviewOnly = isPreviewOnly,
+            isUploadOnly = isUploadOnly,
+            isWaitingOnly = isWaitingOnly,
+        )
+    }
+
+    private fun retryText(state: TransferState.Retrying): String = when (state.reason) {
+        RetryReason.WAITING_FOR_NETWORK -> "Sin red · se reanudará al volver la conexión"
+        RetryReason.SERVER_UNREACHABLE -> "Servidor inaccesible · reintento ${state.attempt}/${state.maxAttempts}"
+        RetryReason.CONNECTION_LOST -> "Conexión perdida · reintento ${state.attempt}/${state.maxAttempts}"
+    }
+
+    private fun buildOpenFilePendingIntent(context: Context, localFile: LocalFileRef): PendingIntent? {
+        val uri: Uri = runCatching {
+            if (localFile.absolutePath.startsWith("content://")) {
+                localFile.absolutePath.toUri()
+            } else {
+                FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    File(localFile.absolutePath),
+                )
+            }
+        }.getOrNull() ?: return null
+
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, localFile.mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        return PendingIntent.getActivity(
+            context,
+            PortusTransferService.nextCompletionId(),
+            viewIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+}
+
+/** "1 descarga" / "2 descargas" for notification texts (this adapter has no presentation dependency). */
+private fun countEs(count: Int, singular: String, plural: String): String = "$count ${if (count == 1) singular else plural}"
