@@ -91,10 +91,3 @@ portus/
 adb install -r app/build/outputs/apk/release/app-release.apk
 adb shell cmd package compile -m speed -f sh.portus   # opcional: compilación AOT completa ya
 ```
-
-## Cómo migrar el motor SFTP a Rust (`russh`) más adelante
-
-1. Crear `:adapters:sftp-rust` implementando `SftpEngine` y `SftpSession` de `:core:domain`.
-2. Ejecutar `SftpEngineContractSuite.verifyAll(...)` y `SftpTransferOpsContractSuite` sobre la nueva implementación.
-3. Sustituir `sftpJschModule` por `sftpRustModule` en `app/src/main/kotlin/sh/portus/app/di/PortusModules.kt`.
-4. Cero cambios en `:core:domain`, `:core:presentation`, `:ui:*` ni el resto de adaptadores.
