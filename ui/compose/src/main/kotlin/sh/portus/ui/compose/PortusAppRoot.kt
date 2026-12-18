@@ -1,5 +1,19 @@
 package sh.portus.ui.compose
 
+import sh.portus.designsystem.compose.components.PortusDockKey
+import sh.portus.designsystem.compose.components.PortusDockCapsule
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.ui.graphics.toArgb
 import android.graphics.drawable.ColorDrawable
 import androidx.compose.runtime.SideEffect
@@ -359,43 +373,31 @@ fun PortusAppRoot(
                 }
             }
 
-            // Floating Instrument bottom fade + dock (or selection action dock)
+            // One floating dock: navigation, or the selection actions in the same capsule.
             if (viewerState.content == null) {
-                PortusBottomFade(
-                    height = if (inSelection) 156.dp else 132.dp,
-                    modifier = Modifier.align(Alignment.BottomCenter),
+                PortusBottomFade(height = 132.dp, modifier = Modifier.align(Alignment.BottomCenter))
+                PortusBottomDock(
+                    activeTab = activeTab,
+                    transferBadge = transfersState.activeCount,
+                    showUploadKey = showUploadOrb,
+                    inSelection = inSelection,
+                    onSelectTab = { activeTab = it },
+                    onUploadClick = launchUploadPicker,
+                    selectionActions = {
+                        val singleItem = browserState.selectedPaths.singleOrNull()
+                            ?.let { path -> browserState.items.firstOrNull { it.path == path } }
+                        BrowserSelectionActionBar(
+                            selectedCount = browserState.selectedCount,
+                            selectedPaths = browserState.selectedPaths.toList(),
+                            singleSelectedItem = singleItem,
+                            onIntent = browserViewModel::dispatch,
+                        )
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                 )
-
-                if (inSelection) {
-                    val singleItem = if (browserState.selectedCount == 1) {
-                        val path = browserState.selectedPaths.first()
-                        browserState.items.firstOrNull { it.path == path }
-                    } else {
-                        null
-                    }
-                    BrowserSelectionActionBar(
-                        selectedCount = browserState.selectedCount,
-                        selectedPaths = browserState.selectedPaths.toList(),
-                        singleSelectedItem = singleItem,
-                        onIntent = browserViewModel::dispatch,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(start = 10.dp, end = 10.dp, bottom = 14.dp),
-                    )
-                } else {
-                    PortusFloatingDock(
-                        activeTab = activeTab,
-                        transferBadge = transfersState.activeCount,
-                        showUploadOrb = showUploadOrb,
-                        onSelectTab = { activeTab = it },
-                        onUploadClick = launchUploadPicker,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                    )
-                }
             }
 
             viewerState.content?.let { content ->
@@ -463,95 +465,70 @@ fun PortusAppRoot(
     }
 }
 
+/**
+ * The dock never swaps components: the same capsule holds the tabs or, while selecting, widens
+ * to hold the selection actions; the upload key (a sibling capsule) fades out meanwhile.
+ */
 @Composable
-private fun PortusFloatingDock(
+private fun PortusBottomDock(
     activeTab: PortusTab,
     transferBadge: Int,
-    showUploadOrb: Boolean,
+    showUploadKey: Boolean,
+    inSelection: Boolean,
     onSelectTab: (PortusTab) -> Unit,
     onUploadClick: () -> Unit,
+    selectionActions: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = PortusThemeTokens.colors
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        // Floating pill nav capsule
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .shadow(
-                    elevation = 20.dp,
-                    shape = CircleShape,
-                    ambientColor = Color.Black,
-                    spotColor = Color.Black,
-                )
-                .clip(CircleShape)
-                .background(colors.surface)
-                .padding(6.dp),
-        ) {
-            PortusTab.entries.forEach { tab ->
-                val isSelected = tab == activeTab
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(CircleShape)
-                        .background(if (isSelected) colors.textPrimary else Color.Transparent)
-                        .semantics { selected = isSelected }
-                        .clickable(role = Role.Tab) { onSelectTab(tab) },
-                ) {
-                    Icon(
-                        imageVector = tab.icon,
-                        contentDescription = tab.label,
-                        tint = if (isSelected) colors.canvas else colors.textMuted,
-                        modifier = Modifier.size(21.dp),
-                    )
-                    if (tab == PortusTab.BROWSER && transferBadge > 0) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(x = (-6).dp, y = 6.dp)
-                                .size(16.dp)
-                                .background(colors.accent, CircleShape),
-                        ) {
-                            Text(
-                                text = if (transferBadge > 9) "9+" else transferBadge.toString(),
-                                fontSize = 8.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.onAccent,
-                            )
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val fullInnerWidth = maxWidth - 12.dp
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            PortusDockCapsule {
+                AnimatedContent(
+                    targetState = inSelection,
+                    transitionSpec = {
+                        fadeIn(tween(durationMillis = 180, delayMillis = 90)) togetherWith
+                            fadeOut(tween(durationMillis = 90)) using
+                            SizeTransform(clip = true) { _, _ -> tween(durationMillis = 260) }
+                    },
+                    label = "dock",
+                ) { selecting ->
+                    if (selecting) {
+                        Box(Modifier.width(fullInnerWidth)) { selectionActions() }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PortusTab.entries.forEach { tab ->
+                                PortusDockKey(
+                                    icon = tab.icon,
+                                    contentDescription = tab.label,
+                                    onClick = { onSelectTab(tab) },
+                                    selected = tab == activeTab,
+                                    role = Role.Tab,
+                                    badge = if (tab == PortusTab.BROWSER && transferBadge > 0) {
+                                        if (transferBadge > 9) "9+" else transferBadge.toString()
+                                    } else {
+                                        null
+                                    },
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
-
-        if (showUploadOrb) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(64.dp)
-                    .shadow(
-                        elevation = 18.dp,
-                        shape = CircleShape,
-                        ambientColor = colors.accent,
-                        spotColor = colors.accent,
-                    )
-                    .clip(CircleShape)
-                    .background(colors.accent)
-                    .clickable(role = Role.Button, onClick = onUploadClick),
+            Spacer(Modifier.weight(1f))
+            AnimatedVisibility(
+                visible = showUploadKey && !inSelection,
+                enter = fadeIn(tween(180, delayMillis = 120)) + scaleIn(initialScale = 0.85f),
+                exit = fadeOut(tween(90)) + scaleOut(targetScale = 0.85f),
             ) {
-                Icon(
-                    imageVector = PortusIcons.Upload,
-                    contentDescription = "Subir archivos aquí",
-                    tint = colors.onAccent,
-                    modifier = Modifier.size(24.dp),
-                )
+                PortusDockCapsule {
+                    PortusDockKey(
+                        icon = PortusIcons.Upload,
+                        contentDescription = "Subir archivos aquí",
+                        onClick = onUploadClick,
+                        signal = true,
+                    )
+                }
             }
         }
     }

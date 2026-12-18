@@ -41,6 +41,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import sh.portus.designsystem.compose.components.PortusBottomFade
+import sh.portus.designsystem.compose.components.PortusDockCapsule
 import sh.portus.designsystem.compose.components.PortusToast
 import sh.portus.designsystem.compose.theme.PortusAccent
 import sh.portus.designsystem.compose.theme.PortusTheme
@@ -167,16 +168,19 @@ class ScreensRenderTest {
                     onGoToHosts = {},
                     onPickFilesToUpload = {},
                 )
-                PortusBottomFade(height = 150.dp, modifier = Modifier.align(Alignment.BottomCenter))
-                BrowserSelectionActionBar(
-                    selectedCount = 1,
-                    selectedPaths = listOf("/srv/app.log"),
-                    singleSelectedItem = selectedState.items.first { it.path == "/srv/app.log" },
-                    onIntent = {},
+                PortusBottomFade(height = 132.dp, modifier = Modifier.align(Alignment.BottomCenter))
+                PortusDockCapsule(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(start = 10.dp, end = 10.dp, bottom = 16.dp),
-                )
+                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                ) {
+                    BrowserSelectionActionBar(
+                        selectedCount = 1,
+                        selectedPaths = listOf("/srv/app.log"),
+                        singleSelectedItem = selectedState.items.first { it.path == "/srv/app.log" },
+                        onIntent = {},
+                    )
+                }
             }
         }
         // "01" is both the selection counter and the first row's index.

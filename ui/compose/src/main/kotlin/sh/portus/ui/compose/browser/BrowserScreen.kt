@@ -68,6 +68,7 @@ import sh.portus.designsystem.compose.components.PortusChmodMatrix
 import sh.portus.designsystem.compose.components.PortusCircleButton
 import sh.portus.designsystem.compose.components.PortusDottedDivider
 import sh.portus.designsystem.compose.components.PortusFileRow
+import sh.portus.designsystem.compose.components.PortusDockAction
 import sh.portus.designsystem.compose.components.PortusFileTile
 import sh.portus.designsystem.compose.components.PortusIconButton
 import sh.portus.designsystem.compose.components.PortusMicroLabel
@@ -922,6 +923,7 @@ private fun EmptyFolder(state: BrowserState, onIntent: (BrowserIntent) -> Unit) 
  * Option B floating 5-button circular selection dock:
  * `BAJAR`, `COPIAR`, `MOVER`, `MÁS` (opens Permissions / Info / Rename / Open with), `BORRAR`.
  */
+/** The selection actions, laid out to sit inside the dock capsule (see PortusDockCapsule). */
 @Composable
 fun BrowserSelectionActionBar(
     selectedCount: Int,
@@ -936,33 +938,37 @@ fun BrowserSelectionActionBar(
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceEvenly,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = modifier.fillMaxWidth(),
     ) {
-        SelectionCircleAction(
+        PortusDockAction(
             icon = PortusIcons.Download,
             label = "bajar",
             enabled = hasSelection,
             onClick = { onIntent(BrowserIntent.DownloadPaths(selectedPaths)) },
+            modifier = Modifier.weight(1f),
         )
-        SelectionCircleAction(
+        PortusDockAction(
             icon = PortusIcons.Copy,
             label = "copiar",
             enabled = hasSelection,
             onClick = { onIntent(BrowserIntent.StageClipboard(selectedPaths, ClipboardMode.COPY)) },
+            modifier = Modifier.weight(1f),
         )
-        SelectionCircleAction(
+        PortusDockAction(
             icon = PortusIcons.ArrowRight,
             label = "mover",
             enabled = hasSelection,
             onClick = { onIntent(BrowserIntent.StageClipboard(selectedPaths, ClipboardMode.MOVE)) },
+            modifier = Modifier.weight(1f),
         )
-        Box {
-            SelectionCircleAction(
+        Box(Modifier.weight(1f)) {
+            PortusDockAction(
                 icon = PortusIcons.MoreHorizontal,
                 label = "más",
                 enabled = hasSelection,
                 onClick = { moreOpen = true },
+                modifier = Modifier.fillMaxWidth(),
             )
             DropdownMenu(
                 expanded = moreOpen,
@@ -995,52 +1001,14 @@ fun BrowserSelectionActionBar(
                 }
             }
         }
-        SelectionCircleAction(
+        PortusDockAction(
             icon = PortusIcons.Trash,
             label = "borrar",
             enabled = hasSelection,
-            containerColor = colors.dangerSoft,
-            contentColor = colors.danger,
-            labelColor = colors.danger,
+            danger = true,
             onClick = { onIntent(BrowserIntent.OpenDeleteConfirm(selectedPaths)) },
+            modifier = Modifier.weight(1f),
         )
-    }
-}
-
-@Composable
-private fun SelectionCircleAction(
-    icon: ImageVector,
-    label: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    containerColor: Color = PortusThemeTokens.colors.surfaceElevated,
-    contentColor: Color = PortusThemeTokens.colors.textPrimary,
-    labelColor: Color = PortusThemeTokens.colors.textMuted,
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(7.dp),
-        modifier = Modifier
-            .width(64.dp)
-            .alpha(if (enabled) 1f else 0.35f)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(vertical = 2.dp),
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(56.dp)
-                .background(containerColor, CircleShape),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = contentColor,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        PortusMicroLabel(text = label, color = labelColor, tight = true)
     }
 }
 
