@@ -1,0 +1,314 @@
+package sh.portus.domain.service
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.HostId
+import sh.portus.domain.model.PreviewClassifier
+import sh.portus.domain.model.PreviewWindow
+import sh.portus.domain.model.RemoteNode
+import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.TextPreview
+import sh.portus.domain.model.ThumbnailKind
+import sh.portus.domain.model.ThumbnailMode
+import sh.portus.domain.port.inbound.PreviewRemoteFileUseCase
+import sh.portus.domain.port.inbound.ThumbnailUseCase
+import sh.portus.domain.port.outbound.DispatcherProvider
+import sh.portus.domain.port.outbound.NetworkMonitor
+import sh.portus.domain.port.outbound.PreferencesRepository
+import sh.portus.domain.port.outbound.ThumbnailStore
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Loads a slice (beginning or end) of a remote text file through a byte-range read, so even a
+ * multi-GB log opens instantly in the integrated viewer.
+ */
+class PreviewRemoteFileService(
+    private val coordinator: SessionCoordinator,
+) : PreviewRemoteFileUseCase {
+
+    override suspend fun loadText(
+        hostId: HostId,
+        path: RemotePath,
+        window: PreviewWindow,
+        maxBytes: Int,
+    ): DomainResult<TextPreview, SftpError> = coordinator.withActiveSession(hostId) { session ->
+        val ops = session.transferOps
+            ?: return@withActiveSession DomainResult.err(SftpError.Unknown("El motor SFTP no soporta vistas previas"))
+
+        // Follow symlinks (e.g. sites-enabled/default -> ../sites-available/default) so size is the target's.
+        val realPath = when (val rp = session.realPath(path)) {
+            is DomainResult.Success -> rp.value
+            is DomainResult.Failure -> path
+        }
+        val node = when (val st = session.stat(realPath)) {
+            is DomainResult.Failure -> return@withActiveSession st
+            is DomainResult.Success -> st.value
+        }
+        if (node.isNavigableDirectory) {
+            return@withActiveSession DomainResult.err(SftpError.InvalidPath(path.value))
+        }
+
+        val budget = maxBytes.coerceAtLeast(1)
+        val reportedSize = node.sizeBytes
+        val start = if (window == PreviewWindow.TAIL && reportedSize > budget) reportedSize - budget else 0L
+        val bytes = when (val read = ops.readRange(realPath, start, budget)) {
+            is DomainResult.Failure -> return@withActiveSession read
+            is DomainResult.Success -> read.value
+        }
+        // Virtual files (/proc, /sys) report size 0 but do have content.
+        val totalBytes = if (reportedSize > 0L) reportedSize else bytes.size.toLong()
+        val effectiveWindow = if (start > 0L) PreviewWindow.TAIL else PreviewWindow.HEAD
+        val hasMoreAfter = start + bytes.size < totalBytes || (reportedSize <= 0L && bytes.size >= budget)
+
+        if (TextPreviewDecoder.looksBinary(bytes)) {
+            return@withActiveSession DomainResult.ok(
+                TextPreview(
+                    path = path,
+                    text = "",
+                    totalBytes = totalBytes,
+                    windowStart = start,
+                    windowBytes = bytes.size.toLong(),
+                    window = effectiveWindow,
+                    language = PreviewClassifier.languageOf(path.name),
+                    charsetName = "binary",
+                    isBinary = true,
+                ),
+            )
+        }
+
+        val decoded = TextPreviewDecoder.decode(
+            bytes = bytes,
+            startsMidFile = start > 0L,
+            endsMidFile = hasMoreAfter,
+        )
+        DomainResult.ok(
+            TextPreview(
+                path = path,
+                text = decoded.text,
+                totalBytes = if (reportedSize <= 0L && bytes.size >= budget) bytes.size.toLong() + 1 else totalBytes,
+                windowStart = start,
+                windowBytes = bytes.size.toLong(),
+                window = effectiveWindow,
+                language = PreviewClassifier.languageOf(path.name),
+                charsetName = decoded.charsetName,
+                isBinary = false,
+            ),
+        )
+    }
+}
+
+/** Pure text decoding helpers for partial file reads (testable without any I/O). */
+object TextPreviewDecoder {
+    data class Decoded(val text: String, val charsetName: String)
+
+    fun looksBinary(bytes: ByteArray): Boolean {
+        val n = minOf(bytes.size, 8192)
+        if (n == 0) return false
+        var suspicious = 0
+        for (i in 0 until n) {
+            val b = bytes[i].toInt() and 0xFF
+            if (b == 0) return true
+            // Control chars other than TAB, LF, CR, FF and ESC (ANSI colors are common in logs).
+            if (b < 0x20 && b != 0x09 && b != 0x0A && b != 0x0D && b != 0x0C && b != 0x1B) suspicious++
+        }
+        return suspicious * 100 / n > 10
+    }
+
+    fun decode(bytes: ByteArray, startsMidFile: Boolean, endsMidFile: Boolean): Decoded {
+        var from = 0
+        var to = bytes.size
+
+        if (startsMidFile) {
+            // Skip UTF-8 continuation bytes left over from a split character...
+            while (from < to && (bytes[from].toInt() and 0xC0) == 0x80) from++
+            // ...and the partial first line, when a line break is reasonably close.
+            val scanLimit = minOf(to, from + 16 * 1024)
+            for (i in from until scanLimit) {
+                if (bytes[i] == '\n'.code.toByte()) {
+                    from = i + 1
+                    break
+                }
+            }
+        } else if (to - from >= 3 &&
+            bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()
+        ) {
+            from = 3 // UTF-8 BOM
+        }
+
+        if (endsMidFile) to = trimIncompleteUtf8Tail(bytes, from, to)
+
+        val slice = ByteBuffer.wrap(bytes, from, (to - from).coerceAtLeast(0))
+        val utf8 = StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        val (raw, charset) = try {
+            utf8.decode(slice).toString() to "UTF-8"
+        } catch (_: CharacterCodingException) {
+            String(bytes, from, (to - from).coerceAtLeast(0), StandardCharsets.ISO_8859_1) to "ISO-8859-1"
+        }
+        val normalized = raw.replace("\r\n", "\n").replace('\r', '\n')
+        return Decoded(normalized, charset)
+    }
+
+    /** Drops a trailing, incomplete multi-byte UTF-8 sequence cut by the end of the read window. */
+    internal fun trimIncompleteUtf8Tail(bytes: ByteArray, from: Int, to: Int): Int {
+        if (to <= from) return to
+        var i = to - 1
+        var continuation = 0
+        while (i >= from && continuation < 3 && (bytes[i].toInt() and 0xC0) == 0x80) {
+            continuation++
+            i--
+        }
+        if (i < from) return to
+        val lead = bytes[i].toInt() and 0xFF
+        val expected = when {
+            lead and 0x80 == 0 -> 1
+            lead and 0xE0 == 0xC0 -> 2
+            lead and 0xF0 == 0xE0 -> 3
+            lead and 0xF8 == 0xF0 -> 4
+            else -> return to // not UTF-8 anyway
+        }
+        return if (continuation + 1 < expected) i else to
+    }
+}
+
+/**
+ * Fetches and caches thumbnails for the image and PDF files of the visible directory, honoring the
+ * user's data-saving rule (always / Wi-Fi only / never) and never fetching the same file twice.
+ */
+class ThumbnailService(
+    private val coordinator: SessionCoordinator,
+    private val store: ThumbnailStore,
+    private val networkMonitor: NetworkMonitor,
+    preferences: PreferencesRepository,
+    private val dispatchers: DispatcherProvider,
+    private val scope: CoroutineScope,
+    private val maxConcurrentFetches: Int = 2,
+    private val maxSourceBytes: Long = MAX_THUMBNAIL_SOURCE_BYTES,
+) : ThumbnailUseCase {
+
+    private val _thumbnails = MutableStateFlow<Map<String, String>>(emptyMap())
+    override val thumbnails: StateFlow<Map<String, String>> = _thumbnails.asStateFlow()
+
+    private val failedKeys = ConcurrentHashMap.newKeySet<String>()
+
+    @Volatile
+    private var mode: ThumbnailMode = ThumbnailMode.WIFI_ONLY
+
+    @Volatile
+    private var batchJob: Job? = null
+
+    @Volatile
+    private var batchHost: HostId? = null
+
+    init {
+        scope.launch { preferences.observePreferences().collect { mode = it.thumbnailMode } }
+        scope.launch {
+            coordinator.explicitDisconnects.collect { host -> if (host == batchHost) cancelPending() }
+        }
+    }
+
+    override fun request(hostId: HostId, nodes: List<RemoteNode>) {
+        batchJob?.cancel()
+        if (mode == ThumbnailMode.NEVER) return
+        val candidates = nodes.mapNotNull { node ->
+            PreviewClassifier.thumbnailKindOf(node, maxSourceBytes)?.let { kind -> node to kind }
+        }
+        if (candidates.isEmpty()) return
+
+        batchHost = hostId
+        batchJob = scope.launch(dispatchers.io) {
+            val ready = LinkedHashMap<String, String>()
+            val toFetch = ArrayList<Triple<RemoteNode, ThumbnailKind, String>>()
+            for ((node, kind) in candidates) {
+                val cacheKey = cacheKeyOf(hostId, node)
+                val cached = store.lookup(cacheKey)
+                when {
+                    cached != null -> ready[ThumbnailUseCase.keyOf(hostId, node.path)] = cached
+                    cacheKey !in failedKeys -> toFetch += Triple(node, kind, cacheKey)
+                }
+            }
+            if (ready.isNotEmpty()) publish(ready)
+            if (toFetch.isEmpty() || !mayFetch()) return@launch
+
+            val limiter = Semaphore(maxConcurrentFetches.coerceAtLeast(1))
+            coroutineScope {
+                for ((node, kind, cacheKey) in toFetch) {
+                    launch {
+                        limiter.withPermit {
+                            if (!mayFetch()) return@withPermit
+                            val stored = store.store(cacheKey, kind) { out ->
+                                // Never reconnect for a thumbnail: a closed session must stay closed.
+                                coordinator.withConnectedSession(hostId) { session ->
+                                    session.transferOps?.downloadTo(node.path, out)
+                                        ?: DomainResult.err(SftpError.Unknown("Sin soporte de transferencias"))
+                                }
+                            }
+                            when (stored) {
+                                is DomainResult.Success -> publish(mapOf(ThumbnailUseCase.keyOf(hostId, node.path) to stored.value))
+                                is DomainResult.Failure -> {
+                                    val transient = stored.error is SftpError.Cancelled || stored.error is SftpError.Disconnected
+                                    if (!transient) failedKeys += cacheKey
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun cancelPending() {
+        batchJob?.cancel()
+        batchJob = null
+        batchHost = null
+    }
+
+    private fun mayFetch(): Boolean {
+        val status = networkMonitor.status.value
+        return when (mode) {
+            ThumbnailMode.ALWAYS -> status.isOnline
+            ThumbnailMode.WIFI_ONLY -> status.isOnline && !status.isMetered
+            ThumbnailMode.NEVER -> false
+        }
+    }
+
+    private fun publish(entries: Map<String, String>) {
+        _thumbnails.update { current ->
+            val merged = LinkedHashMap<String, String>(current)
+            merged.putAll(entries)
+            // Bound memory: keep the most recent entries only.
+            while (merged.size > MAX_TRACKED_THUMBNAILS) {
+                merged.remove(merged.keys.first())
+            }
+            merged
+        }
+    }
+
+    companion object {
+        const val MAX_THUMBNAIL_SOURCE_BYTES: Long = 24L * 1024 * 1024
+        private const val MAX_TRACKED_THUMBNAILS = 3_000
+
+        /** Content-derived key: a changed remote image (size or mtime) gets a fresh thumbnail. */
+        fun cacheKeyOf(hostId: HostId, node: RemoteNode): String {
+            val raw = "${hostId.value}\u0000${node.path.value}\u0000${node.sizeBytes}\u0000${node.modifiedAtEpochMillis}"
+            val digest = MessageDigest.getInstance("SHA-1").digest(raw.toByteArray(StandardCharsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
+        }
+    }
+}

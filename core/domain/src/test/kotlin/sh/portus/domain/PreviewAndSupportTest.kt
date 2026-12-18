@@ -1,0 +1,310 @@
+package sh.portus.domain
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import sh.portus.domain.contract.FakeBookmarkRepository
+import sh.portus.domain.contract.FakeClock
+import sh.portus.domain.contract.FakeHostRepository
+import sh.portus.domain.contract.FakeKnownHostRepository
+import sh.portus.domain.contract.FakeNetworkMonitor
+import sh.portus.domain.contract.FakePreferencesRepository
+import sh.portus.domain.contract.FakeRemoteFileSystem
+import sh.portus.domain.contract.FakeSecretVault
+import sh.portus.domain.contract.FakeSftpEngine
+import sh.portus.domain.contract.FakeSftpSession
+import sh.portus.domain.contract.FakeThumbnailStore
+import sh.portus.domain.contract.SequentialIdGenerator
+import sh.portus.domain.contract.TestDispatcherProvider
+import sh.portus.domain.model.ByteRangeSet
+import sh.portus.domain.model.ByteSpan
+import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.HostId
+import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.PosixPermissions
+import sh.portus.domain.model.PreviewClassifier
+import sh.portus.domain.model.PreviewKind
+import sh.portus.domain.model.PreviewWindow
+import sh.portus.domain.model.RemoteNode
+import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.TextLanguage
+import sh.portus.domain.model.ThumbnailKind
+import sh.portus.domain.model.ThumbnailMode
+import sh.portus.domain.port.inbound.AuthInput
+import sh.portus.domain.port.inbound.SaveHostRequest
+import sh.portus.domain.port.inbound.ThumbnailUseCase
+import sh.portus.domain.service.ManageHostsService
+import sh.portus.domain.service.PreviewRemoteFileService
+import sh.portus.domain.service.RetryPolicy
+import sh.portus.domain.service.SessionCoordinator
+import sh.portus.domain.service.TextPreviewDecoder
+import sh.portus.domain.service.ThumbnailService
+import sh.portus.domain.service.TransferRemoteFileService
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PreviewAndSupportTest {
+
+    @Test
+    fun `ByteRangeSet merges overlapping and adjacent spans and reports the gaps`() {
+        val set = ByteRangeSet()
+        set.add(100, 50) // [100,150)
+        set.add(0, 10) // [0,10)
+        set.add(140, 60) // overlaps -> [100,200)
+        set.add(10, 5) // adjacent -> [0,15)
+        set.add(300, 0) // ignored
+
+        assertEquals(listOf(ByteSpan(0, 15), ByteSpan(100, 200)), set.snapshot())
+        assertEquals(115L, set.coveredBytes())
+        assertEquals(15L, set.contiguousPrefix())
+        assertEquals(listOf(ByteSpan(15, 100), ByteSpan(200, 250)), set.missingWithin(250))
+        assertEquals(15L + 50L, set.coveredBytesWithin(150))
+        assertFalse(set.isComplete(250))
+
+        set.add(15, 235)
+        assertTrue(set.isComplete(250))
+        assertEquals(emptyList<ByteSpan>(), set.missingWithin(250))
+    }
+
+    @Test
+    fun `retry policy backs off exponentially up to the cap and only retries transient errors`() {
+        val policy = RetryPolicy(baseDelayMillis = 1_000, maxDelayMillis = 30_000)
+        assertEquals(listOf(1_000L, 2_000L, 4_000L, 8_000L, 16_000L, 30_000L, 30_000L), (1..7).map(policy::delayForRetry))
+        assertTrue(policy.isRetryable(sh.portus.domain.model.SftpError.Disconnected("x")))
+        assertTrue(policy.isRetryable(sh.portus.domain.model.SftpError.Unreachable("h", 22)))
+        assertFalse(policy.isRetryable(sh.portus.domain.model.SftpError.PermissionDenied()))
+        assertFalse(policy.isRetryable(sh.portus.domain.model.SftpError.Cancelled))
+    }
+
+    @Test
+    fun `unique names keep compound extensions and the sanitizer never escapes the directory`() = runTest {
+        val taken = setOf("a.tar.gz", "a (1).tar.gz", "notes", "x.txt")
+        assertEquals("a (2).tar.gz", TransferRemoteFileService.uniqueName("a.tar.gz") { it in taken })
+        assertEquals("notes (1)", TransferRemoteFileService.uniqueName("notes") { it in taken })
+        assertEquals("free.txt", TransferRemoteFileService.uniqueName("free.txt") { it in taken })
+        assertEquals("passwd", TransferRemoteFileService.sanitizeRemoteName("../../etc/passwd"))
+        assertEquals("archivo", TransferRemoteFileService.sanitizeRemoteName(".."))
+        assertEquals("a_b", TransferRemoteFileService.sanitizeRemoteName("a\u0000b"))
+        assertEquals(
+            RemotePath.of("/srv/.photo.jpg.portus-part"),
+            TransferRemoteFileService.uploadTempPathFor(RemotePath.of("/srv/photo.jpg")),
+        )
+    }
+
+    @Test
+    fun `preview classifier routes text, images and binaries and picks sensible defaults`() {
+        fun file(name: String, size: Long = 1024) = FakeSftpSession.fileNode(RemotePath.of("/x/$name"), sizeBytes = size)
+
+        assertEquals(PreviewKind.TEXT, PreviewClassifier.previewKindOf(file("nginx.conf")))
+        assertEquals(PreviewKind.TEXT, PreviewClassifier.previewKindOf(file("Dockerfile")))
+        assertEquals(PreviewKind.TEXT, PreviewClassifier.previewKindOf(file(".bashrc")))
+        assertEquals(PreviewKind.TEXT, PreviewClassifier.previewKindOf(file("syslog.log.1")))
+        assertEquals(PreviewKind.TEXT, PreviewClassifier.previewKindOf(file("VERSION", 12)))
+        assertEquals(PreviewKind.IMAGE, PreviewClassifier.previewKindOf(file("photo.JPG")))
+        assertEquals(PreviewKind.EXTERNAL, PreviewClassifier.previewKindOf(file("movie.mkv")))
+        assertEquals(PreviewKind.PDF, PreviewClassifier.previewKindOf(file("report.pdf")))
+        assertEquals(PreviewKind.PDF, PreviewClassifier.previewKindOf(file("Factura.PDF")))
+        assertEquals(PreviewKind.EXTERNAL, PreviewClassifier.previewKindOf(file("blob", 50L * 1024 * 1024)))
+
+        assertEquals(PreviewWindow.TAIL, PreviewClassifier.defaultWindowFor("access.log"))
+        assertEquals(PreviewWindow.TAIL, PreviewClassifier.defaultWindowFor("syslog.log.2"))
+        assertEquals(PreviewWindow.HEAD, PreviewClassifier.defaultWindowFor("compose.yml"))
+
+        assertEquals(TextLanguage.YAML, PreviewClassifier.languageOf("compose.yaml"))
+        assertEquals(TextLanguage.NGINX, PreviewClassifier.languageOf("nginx.conf"))
+        assertEquals(TextLanguage.INI, PreviewClassifier.languageOf(".env"))
+        assertEquals(TextLanguage.DOCKERFILE, PreviewClassifier.languageOf("Dockerfile"))
+        assertEquals(TextLanguage.LOG, PreviewClassifier.languageOf("kern.log"))
+        assertEquals(TextLanguage.C_LIKE, PreviewClassifier.languageOf("Main.kt"))
+
+        assertEquals(ThumbnailKind.IMAGE, PreviewClassifier.thumbnailKindOf(file("a.png", 2048), maxSourceBytes = 10_000))
+        assertEquals(ThumbnailKind.PDF, PreviewClassifier.thumbnailKindOf(file("report.pdf", 2048), maxSourceBytes = 10_000))
+        assertEquals(ThumbnailKind.PDF, PreviewClassifier.thumbnailKindOf(file("MANUAL.PDF", 2048), maxSourceBytes = 10_000))
+        assertTrue(PreviewClassifier.isThumbnailCandidate(file("a.png", 2048), maxSourceBytes = 10_000))
+        assertTrue(PreviewClassifier.isThumbnailCandidate(file("report.pdf", 2048), maxSourceBytes = 10_000))
+        assertFalse(PreviewClassifier.isThumbnailCandidate(file("a.png", 20_000), maxSourceBytes = 10_000))
+        assertFalse(PreviewClassifier.isThumbnailCandidate(file("huge.pdf", 20_000), maxSourceBytes = 10_000))
+        assertFalse(PreviewClassifier.isThumbnailCandidate(file("a.svg", 2048), maxSourceBytes = 10_000))
+        assertFalse(
+            PreviewClassifier.isThumbnailCandidate(
+                RemoteNode.Directory("docs.pdf", RemotePath.of("/docs.pdf"), 4096, PosixPermissions(0x1ED), "u", "g", 0),
+                maxSourceBytes = 10_000,
+            ),
+        )
+    }
+
+    @Test
+    fun `decoder drops split utf8 sequences and partial first lines and falls back to latin1`() {
+        val text = "línea uno\nlínea dos ñ\nfin €"
+        val bytes = text.toByteArray(Charsets.UTF_8)
+
+        // Window cut in the middle of "€" (3 bytes): the incomplete tail must be dropped.
+        val head = TextPreviewDecoder.decode(bytes.copyOf(bytes.size - 1), startsMidFile = false, endsMidFile = true)
+        assertEquals("línea uno\nlínea dos ñ\nfin ", head.text)
+        assertEquals("UTF-8", head.charsetName)
+
+        // Window starting inside "í" of the first line: skip continuation bytes and the partial line.
+        val tail = TextPreviewDecoder.decode(bytes.copyOfRange(2, bytes.size), startsMidFile = true, endsMidFile = false)
+        assertEquals("línea dos ñ\nfin €", tail.text)
+
+        val latin1 = TextPreviewDecoder.decode("café\r\nok".toByteArray(Charsets.ISO_8859_1), false, false)
+        assertEquals("café\nok", latin1.text)
+        assertEquals("ISO-8859-1", latin1.charsetName)
+
+        val bom = TextPreviewDecoder.decode(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte(), 'a'.code.toByte()), false, false)
+        assertEquals("a", bom.text)
+
+        assertTrue(TextPreviewDecoder.looksBinary(byteArrayOf(0x7F, 0x45, 0x4C, 0x46, 0x00, 0x01)))
+        assertFalse(TextPreviewDecoder.looksBinary("\u001b[31mERROR\u001b[0m boom\n".toByteArray()))
+    }
+
+    private class RemoteHarness(testScope: TestScope) {
+        val dispatcher = StandardTestDispatcher(testScope.testScheduler)
+        val scope = TestScope(dispatcher)
+        val fs = FakeRemoteFileSystem()
+        val hosts = FakeHostRepository()
+        val knownHosts = FakeKnownHostRepository()
+        val vault = FakeSecretVault()
+        val engine = FakeSftpEngine(
+            expectedPassword = "pw",
+            sessionFactory = { FakeSftpSession(homePath = RemotePath.of("/srv"), fs = fs) },
+        )
+        val coordinator = SessionCoordinator(engine, hosts, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher))
+        var hostId: HostId = HostId("unset")
+
+        suspend fun connect() {
+            val saved = ManageHostsService(hosts, FakeBookmarkRepository(), vault, coordinator, SequentialIdGenerator())
+                .saveHost(SaveHostRequest(name = "nas", host = "10.8.0.5", username = "ferox", auth = AuthInput.Password("pw")))
+            hostId = (saved as DomainResult.Success).value.id
+            knownHosts.trust(KnownHost("10.8.0.5", 22, engine.serverFingerprint, 1L))
+            coordinator.connect(hostId)
+        }
+    }
+
+    @Test
+    fun `text preview streams only the tail of a big log and the whole of a small config`() = runTest {
+        val h = RemoteHarness(this)
+        try {
+            h.connect()
+            val log = (1..5_000).joinToString("\n", postfix = "\n") { "2026-12-15 10:00:00 INFO request $it served" }
+            h.fs.putFile(RemotePath.of("/srv/access.log"), log.toByteArray())
+            h.fs.putFile(RemotePath.of("/srv/app.yml"), "server:\n  port: 8080\n".toByteArray())
+            h.fs.putFile(RemotePath.of("/srv/tool"), byteArrayOf(0x7F, 0x45, 0x4C, 0x46, 0, 0, 1))
+            val preview = PreviewRemoteFileService(h.coordinator)
+
+            val tail = (preview.loadText(h.hostId, RemotePath.of("/srv/access.log"), PreviewWindow.TAIL, maxBytes = 4096)
+                as DomainResult.Success).value
+            assertTrue(tail.isTruncated)
+            assertEquals(PreviewWindow.TAIL, tail.window)
+            assertEquals(TextLanguage.LOG, tail.language)
+            assertTrue(tail.text.endsWith("request 5000 served\n"))
+            assertTrue(tail.text.startsWith("2026-12-15"), "tail must start on a line boundary: ${tail.text.take(40)}")
+            assertTrue(tail.windowBytes <= 4096)
+
+            val config = (preview.loadText(h.hostId, RemotePath.of("/srv/app.yml"), PreviewWindow.HEAD) as DomainResult.Success).value
+            assertFalse(config.isTruncated)
+            assertEquals("server:\n  port: 8080\n", config.text)
+
+            val binary = (preview.loadText(h.hostId, RemotePath.of("/srv/tool"), PreviewWindow.HEAD) as DomainResult.Success).value
+            assertTrue(binary.isBinary)
+        } finally {
+            h.scope.cancel()
+        }
+    }
+
+    @Test
+    fun `thumbnails honor wifi-only mode, are cached and never fetched twice`() = runTest {
+        val h = RemoteHarness(this)
+        try {
+            h.connect()
+            val network = FakeNetworkMonitor(online = true, metered = true)
+            val prefs = FakePreferencesRepository()
+            val store = FakeThumbnailStore()
+            val thumbs = ThumbnailService(
+                coordinator = h.coordinator,
+                store = store,
+                networkMonitor = network,
+                preferences = prefs,
+                dispatchers = TestDispatcherProvider(h.dispatcher),
+                scope = h.scope,
+            )
+            h.fs.putFile(RemotePath.of("/srv/a.png"), ByteArray(2048) { 1 })
+            h.fs.putFile(RemotePath.of("/srv/b.jpg"), ByteArray(4096) { 2 })
+            h.fs.putFile(RemotePath.of("/srv/manual.pdf"), ByteArray(3072) { 3 })
+            h.fs.putFile(RemotePath.of("/srv/notes.txt"), ByteArray(10))
+            val nodes: List<RemoteNode> = listOf("a.png", "b.jpg", "manual.pdf", "notes.txt").map { h.fs.nodes.getValue(RemotePath.of("/srv/$it")) }
+            h.scope.advanceUntilIdle()
+
+            thumbs.request(h.hostId, nodes)
+            h.scope.advanceUntilIdle()
+            assertEquals(0, store.storeCalls, "metered network + Wi-Fi only must not download thumbnails")
+
+            network.set(online = true, metered = false)
+            thumbs.request(h.hostId, nodes)
+            h.scope.advanceUntilIdle()
+            assertEquals(3, store.storeCalls)
+            assertEquals(
+                setOf(
+                    ThumbnailUseCase.keyOf(h.hostId, RemotePath.of("/srv/a.png")),
+                    ThumbnailUseCase.keyOf(h.hostId, RemotePath.of("/srv/b.jpg")),
+                    ThumbnailUseCase.keyOf(h.hostId, RemotePath.of("/srv/manual.pdf")),
+                ),
+                thumbs.thumbnails.value.keys,
+            )
+            val pdfNode = h.fs.nodes.getValue(RemotePath.of("/srv/manual.pdf"))
+            val imgNode = h.fs.nodes.getValue(RemotePath.of("/srv/a.png"))
+            assertEquals(ThumbnailKind.PDF, store.storedKinds[ThumbnailService.cacheKeyOf(h.hostId, pdfNode)])
+            assertEquals(ThumbnailKind.IMAGE, store.storedKinds[ThumbnailService.cacheKeyOf(h.hostId, imgNode)])
+
+            thumbs.request(h.hostId, nodes)
+            h.scope.advanceUntilIdle()
+            assertEquals(3, store.storeCalls, "cached thumbnails are reused")
+
+            prefs.update { it.copy(thumbnailMode = ThumbnailMode.NEVER) }
+            h.scope.advanceUntilIdle()
+            h.fs.putFile(RemotePath.of("/srv/c.webp"), ByteArray(1024))
+            h.fs.putFile(RemotePath.of("/srv/other.pdf"), ByteArray(1024))
+            thumbs.request(
+                h.hostId,
+                listOf(
+                    h.fs.nodes.getValue(RemotePath.of("/srv/c.webp")),
+                    h.fs.nodes.getValue(RemotePath.of("/srv/other.pdf")),
+                ),
+            )
+            h.scope.advanceUntilIdle()
+            assertEquals(3, store.storeCalls, "NEVER disables image and PDF thumbnails")
+        } finally {
+            h.scope.cancel()
+        }
+    }
+
+    @Test
+    fun `adjustable permits are fair and honor a new limit immediately`() = runTest {
+        val permits = sh.portus.domain.service.AdjustablePermits(1)
+        val order = mutableListOf<Int>()
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        permits.acquire()
+        (1..3).forEach { i ->
+            scope.launch {
+                permits.acquire()
+                order += i
+            }
+        }
+        scope.advanceUntilIdle()
+        assertEquals(emptyList<Int>(), order)
+        permits.setLimit(3)
+        scope.advanceUntilIdle()
+        assertEquals(listOf(1, 2), order, "raising the limit wakes waiters in FIFO order")
+        permits.release()
+        scope.advanceUntilIdle()
+        assertEquals(listOf(1, 2, 3), order)
+        scope.cancel()
+    }
+}
