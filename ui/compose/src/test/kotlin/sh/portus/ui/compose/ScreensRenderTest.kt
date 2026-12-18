@@ -481,15 +481,24 @@ class ScreensRenderTest {
     }
 
     @Test
-    fun aPhotoFadesIntoItsCellBeforeTheName() {
-        renderWithPhoto("browser-grid-photo-fade", withPhoto(sampleBrowser(columns = 4)))
+    fun aPhotoEasesInBelowTheTopLineAndOutBeforeTheName() {
+        renderWithPhoto("browser-grid-photo-fade", withPhoto(sampleBrowser(columns = 4)).copy(showItemIndex = false))
         val screen = drawnScreen()
         val cell = compose.onNode(hasText("photo.jpg", substring = true)).fetchSemanticsNode().boundsInRoot
+        val topLineBottom = nameBounds("8.4 MB").bottom
         val nameTop = nameBounds("photo.jpg").top
         val dp = compose.density.density
-        // Down the middle of the cell, from its top edge to the name, every 2 dp.
-        val steps = ((nameTop - cell.top) / (2 * dp)).toInt()
-        assertFadesOut((1..steps).map { screen.blueness(cell.center.x, cell.top + it * 2 * dp) })
+        fun column(from: Float, to: Float) = (0..((to - from) / (2 * dp)).toInt()).map { screen.blueness(cell.center.x, from + it * 2 * dp) }
+
+        // The size sits on the cell's own dark background, like in any other cell: no photo, no pill.
+        val band = column(cell.top + 2 * dp, topLineBottom)
+        assertTrue("no photo behind the top line: $band", band.all { it < 10 })
+        // Below it the photo eases in and, before the name, eases out again: no abrupt edge either way.
+        val photo = column(topLineBottom, nameTop)
+        assertTrue("the photo shows in between: $photo", photo.max() > 100)
+        assertTrue("it starts and ends on the cell: $photo", photo.first() < 15 && photo.last() < 15)
+        val steepest = photo.zipWithNext { x, y -> kotlin.math.abs(x - y) }.max()
+        assertTrue("no abrupt edge (steepest step $steepest): $photo", steepest < 30)
     }
 
     @Test

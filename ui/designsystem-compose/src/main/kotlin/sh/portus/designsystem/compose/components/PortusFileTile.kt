@@ -22,7 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -126,15 +126,10 @@ fun PortusFileTile(
             .background(if (isSelected) colors.accent else colors.surface)
             .padding(scale.padding),
     ) {
-        // A photo bleeds: it fills the number row, the glyph and the gap above the name edge to
-        // edge, under them, and fades out before the name. What sits on it gets a pill.
+        // A photo bleeds edge to edge under the glyph and the gap above the name. The top line
+        // stays on the cell's own background, like any other cell; the photo eases in below it and
+        // out again before the name (see photoMask).
         val onPhoto = thumbnail != null
-        val onPhotoPill = if (onPhoto) {
-            Modifier.background(colors.canvas.copy(alpha = 0.62f), RoundedCornerShape(6.dp)).padding(horizontal = 4.dp)
-        } else {
-            Modifier
-        }
-        val checkOnPhoto = if (onPhoto) Modifier.background(colors.accent, RoundedCornerShape(6.dp)) else Modifier
         Box(if (onPhoto) Modifier.bleedOut(scale.padding) else Modifier) {
             if (thumbnail != null) {
                 Image(
@@ -142,7 +137,9 @@ fun PortusFileTile(
                     contentDescription = null,
                     alignment = if (thumbnailFromTop) Alignment.TopCenter else Alignment.Center,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.matchParentSize().fadeOut(PhotoFadeDown),
+                    modifier = Modifier
+                        .matchParentSize()
+                        .photoMask(clearTop = if (showTop) scale.padding + TopLineHeight else 0.dp),
                 )
             }
             Column(if (onPhoto) Modifier.padding(start = scale.padding, end = scale.padding, top = scale.padding) else Modifier) {
@@ -155,13 +152,13 @@ fun PortusFileTile(
                         Text(
                             text = detailText.orEmpty(),
                             style = mono.meta.copy(fontSize = 10.sp),
-                            color = if (onPhoto) colors.textPrimary else mutedInk,
+                            color = mutedInk,
                             maxLines = 1,
-                            modifier = Modifier.align(Alignment.CenterStart).padding(end = 18.dp).then(onPhotoPill),
+                            modifier = Modifier.align(Alignment.CenterStart).padding(end = 18.dp),
                         )
                         // Same 14 dp either way; only a selected cell has (and announces) the check.
                         if (isSelected) {
-                            SelectedCheck(Modifier.align(Alignment.CenterEnd).size(14.dp).then(checkOnPhoto))
+                            SelectedCheck(Modifier.align(Alignment.CenterEnd).size(14.dp))
                         } else {
                             Spacer(Modifier.align(Alignment.CenterEnd).size(14.dp))
                         }
@@ -171,11 +168,11 @@ fun PortusFileTile(
                         Text(
                             text = index.toString().padStart(2, '0'),
                             style = mono.index,
-                            color = if (onPhoto) colors.textPrimary else mutedInk,
+                            color = mutedInk,
                             maxLines = 1,
-                            modifier = Modifier.alpha(if (isSelected) 0f else 1f).then(onPhotoPill),
+                            modifier = Modifier.alpha(if (isSelected) 0f else 1f),
                         )
-                        if (isSelected) SelectedCheck(Modifier.matchParentSize().then(checkOnPhoto))
+                        if (isSelected) SelectedCheck(Modifier.matchParentSize())
                     }
                     Spacer(Modifier.height(6.dp))
                 }
@@ -295,15 +292,43 @@ private fun CellGlyph(
     }
 }
 
-/** Opaque for the top half, then gone by the bottom edge. */
-private val PhotoFadeDown = Brush.verticalGradient(0f to Color.Black, 0.45f to Color.Black, 1f to Color.Transparent)
+/** Height of a cell's top line (number or detail), which a photo leaves clear. */
+private val TopLineHeight = 13.dp
 
-/** Keeps the content only where [mask] is opaque, so it fades into whatever is behind it. */
-internal fun Modifier.fadeOut(mask: Brush): Modifier =
+/** How long a photo takes to ease in below the top line. */
+private val PhotoRampIn = 24.dp
+
+/** Where a photo starts easing out, as a fraction of its height, so it is gone by the name. */
+private const val PhotoFadeOutFrom = 0.64f
+
+/** An ease-in-out curve (t to alpha): a gradient sampled from it has no visible start or end. */
+private val Ease = listOf(0f to 0f, 0.15f to 0.06f, 0.3f to 0.22f, 0.5f to 0.5f, 0.7f to 0.78f, 0.85f to 0.94f, 1f to 1f)
+
+/**
+ * Shows a cell's photo only between its top line and its name: hidden for the first [clearTop],
+ * easing in over [PhotoRampIn], then easing out from [PhotoFadeOutFrom] to nothing at the bottom,
+ * so it melts into whatever the cell is painted with.
+ */
+private fun Modifier.photoMask(clearTop: Dp): Modifier =
     graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-        .drawWithContent {
-            drawContent()
-            drawRect(mask, blendMode = BlendMode.DstIn)
+        .drawWithCache {
+            val h = size.height
+            val start = (clearTop.toPx() / h).coerceIn(0f, 0.5f)
+            val solid = (start + if (clearTop > 0.dp) PhotoRampIn.toPx() / h else 0f).coerceAtMost(0.8f)
+            val out = maxOf(solid, PhotoFadeOutFrom)
+            val stops = buildList {
+                if (solid > start) {
+                    Ease.forEach { (t, a) -> add(start + (solid - start) * t to Color.Black.copy(alpha = a)) }
+                } else {
+                    add(0f to Color.Black)
+                }
+                Ease.forEach { (t, a) -> add(out + (1f - out) * t to Color.Black.copy(alpha = 1f - a)) }
+            }
+            val mask = Brush.verticalGradient(*stops.toTypedArray())
+            onDrawWithContent {
+                drawContent()
+                drawRect(mask, blendMode = BlendMode.DstIn)
+            }
         }
 
 /** Lets content draw [pad] beyond the left, right and top edges without taking more room. */
