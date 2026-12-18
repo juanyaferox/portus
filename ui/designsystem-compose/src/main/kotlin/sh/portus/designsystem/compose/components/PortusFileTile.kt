@@ -1,5 +1,6 @@
 package sh.portus.designsystem.compose.components
 
+import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -120,51 +121,72 @@ fun PortusFileTile(
             .background(if (isSelected) colors.accent else colors.surface)
             .padding(scale.padding),
     ) {
-        // Selection changes colour, never size: the check takes the index's slot (or, with no
-        // index at 5-6 columns, the glyph's corner).
-        if (showTop && header == CellHeader.DETAIL) {
-            // Detail at the left, check at the right; the check is always laid out so selecting
-            // never changes the line's height, and the detail stays visible.
-            Box(Modifier.fillMaxWidth()) {
-                Text(
-                    text = detailText.orEmpty(),
-                    style = mono.meta.copy(fontSize = 10.sp),
-                    color = mutedInk,
-                    maxLines = 1,
-                    modifier = Modifier.align(Alignment.CenterStart).padding(end = 18.dp),
-                )
-                // Same 14 dp either way; only a selected cell has (and announces) the check.
-                if (isSelected) {
-                    SelectedCheck(Modifier.align(Alignment.CenterEnd).size(14.dp))
-                } else {
-                    Spacer(Modifier.align(Alignment.CenterEnd).size(14.dp))
-                }
-            }
-        } else if (showTop) {
-            Box {
-                Text(
-                    text = index.toString().padStart(2, '0'),
-                    style = mono.index,
-                    color = mutedInk,
-                    maxLines = 1,
-                    modifier = Modifier.alpha(if (isSelected) 0f else 1f),
-                )
-                if (isSelected) SelectedCheck(Modifier.matchParentSize())
-            }
-            Spacer(Modifier.height(6.dp))
+        // A photo bleeds: it fills the number row and the glyph edge to edge, under them, and
+        // what sits on it gets a dark pill to stay legible.
+        val onPhoto = thumbnail != null
+        val onPhotoPill = if (onPhoto) {
+            Modifier.background(colors.canvas.copy(alpha = 0.62f), RoundedCornerShape(6.dp)).padding(horizontal = 4.dp)
+        } else {
+            Modifier
         }
+        val checkOnPhoto = if (onPhoto) Modifier.background(colors.accent, RoundedCornerShape(6.dp)) else Modifier
+        Box(if (onPhoto) Modifier.bleedOut(scale.padding) else Modifier) {
+            if (thumbnail != null) {
+                Image(
+                    bitmap = thumbnail,
+                    contentDescription = null,
+                    alignment = if (thumbnailFromTop) Alignment.TopCenter else Alignment.Center,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
+            Column(if (onPhoto) Modifier.padding(start = scale.padding, end = scale.padding, top = scale.padding) else Modifier) {
+                // Selection changes colour, never size: the check takes the index's slot (or, with no
+                // index at 5-6 columns, the glyph's corner).
+                if (showTop && header == CellHeader.DETAIL) {
+                    // Detail at the left, check at the right; the check is always laid out so selecting
+                    // never changes the line's height, and the detail stays visible.
+                    Box(Modifier.fillMaxWidth()) {
+                        Text(
+                            text = detailText.orEmpty(),
+                            style = mono.meta.copy(fontSize = 10.sp),
+                            color = if (onPhoto) colors.textPrimary else mutedInk,
+                            maxLines = 1,
+                            modifier = Modifier.align(Alignment.CenterStart).padding(end = 18.dp).then(onPhotoPill),
+                        )
+                        // Same 14 dp either way; only a selected cell has (and announces) the check.
+                        if (isSelected) {
+                            SelectedCheck(Modifier.align(Alignment.CenterEnd).size(14.dp).then(checkOnPhoto))
+                        } else {
+                            Spacer(Modifier.align(Alignment.CenterEnd).size(14.dp))
+                        }
+                    }
+                } else if (showTop) {
+                    Box {
+                        Text(
+                            text = index.toString().padStart(2, '0'),
+                            style = mono.index,
+                            color = if (onPhoto) colors.textPrimary else mutedInk,
+                            maxLines = 1,
+                            modifier = Modifier.alpha(if (isSelected) 0f else 1f).then(onPhotoPill),
+                        )
+                        if (isSelected) SelectedCheck(Modifier.matchParentSize().then(checkOnPhoto))
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
 
-        CellGlyph(
-            isDirectory = isDirectory,
-            typeLabel = typeLabel,
-            thumbnail = thumbnail,
-            thumbnailFromTop = thumbnailFromTop,
-            scale = scale,
-            labelInk = if (isSelected) colors.onAccent else colors.textMuted,
-            slashColor = slashColor,
-            patchColor = mutedInk.copy(alpha = 0.55f),
-            cornerCheck = isSelected && !showTop,
-        )
+                CellGlyph(
+                    isDirectory = isDirectory,
+                    typeLabel = typeLabel,
+                    onPhoto = onPhoto,
+                    scale = scale,
+                    labelInk = if (isSelected) colors.onAccent else colors.textMuted,
+                    slashColor = slashColor,
+                    patchColor = mutedInk.copy(alpha = 0.55f),
+                    cornerCheck = isSelected && !showTop,
+                    )
+            }
+        }
 
         Spacer(Modifier.height(8.dp))
         // Names and metadata line up across the grid: every name takes its two lines, bottom-anchored.
@@ -205,13 +227,11 @@ private fun SelectedCheck(modifier: Modifier = Modifier) {
     )
 }
 
-
 @Composable
 private fun CellGlyph(
     isDirectory: Boolean,
     typeLabel: String?,
-    thumbnail: ImageBitmap?,
-    thumbnailFromTop: Boolean,
+    onPhoto: Boolean,
     scale: CellScale,
     labelInk: Color,
     slashColor: Color,
@@ -228,17 +248,7 @@ private fun CellGlyph(
             .height(scale.glyphHeight),
     ) {
         when {
-            thumbnail != null -> {
-                Image(
-                    bitmap = thumbnail,
-                    contentDescription = null,
-                    alignment = if (thumbnailFromTop) Alignment.TopCenter else Alignment.Center,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(10.dp)),
-                )
+            onPhoto -> {
                 if (!typeLabel.isNullOrBlank()) {
                     Text(
                         text = typeLabel,
@@ -271,6 +281,22 @@ private fun CellGlyph(
                     .dotMatrixBackground(color = patchColor, pitch = 6.dp),
             )
         }
-        if (cornerCheck) SelectedCheck(Modifier.align(Alignment.TopEnd).size(14.dp))
+        if (cornerCheck) {
+            SelectedCheck(
+                Modifier.align(Alignment.TopEnd).size(14.dp)
+                    .then(if (onPhoto) Modifier.background(colors.accent, RoundedCornerShape(6.dp)) else Modifier),
+            )
+        }
     }
+}
+
+/** Lets content draw [pad] beyond the left, right and top edges without taking more room. */
+private fun Modifier.bleedOut(pad: Dp): Modifier = layout { measurable, constraints ->
+    val p = pad.roundToPx()
+    val wider = constraints.copy(
+        minWidth = constraints.minWidth + 2 * p,
+        maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth + 2 * p else constraints.maxWidth,
+    )
+    val placeable = measurable.measure(wider)
+    layout(placeable.width - 2 * p, placeable.height - p) { placeable.place(-p, -p) }
 }

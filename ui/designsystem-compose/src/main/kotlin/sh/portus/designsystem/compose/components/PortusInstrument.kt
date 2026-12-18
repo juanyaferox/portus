@@ -1,5 +1,10 @@
 package sh.portus.designsystem.compose.components
 
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
@@ -447,6 +452,7 @@ fun PortusFileRow(
                         )
                     }
                 }
+                .then(if (thumbnail != null) Modifier.sidePhoto(thumbnail, fade = selection) else Modifier)
                 .padding(horizontal = 10.dp, vertical = 10.dp),
         ) {
             Box(
@@ -460,14 +466,8 @@ fun PortusFileRow(
                         tint = colors.onAccent,
                         modifier = Modifier.size(16.dp),
                     )
-                    thumbnail != null -> Image(
-                        bitmap = thumbnail,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(RoundedCornerShape(6.dp)),
-                    )
+                    // The photo is drawn behind the row (see sidePhoto); the column stays clear.
+                    thumbnail != null -> Unit
                     else -> Text(
                         text = gutterLabel.orEmpty(),
                         style = mono.index,
@@ -546,5 +546,39 @@ fun splitFileExtension(name: String): Pair<String, String> {
         name.substring(0, dot) to name.substring(dot)
     } else {
         name to ""
+    }
+}
+
+/**
+ * A photo bleeding along the left of a list row, top to bottom, with the selection pill's corners
+ * on that side; it fades out as the row gets selected ([fade] 0..1) to make way for the check.
+ */
+private fun Modifier.sidePhoto(photo: ImageBitmap, fade: Float): Modifier = drawBehind {
+    if (fade >= 1f) return@drawBehind
+    val w = 34.dp.toPx()
+    val h = size.height
+    // Centre crop the image to the strip's proportions.
+    val scale = maxOf(w / photo.width, h / photo.height)
+    val srcW = (w / scale).toInt().coerceAtMost(photo.width)
+    val srcH = (h / scale).toInt().coerceAtMost(photo.height)
+    val strip = Path().apply {
+        addRoundRect(
+            RoundRect(
+                left = 0f, top = 0f, right = w, bottom = h,
+                topLeftCornerRadius = CornerRadius(16.dp.toPx()),
+                bottomLeftCornerRadius = CornerRadius(16.dp.toPx()),
+                topRightCornerRadius = CornerRadius(8.dp.toPx()),
+                bottomRightCornerRadius = CornerRadius(8.dp.toPx()),
+            ),
+        )
+    }
+    clipPath(strip) {
+        drawImage(
+            image = photo,
+            srcOffset = IntOffset((photo.width - srcW) / 2, (photo.height - srcH) / 2),
+            srcSize = IntSize(srcW, srcH),
+            dstSize = IntSize(w.toInt(), h.toInt()),
+            alpha = 1f - fade,
+        )
     }
 }

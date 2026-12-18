@@ -29,6 +29,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
@@ -404,6 +405,61 @@ class ScreensRenderTest {
         )
         val items = (base.items + long).map { it.copy(isSelected = it.path == "/srv/app.log") }
         return base.copy(items = items, totalCount = items.size, selectionMode = true, selectedPaths = setOf("/srv/app.log"))
+    }
+
+    /** A blue sky with a sun, saved where the browser reads thumbnails from. */
+    private fun photoThumb(): String {
+        val file = File(File(compose.activity.cacheDir, "test_thumbs").apply { mkdirs() }, "sky.webp")
+        val bmp = Bitmap.createBitmap(240, 180, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(android.graphics.Color.rgb(30, 64, 175))
+        canvas.drawCircle(170f, 52f, 26f, android.graphics.Paint().apply { color = android.graphics.Color.rgb(251, 191, 36) })
+        file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bmp.recycle()
+        return file.absolutePath
+    }
+
+    /** Renders [state] and waits until the photo's thumbnail has replaced its "JPG" glyph. */
+    private fun renderWithPhoto(name: String, state: BrowserState) {
+        render(name) {
+            BrowserScreen(
+                state = state,
+                transfers = TransfersState(),
+                onIntent = {},
+                onTransfersIntent = {},
+                onGoToHosts = {},
+                onPickFilesToUpload = {},
+            )
+        }
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.mainClock.advanceTimeBy(50)
+            compose.waitForIdle()
+            compose.onAllNodesWithText("JPG").fetchSemanticsNodes().isEmpty() &&
+                compose.onAllNodesWithText("jpg").fetchSemanticsNodes().isEmpty()
+        }
+        compose.mainClock.advanceTimeBy(300)
+        compose.waitForIdle()
+    }
+
+    private fun withPhoto(state: BrowserState): BrowserState {
+        val thumb = photoThumb()
+        return state.copy(items = state.items.map { if (it.fullName == "photo.jpg") it.copy(thumbnailPath = thumb) else it })
+    }
+
+    @Test
+    fun aPhotoBleedsWithoutMakingItsCellTaller() {
+        renderWithPhoto("browser-grid-photo", withPhoto(sampleBrowser(columns = 4)))
+        // photo.jpg shares its row with backup.tar.gz, deploy.sh and app.log.
+        assertEquals(heightOf("app.log"), heightOf("photo.jpg"), 0.5f)
+        assertEquals(topOf("app.log"), topOf("photo.jpg"), 0.5f)
+    }
+
+    @Test
+    fun aPhotoAlongAListRowLeavesTheNameWhereItWas() {
+        renderWithPhoto("browser-list-photo", withPhoto(sampleBrowser(columns = 1)))
+        val left = { name: String -> compose.onAllNodes(hasText(name), useUnmergedTree = true).onFirst().fetchSemanticsNode().boundsInRoot.left }
+        assertEquals(left("app.log"), left("photo.jpg"), 0.5f)
+        assertEquals(heightOf("app.log"), heightOf("photo.jpg"), 0.5f)
     }
 
     @Test
