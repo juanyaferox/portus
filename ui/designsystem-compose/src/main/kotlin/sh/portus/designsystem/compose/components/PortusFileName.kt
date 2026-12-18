@@ -49,6 +49,7 @@ internal data class NameLayout(val lines: List<AnnotatedString>, val fadedHead: 
  *    never split.
  * 3. If what is left still does not fit its line, its end fades out and the extension (or a
  *    folder's "/") stays pinned and visible at the right.
+ * A folder's "/" counts in every width: it is measured with the name and never sits alone.
  * With [reserveLines] it always takes [maxLines] lines, anchored to the bottom.
  */
 @Composable
@@ -69,8 +70,8 @@ fun PortusFileName(
         val width = constraints.maxWidth.toFloat()
         val styled = styledFileName(fullName, isDirectory, isSymlink, primaryInk, mutedInk, slashColor)
         val tailStart = if (isDirectory) fullName.length else splitFileExtension(fullName).first.length
-        val layout = remember(styled, width, style, maxLines) {
-            layoutFileName(styled, tailStart, width, maxLines) { text ->
+        val layout = remember(styled, width, style, maxLines, isDirectory) {
+            layoutFileName(styled, tailStart, width, maxLines, isDirectory) { text ->
                 measurer.measure(text, style, softWrap = false, maxLines = 1).size.width.toFloat()
             }
         }
@@ -129,6 +130,7 @@ internal fun layoutFileName(
     tailStart: Int,
     width: Float,
     maxLines: Int,
+    isDirectory: Boolean = false,
     widthOf: (AnnotatedString) -> Float,
 ): NameLayout {
     if (widthOf(styled) <= width) return NameLayout(listOf(styled), null, null)
@@ -148,7 +150,9 @@ internal fun layoutFileName(
             high = mid - 1
         }
     }
-    val widthBreak = minOf(fit, tailStart).coerceAtLeast(1)
+    // A folder's "/" is measured with its name and never ends up alone on the last line.
+    val lastBreak = if (isDirectory && tailStart > 1) tailStart - 1 else tailStart
+    val widthBreak = minOf(fit, lastBreak).coerceAtLeast(1)
     var breakAt = widthBreak
     if (widthBreak < tailStart) {
         val head = styled.text.substring(0, tailStart)
