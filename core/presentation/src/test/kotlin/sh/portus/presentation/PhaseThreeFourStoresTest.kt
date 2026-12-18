@@ -453,6 +453,7 @@ class PhaseThreeFourStoresTest {
                 SettingsIntent.SetDensity(DensityVariant.COMPACT),
                 SettingsIntent.SetThumbnailPolicy(ThumbnailPolicy.ALWAYS),
                 SettingsIntent.SetShowExtensionBadge(false),
+                SettingsIntent.SetShowItemIndex(false),
                 SettingsIntent.SetShowPermissions(false),
                 SettingsIntent.SetMaxConcurrentTransfers(9),
                 SettingsIntent.SetAutoRetryTransfers(false),
@@ -467,6 +468,7 @@ class PhaseThreeFourStoresTest {
             assertEquals(DensityVariant.COMPACT, s.density)
             assertEquals(ThumbnailPolicy.ALWAYS, s.thumbnailPolicy)
             assertFalse(s.showExtensionBadge)
+            assertFalse(s.showItemIndex)
             assertFalse(s.showPermissions)
             assertEquals(5, s.maxConcurrentTransfers, "clamped to the supported maximum")
             assertFalse(s.autoRetryTransfers)

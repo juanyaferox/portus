@@ -348,6 +348,10 @@ class ManagePreferencesService(
         preferencesRepository.update { it.copy(showExtensionBadge = enabled) }
     }
 
+    override suspend fun setShowItemIndex(enabled: Boolean) {
+        preferencesRepository.update { it.copy(showItemIndex = enabled) }
+    }
+
     override suspend fun setCellDensity(density: CellDensity) {
         preferencesRepository.update { it.copy(cellDensity = density) }
     }

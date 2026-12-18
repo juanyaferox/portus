@@ -47,6 +47,12 @@ enum class TileDensity {
     SPACIOUS,
 }
 
+/**
+ * What a grid cell's top line carries: its [INDEX], or a [DETAIL] (size, or a folder's date) that
+ * replaces the bottom metadata line, with the selection check at the right of the same line.
+ */
+enum class CellHeader { INDEX, DETAIL }
+
 /** Every size of a grid cell, decided once from the column count. */
 private data class CellScale(
     val glyphHeight: Dp,
@@ -93,10 +99,13 @@ fun PortusFileTile(
     modifier: Modifier = Modifier,
     thumbnail: ImageBitmap? = null,
     thumbnailFromTop: Boolean = false,
+    header: CellHeader = CellHeader.INDEX,
+    detailText: String? = null,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
     val scale = cellScaleFor(columns)
+    val showTop = scale.showIndex
 
     val primaryInk = if (isSelected) colors.onAccent else colors.textPrimary
     val mutedInk = if (isSelected) colors.onAccent.copy(alpha = 0.68f) else colors.textDim
@@ -113,7 +122,25 @@ fun PortusFileTile(
     ) {
         // Selection changes colour, never size: the check takes the index's slot (or, with no
         // index at 5-6 columns, the glyph's corner).
-        if (scale.showIndex) {
+        if (showTop && header == CellHeader.DETAIL) {
+            // Detail at the left, check at the right; the check is always laid out so selecting
+            // never changes the line's height, and the detail stays visible.
+            Box(Modifier.fillMaxWidth()) {
+                Text(
+                    text = detailText.orEmpty(),
+                    style = mono.meta.copy(fontSize = 10.sp),
+                    color = mutedInk,
+                    maxLines = 1,
+                    modifier = Modifier.align(Alignment.CenterStart).padding(end = 18.dp),
+                )
+                // Same 14 dp either way; only a selected cell has (and announces) the check.
+                if (isSelected) {
+                    SelectedCheck(Modifier.align(Alignment.CenterEnd).size(14.dp))
+                } else {
+                    Spacer(Modifier.align(Alignment.CenterEnd).size(14.dp))
+                }
+            }
+        } else if (showTop) {
             Box {
                 Text(
                     text = index.toString().padStart(2, '0'),
@@ -136,7 +163,7 @@ fun PortusFileTile(
             labelInk = if (isSelected) colors.onAccent else colors.textMuted,
             slashColor = slashColor,
             patchColor = mutedInk.copy(alpha = 0.55f),
-            cornerCheck = isSelected && !scale.showIndex,
+            cornerCheck = isSelected && !showTop,
         )
 
         Spacer(Modifier.height(8.dp))
@@ -153,7 +180,7 @@ fun PortusFileTile(
             reserveLines = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        if (scale.showMeta) {
+        if (scale.showMeta && header == CellHeader.INDEX) {
             Spacer(Modifier.height(3.dp))
             // Always one line tall, even when empty, so every cell keeps the same height.
             Text(

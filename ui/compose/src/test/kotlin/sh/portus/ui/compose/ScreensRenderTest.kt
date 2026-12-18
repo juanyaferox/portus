@@ -513,6 +513,49 @@ class ScreensRenderTest {
     }
 
     @Test
+    fun gridWithoutNumberingDropsTheIndexButStillMarksSelection() {
+        val base = sampleBrowser(columns = 4)
+        render("browser-grid-no-index") {
+            BrowserScreen(
+                state = base.copy(
+                    showItemIndex = false,
+                    selectionMode = true,
+                    selectedPaths = setOf("/srv/app.log"),
+                    items = base.items.map { it.copy(isSelected = it.path == "/srv/app.log") },
+                ),
+                transfers = TransfersState(),
+                onIntent = {},
+                onTransfersIntent = {},
+                onGoToHosts = {},
+                onPickFilesToUpload = {},
+            )
+        }
+        // Only the selection counter reads "01": no cell carries an index.
+        compose.onAllNodesWithText("01").assertCountEquals(1)
+        compose.onAllNodesWithText("02").assertCountEquals(0)
+        // Files show their size on top, folders their date; the selected cell keeps its size.
+        compose.onNode(hasText("app.log") and hasText("230 MB")).assertExists()
+        compose.onNodeWithContentDescription("Seleccionado").assertExists()
+        compose.onAllNodesWithText("755").assertCountEquals(0)
+    }
+
+    @Test
+    fun listWithoutNumberingShowsTheTypeInstead() {
+        render("browser-list-no-index") {
+            BrowserScreen(
+                state = sampleBrowser(columns = 1).copy(showItemIndex = false),
+                transfers = TransfersState(),
+                onIntent = {},
+                onTransfersIntent = {},
+                onGoToHosts = {},
+                onPickFilesToUpload = {},
+            )
+        }
+        compose.onAllNodesWithText("01").assertCountEquals(0)
+        compose.onNode(hasText("yml") and hasText("docker-compose.yml")).assertExists()
+    }
+
+    @Test
     fun browserDenseGridKeepsOnlyGlyphAndName() {
         render("browser-grid-6col") {
             BrowserScreen(

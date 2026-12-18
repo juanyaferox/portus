@@ -43,6 +43,7 @@ class SettingsStore(
                     showSize = prefs.showSize,
                     showPermissions = prefs.showPermissions,
                     showExtensionBadge = prefs.showExtensionBadge,
+                    showItemIndex = prefs.showItemIndex,
                     foldersFirst = prefs.foldersFirst,
                     density = prefs.cellDensity.toUi(),
                     thumbnailPolicy = prefs.thumbnailMode.toUi(),
@@ -77,6 +78,7 @@ class SettingsStore(
                 is SettingsIntent.SetShowSize -> managePreferences.setShowSize(intent.enabled)
                 is SettingsIntent.SetShowPermissions -> managePreferences.setShowPermissions(intent.enabled)
                 is SettingsIntent.SetShowExtensionBadge -> managePreferences.setShowExtensionBadge(intent.enabled)
+                is SettingsIntent.SetShowItemIndex -> managePreferences.setShowItemIndex(intent.enabled)
                 is SettingsIntent.SetFoldersFirst -> managePreferences.setFoldersFirst(intent.enabled)
                 is SettingsIntent.SetDensity -> managePreferences.setCellDensity(intent.density.toDomain())
                 is SettingsIntent.SetThumbnailPolicy -> managePreferences.setThumbnailMode(intent.policy.toDomain())

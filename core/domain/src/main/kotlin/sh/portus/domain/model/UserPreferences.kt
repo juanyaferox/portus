@@ -113,6 +113,8 @@ data class UserPreferences(
     val showSize: Boolean = true,
     val showPermissions: Boolean = true,
     val showExtensionBadge: Boolean = true,
+    /** Number list rows and grid cells. */
+    val showItemIndex: Boolean = true,
     val cellDensity: CellDensity = CellDensity.COMFORTABLE,
     val thumbnailMode: ThumbnailMode = ThumbnailMode.WIFI_ONLY,
 

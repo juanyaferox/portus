@@ -113,6 +113,7 @@ interface ManagePreferencesUseCase {
     suspend fun setShowSize(enabled: Boolean)
     suspend fun setShowPermissions(enabled: Boolean)
     suspend fun setShowExtensionBadge(enabled: Boolean)
+    suspend fun setShowItemIndex(enabled: Boolean)
     suspend fun setCellDensity(density: CellDensity)
     suspend fun setThumbnailMode(mode: ThumbnailMode)
     suspend fun setFoldersFirst(enabled: Boolean)

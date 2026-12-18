@@ -937,6 +937,7 @@ class BrowserStore(
                 showSize = currentPrefs.showSize,
                 showPermissions = currentPrefs.showPermissions,
                 showExtensionBadge = currentPrefs.showExtensionBadge,
+                showItemIndex = currentPrefs.showItemIndex,
                 density = currentPrefs.cellDensity.toUi(),
                 thumbnailsEnabled = thumbsOn,
                 sortLabel = currentPrefs.toSortLabel(),

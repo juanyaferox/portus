@@ -21,6 +21,7 @@ data class SettingsState(
     val showSize: Boolean = true,
     val showPermissions: Boolean = true,
     val showExtensionBadge: Boolean = true,
+    val showItemIndex: Boolean = true,
     val foldersFirst: Boolean = true,
     val density: DensityVariant = DensityVariant.COMFORTABLE,
     val thumbnailPolicy: ThumbnailPolicy = ThumbnailPolicy.WIFI_ONLY,
@@ -48,6 +49,7 @@ sealed interface SettingsIntent {
     data class SetShowSize(val enabled: Boolean) : SettingsIntent
     data class SetShowPermissions(val enabled: Boolean) : SettingsIntent
     data class SetShowExtensionBadge(val enabled: Boolean) : SettingsIntent
+    data class SetShowItemIndex(val enabled: Boolean) : SettingsIntent
     data class SetFoldersFirst(val enabled: Boolean) : SettingsIntent
     data class SetDensity(val density: DensityVariant) : SettingsIntent
     data class SetThumbnailPolicy(val policy: ThumbnailPolicy) : SettingsIntent

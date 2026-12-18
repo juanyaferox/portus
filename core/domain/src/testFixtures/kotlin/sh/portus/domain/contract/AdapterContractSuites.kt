@@ -209,6 +209,7 @@ object PreferencesRepositoryContractSuite {
             showSize = false,
             showPermissions = false,
             showExtensionBadge = false,
+            showItemIndex = false,
             cellDensity = CellDensity.COMPACT,
             thumbnailMode = ThumbnailMode.ALWAYS,
             themeMode = ThemeMode.SLATE,

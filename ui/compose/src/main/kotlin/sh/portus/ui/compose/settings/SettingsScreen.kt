@@ -149,6 +149,13 @@ fun SettingsScreen(
                     )
                     RowDivider()
                     SettingSwitchRow(
+                        title = "Numerar elementos",
+                        subtitle = "Sin números, la lista muestra el tipo y la cuadrícula el tamaño o la fecha",
+                        checked = state.showItemIndex,
+                        onCheckedChange = { onIntent(SettingsIntent.SetShowItemIndex(it)) },
+                    )
+                    RowDivider()
+                    SettingSwitchRow(
                         title = "Carpetas siempre primero",
                         subtitle = "Agrupar directorios antes de archivos",
                         checked = state.foldersFirst,

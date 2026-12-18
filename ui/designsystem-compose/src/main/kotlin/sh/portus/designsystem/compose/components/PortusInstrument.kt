@@ -364,7 +364,8 @@ fun PortusBottomFade(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PortusFileRow(
-    index: Int,
+    /** What the left column shows: the row's number, its type, or nothing. */
+    gutterLabel: String?,
     fullName: String,
     isDirectory: Boolean,
     isSymlink: Boolean,
@@ -438,7 +439,7 @@ fun PortusFileRow(
                             .clip(RoundedCornerShape(6.dp)),
                     )
                     else -> Text(
-                        text = index.toString().padStart(2, '0'),
+                        text = gutterLabel.orEmpty(),
                         style = mono.index,
                         color = mutedInk,
                         maxLines = 1,

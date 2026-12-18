@@ -131,6 +131,8 @@ data class BrowserState(
     val showSize: Boolean = true,
     val showPermissions: Boolean = true,
     val showExtensionBadge: Boolean = true,
+    /** Number list rows and grid cells; off shows the type in lists. */
+    val showItemIndex: Boolean = true,
     val density: DensityVariant = DensityVariant.COMFORTABLE,
     val thumbnailsEnabled: Boolean = true,
     val sortLabel: SortLabel = SortLabel.NAME_ASC,

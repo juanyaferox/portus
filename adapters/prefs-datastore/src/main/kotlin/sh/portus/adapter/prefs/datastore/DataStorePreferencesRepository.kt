@@ -62,6 +62,7 @@ class DataStorePreferencesRepository(
         this[KEY_SHOW_SIZE] = next.showSize
         this[KEY_SHOW_PERMISSIONS] = next.showPermissions
         this[KEY_SHOW_BADGE] = next.showExtensionBadge
+        this[KEY_SHOW_ITEM_INDEX] = next.showItemIndex
         this[KEY_CELL_DENSITY] = next.cellDensity.name
         this[KEY_THUMBNAILS] = next.thumbnailMode.name
         this[KEY_THEME] = next.themeMode.name
@@ -84,6 +85,7 @@ class DataStorePreferencesRepository(
             showSize = this[KEY_SHOW_SIZE] ?: defaults.showSize,
             showPermissions = this[KEY_SHOW_PERMISSIONS] ?: defaults.showPermissions,
             showExtensionBadge = this[KEY_SHOW_BADGE] ?: defaults.showExtensionBadge,
+            showItemIndex = this[KEY_SHOW_ITEM_INDEX] ?: defaults.showItemIndex,
             cellDensity = enumOrDefault(this[KEY_CELL_DENSITY], defaults.cellDensity),
             thumbnailMode = enumOrDefault(this[KEY_THUMBNAILS], defaults.thumbnailMode),
             themeMode = enumOrDefault(this[KEY_THEME], defaults.themeMode),
@@ -108,6 +110,7 @@ class DataStorePreferencesRepository(
         private val KEY_SHOW_SIZE = booleanPreferencesKey("show_size")
         private val KEY_SHOW_PERMISSIONS = booleanPreferencesKey("show_permissions")
         private val KEY_SHOW_BADGE = booleanPreferencesKey("show_extension_badge")
+        private val KEY_SHOW_ITEM_INDEX = booleanPreferencesKey("show_item_index")
         private val KEY_CELL_DENSITY = stringPreferencesKey("cell_density")
         private val KEY_THUMBNAILS = stringPreferencesKey("thumbnail_mode")
         private val KEY_THEME = stringPreferencesKey("theme_mode")

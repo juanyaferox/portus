@@ -1,5 +1,6 @@
 package sh.portus.ui.compose.browser
 
+import sh.portus.designsystem.compose.components.CellHeader
 import sh.portus.designsystem.compose.components.DockClearance
 import sh.portus.designsystem.compose.components.PortusScreenSwitch
 import sh.portus.designsystem.compose.components.PortusAppear
@@ -840,7 +841,7 @@ private fun InstrumentFileList(state: BrowserState, onIntent: (BrowserIntent) ->
             val metaText = fileMetaText(item, state, withDate = true)
 
             PortusFileRow(
-                index = idx + 1,
+                gutterLabel = if (state.showItemIndex) (idx + 1).toString().padStart(2, '0') else item.extensionBadge?.lowercase(),
                 fullName = item.fullName,
                 isDirectory = item.isDirectory,
                 isSymlink = item.isSymlink,
@@ -894,6 +895,13 @@ private fun FileGrid(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
                 onLongClick = { onIntent(BrowserIntent.LongPressItem(item.path)) },
                 thumbnail = thumbnail,
                 thumbnailFromTop = item.kind == FileVisualKind.DOCUMENT,
+                header = if (state.showItemIndex) CellHeader.INDEX else CellHeader.DETAIL,
+                // Without numbers the top line says what matters at a glance: a file's size, a folder's date.
+                detailText = if (item.isDirectory) {
+                    formatCompactDate(item.modifiedAtEpochMillis)
+                } else {
+                    item.sizeFormatted.takeIf { state.showSize }
+                },
                 modifier = Modifier.animateItem(),
             )
         }
