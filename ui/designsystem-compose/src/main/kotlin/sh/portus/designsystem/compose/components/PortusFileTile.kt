@@ -1,7 +1,6 @@
 package sh.portus.designsystem.compose.components
 
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
@@ -19,21 +18,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -44,9 +40,12 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import sh.portus.designsystem.compose.icons.PortusIcons
 import sh.portus.designsystem.compose.theme.InstrumentSansFamily
 import sh.portus.designsystem.compose.theme.PortusThemeTokens
@@ -122,6 +121,33 @@ fun PortusFileTile(
     val mutedInk = if (isSelected) colors.onAccent.copy(alpha = 0.68f) else colors.textDim
     val slashColor = if (isSelected) colors.onAccent.copy(alpha = 0.72f) else colors.accent
 
+    // A photo covers the whole cell, like a poster. The texts on it take light or dark ink and the
+    // least veil that keeps them legible over the part of the photo behind them (see posterFor).
+    // A selected cell inverts as usual, without the photo.
+    var cellSize by remember { mutableStateOf(IntSize.Zero) }
+    var topLineHeight by remember { mutableIntStateOf(0) }
+    var bottomBlockHeight by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val poster = if (thumbnail != null && !isSelected && cellSize != IntSize.Zero && bottomBlockHeight > 0) {
+        remember(thumbnail, thumbnailFromTop, cellSize, topLineHeight, bottomBlockHeight, showTop, density) {
+            with(density) {
+                posterFor(
+                    photo = thumbnail,
+                    fromTop = thumbnailFromTop,
+                    cell = cellSize,
+                    padding = scale.padding.toPx(),
+                    topText = if (showTop) topLineHeight.toFloat() else 0f,
+                    bottomText = bottomBlockHeight.toFloat(),
+                    margin = PosterVeilMargin.toPx(),
+                )
+            }
+        }
+    } else {
+        null
+    }
+    val topInk = poster?.top?.let(::inkOf)
+    val bottomInk = poster?.bottom?.let(::inkOf)
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -129,102 +155,83 @@ fun PortusFileTile(
             .portusPressable(RoundedCornerShape(scale.corner), onClick = onClick, onLongClick = onLongClick)
             .clip(RoundedCornerShape(scale.corner))
             .background(if (isSelected) colors.accent else colors.surface)
+            .onSizeChanged { cellSize = it }
+            .then(if (poster != null && thumbnail != null) Modifier.posterBackdrop(thumbnail, poster) else Modifier)
             .padding(scale.padding),
     ) {
-        // A photo bleeds edge to edge under the glyph and the gap above the name. The top line
-        // stays on the cell's own background, like any other cell, with as much of it below the
-        // line as above; the photo eases in there and out again before the name (see photoMask).
-        val onPhoto = thumbnail != null
-        var topLineHeight by remember { mutableIntStateOf(0) }
-        val density = LocalDensity.current
-        Box(if (onPhoto) Modifier.bleedOut(scale.padding) else Modifier) {
-            if (thumbnail != null) {
-                Image(
-                    bitmap = thumbnail,
-                    contentDescription = null,
-                    alignment = if (thumbnailFromTop) Alignment.TopCenter else Alignment.Center,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .matchParentSize()
-                        .photoMask(
-                            // Where the photo shows from: the top line plus its padding on both sides.
-                            band = { if (showTop) topLineHeight + 2 * with(density) { scale.padding.toPx() } else 0f },
-                        ),
+        // Selection changes colour, never size: the check takes the index's slot (or, with no
+        // index at 5-6 columns, the glyph's corner).
+        if (showTop && header == CellHeader.DETAIL) {
+            // Detail at the left, check at the right; the check is always laid out so selecting
+            // never changes the line's height, and the detail stays visible.
+            Box(Modifier.fillMaxWidth().onSizeChanged { topLineHeight = it.height }) {
+                Text(
+                    text = detailText.orEmpty(),
+                    style = mono.meta.copy(fontSize = 10.sp),
+                    color = topInk ?: mutedInk,
+                    maxLines = 1,
+                    modifier = Modifier.align(Alignment.CenterStart).padding(end = 18.dp),
                 )
-            }
-            Column(if (onPhoto) Modifier.padding(start = scale.padding, end = scale.padding, top = scale.padding) else Modifier) {
-                // Selection changes colour, never size: the check takes the index's slot (or, with no
-                // index at 5-6 columns, the glyph's corner).
-                if (showTop && header == CellHeader.DETAIL) {
-                    // Detail at the left, check at the right; the check is always laid out so selecting
-                    // never changes the line's height, and the detail stays visible.
-                    Box(Modifier.fillMaxWidth().onSizeChanged { topLineHeight = it.height }) {
-                        Text(
-                            text = detailText.orEmpty(),
-                            style = mono.meta.copy(fontSize = 10.sp),
-                            color = mutedInk,
-                            maxLines = 1,
-                            modifier = Modifier.align(Alignment.CenterStart).padding(end = 18.dp),
-                        )
-                        // Same 14 dp either way; only a selected cell has (and announces) the check.
-                        if (isSelected) {
-                            SelectedCheck(Modifier.align(Alignment.CenterEnd).size(14.dp))
-                        } else {
-                            Spacer(Modifier.align(Alignment.CenterEnd).size(14.dp))
-                        }
-                    }
-                } else if (showTop) {
-                    Box(Modifier.onSizeChanged { topLineHeight = it.height }) {
-                        Text(
-                            text = index.toString().padStart(2, '0'),
-                            style = mono.index,
-                            color = mutedInk,
-                            maxLines = 1,
-                            modifier = Modifier.alpha(if (isSelected) 0f else 1f),
-                        )
-                        if (isSelected) SelectedCheck(Modifier.matchParentSize())
-                    }
-                    Spacer(Modifier.height(6.dp))
+                // Same 14 dp either way; only a selected cell has (and announces) the check.
+                if (isSelected) {
+                    SelectedCheck(Modifier.align(Alignment.CenterEnd).size(14.dp))
+                } else {
+                    Spacer(Modifier.align(Alignment.CenterEnd).size(14.dp))
                 }
-
-                CellGlyph(
-                    isDirectory = isDirectory,
-                    typeLabel = typeLabel,
-                    onPhoto = onPhoto,
-                    scale = scale,
-                    labelInk = if (isSelected) colors.onAccent else colors.textMuted,
-                    slashColor = slashColor,
-                    patchColor = mutedInk.copy(alpha = 0.55f),
-                    cornerCheck = isSelected && !showTop,
-                )
-                Spacer(Modifier.height(8.dp))
             }
+        } else if (showTop) {
+            Box(Modifier.onSizeChanged { topLineHeight = it.height }) {
+                Text(
+                    text = index.toString().padStart(2, '0'),
+                    style = mono.index,
+                    color = topInk ?: mutedInk,
+                    maxLines = 1,
+                    modifier = Modifier.alpha(if (isSelected) 0f else 1f),
+                )
+                if (isSelected) SelectedCheck(Modifier.matchParentSize())
+            }
+            Spacer(Modifier.height(6.dp))
         }
 
-        // Names and metadata line up across the grid: every name takes its two lines, bottom-anchored.
-        PortusFileName(
-            fullName = fullName,
+        CellGlyph(
             isDirectory = isDirectory,
-            isSymlink = isSymlink,
-            style = TextStyle(fontFamily = InstrumentSansFamily, fontSize = scale.nameSize, lineHeight = scale.nameSize * 1.25f),
-            maxLines = scale.nameLines,
-            primaryInk = primaryInk,
-            mutedInk = mutedInk,
+            typeLabel = typeLabel,
+            // A photo's glyph stays empty, selected or not: the photo is the picture.
+            onPhoto = thumbnail != null,
+            scale = scale,
+            labelInk = if (isSelected) colors.onAccent else colors.textMuted,
             slashColor = slashColor,
-            reserveLines = true,
-            modifier = Modifier.fillMaxWidth(),
+            patchColor = mutedInk.copy(alpha = 0.55f),
+            cornerCheck = isSelected && !showTop,
         )
-        if (scale.showMeta && header == CellHeader.INDEX) {
-            Spacer(Modifier.height(3.dp))
-            // Always one line tall, even when empty, so every cell keeps the same height.
-            Text(
-                text = metaText.orEmpty(),
-                style = mono.meta.copy(fontSize = 10.sp),
-                color = mutedInk,
-                minLines = 1,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        Spacer(Modifier.height(8.dp))
+
+        // Names and metadata line up across the grid: every name takes its two lines, bottom-anchored.
+        Column(Modifier.onSizeChanged { bottomBlockHeight = it.height }) {
+            PortusFileName(
+                fullName = fullName,
+                isDirectory = isDirectory,
+                isSymlink = isSymlink,
+                style = TextStyle(fontFamily = InstrumentSansFamily, fontSize = scale.nameSize, lineHeight = scale.nameSize * 1.25f),
+                maxLines = scale.nameLines,
+                primaryInk = bottomInk ?: primaryInk,
+                mutedInk = bottomInk?.copy(alpha = 0.72f) ?: mutedInk,
+                slashColor = slashColor,
+                reserveLines = true,
+                modifier = Modifier.fillMaxWidth(),
             )
+            if (scale.showMeta && header == CellHeader.INDEX) {
+                Spacer(Modifier.height(3.dp))
+                // Always one line tall, even when empty, so every cell keeps the same height.
+                Text(
+                    text = metaText.orEmpty(),
+                    style = mono.meta.copy(fontSize = 10.sp),
+                    color = bottomInk ?: mutedInk,
+                    minLines = 1,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -302,49 +309,102 @@ private fun CellGlyph(
     }
 }
 
-/** How long a photo takes to ease in below the top line, and to ease out before the name. */
-private val PhotoFade = 10.dp
-
-/** An ease-in-out curve (t to alpha): a gradient sampled from it has no visible start or end. */
+/** An ease-in-out curve (t to amount): a gradient sampled from it has no visible start or end. */
 private val Ease = listOf(0f to 0f, 0.15f to 0.06f, 0.3f to 0.22f, 0.5f to 0.5f, 0.7f to 0.78f, 0.85f to 0.94f, 1f to 1f)
 
-/**
- * Shows a cell's photo only between its top line and its name. The photo is half faded in at
- * [band] px from the top (0 when there is no top line: then it starts solid), easing in and out
- * over [PhotoFade] around that point, and eases out over the last [PhotoFade] to nothing at the
- * bottom, so it melts into whatever the cell is painted with.
- */
-private fun Modifier.photoMask(band: () -> Float): Modifier =
-    graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-        .drawWithCache {
-            val h = size.height
-            val fade = PhotoFade.toPx() / h
-            val middle = band() / h
-            val inStart = (middle - fade / 2).coerceIn(0f, 1f)
-            val inEnd = (middle + fade / 2).coerceIn(inStart, 1f)
-            val outStart = maxOf(inEnd, 1f - fade)
-            val stops = buildList {
-                if (middle > 0f) {
-                    Ease.forEach { (t, a) -> add(inStart + (inEnd - inStart) * t to Color.Black.copy(alpha = a)) }
-                } else {
-                    add(0f to Color.Black)
-                }
-                Ease.forEach { (t, a) -> add(outStart + (1f - outStart) * t to Color.Black.copy(alpha = 1f - a)) }
-            }
-            val mask = Brush.verticalGradient(*stops.toTypedArray())
-            onDrawWithContent {
-                drawContent()
-                drawRect(mask, blendMode = BlendMode.DstIn)
-            }
-        }
+/** A veil covers its text and this much more around it at full strength... */
+private val PosterVeilMargin = 3.dp
 
-/** Lets content draw [pad] beyond the left, right and top edges without taking more room. */
-private fun Modifier.bleedOut(pad: Dp): Modifier = layout { measurable, constraints ->
-    val p = pad.roundToPx()
-    val wider = constraints.copy(
-        minWidth = constraints.minWidth + 2 * p,
-        maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth + 2 * p else constraints.maxWidth,
+/** ...then eases off over this much. */
+private val PosterVeilReach = 22.dp
+
+/**
+ * A photo cropped to fill a cell, and how the texts sit on it: the [top] line (none at 5-6 columns)
+ * up to [topEnd] px and the name block from [bottomStart] px down, each with its ink and veil.
+ */
+private class Poster(
+    val srcOffset: IntOffset,
+    val srcSize: IntSize,
+    val top: PhotoInk?,
+    val topEnd: Float,
+    val bottom: PhotoInk,
+    val bottomStart: Float,
+)
+
+/**
+ * Crops [photo] to fill a [cell] (from its top for documents) and reads the pixels behind the top
+ * line ([topText] px tall, 0 for none) and the name block ([bottomText] px tall), both inside
+ * [padding], to pick each one's ink and veil.
+ */
+private fun posterFor(
+    photo: ImageBitmap,
+    fromTop: Boolean,
+    cell: IntSize,
+    padding: Float,
+    topText: Float,
+    bottomText: Float,
+    margin: Float,
+): Poster {
+    val w = cell.width.toFloat()
+    val h = cell.height.toFloat()
+    val scale = maxOf(w / photo.width, h / photo.height)
+    val srcW = (w / scale).coerceAtMost(photo.width.toFloat())
+    val srcH = (h / scale).coerceAtMost(photo.height.toFloat())
+    val srcX = (photo.width - srcW) / 2
+    val srcY = if (fromTop) 0f else (photo.height - srcH) / 2
+    val pixels = runCatching { photo.asAndroidBitmap() }.getOrNull()
+
+    /** A 16 x 6 grid of the photo's pixels behind the band from [y0] to [y1] px in the cell. */
+    fun inkFor(y0: Float, y1: Float): PhotoInk {
+        val samples = runCatching {
+            IntArray(16 * 6) { i ->
+                val x = padding + (w - 2 * padding) * ((i % 16) + 0.5f) / 16
+                val y = y0 + (y1 - y0) * ((i / 16) + 0.5f) / 6
+                val bx = (srcX + x / scale).toInt().coerceIn(0, photo.width - 1)
+                val by = (srcY + y / scale).toInt().coerceIn(0, photo.height - 1)
+                pixels!!.getPixel(bx, by)
+            }
+        }.getOrNull()
+        // Unreadable pixels (a hardware bitmap): light ink on a strong veil is always legible.
+        return samples?.let(::photoInkFor) ?: PhotoInk(light = true, veil = 0.75f)
+    }
+
+    val bottomTextTop = h - padding - bottomText
+    return Poster(
+        srcOffset = IntOffset(srcX.toInt(), srcY.toInt()),
+        srcSize = IntSize(srcW.toInt().coerceAtLeast(1), srcH.toInt().coerceAtLeast(1)),
+        top = if (topText > 0f) inkFor(padding, padding + topText) else null,
+        topEnd = padding + topText + margin,
+        bottom = inkFor(bottomTextTop, h - padding),
+        bottomStart = bottomTextTop - margin,
     )
-    val placeable = measurable.measure(wider)
-    layout(placeable.width - 2 * p, placeable.height - p) { placeable.place(-p, -p) }
+}
+
+private fun inkOf(ink: PhotoInk): Color = Color(if (ink.light) LightInkArgb else DarkInkArgb)
+
+/** Draws the photo across the cell, then each text's veil: full behind the text, easing off away from it. */
+private fun Modifier.posterBackdrop(photo: ImageBitmap, poster: Poster): Modifier = drawBehind {
+    drawImage(
+        image = photo,
+        srcOffset = poster.srcOffset,
+        srcSize = poster.srcSize,
+        dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+    )
+    val h = size.height
+    val reach = PosterVeilReach.toPx()
+    fun veilColor(ink: PhotoInk) = if (ink.light) Color.Black else Color.White
+    poster.top?.takeIf { it.veil > 0f }?.let { ink ->
+        val color = veilColor(ink)
+        val end = poster.topEnd / h
+        val stops = listOf(0f to color.copy(alpha = ink.veil)) +
+            Ease.map { (t, e) -> (end + reach / h * t).coerceAtMost(1f) to color.copy(alpha = ink.veil * (1 - e)) }
+        drawRect(Brush.verticalGradient(*stops.toTypedArray()))
+    }
+    poster.bottom.takeIf { it.veil > 0f }?.let { ink ->
+        val color = veilColor(ink)
+        val start = poster.bottomStart / h
+        val stops = Ease.map { (t, e) -> (start - reach / h * (1 - t)).coerceAtLeast(0f) to color.copy(alpha = ink.veil * e) } +
+            listOf(1f to color.copy(alpha = ink.veil))
+        drawRect(Brush.verticalGradient(*stops.toTypedArray()))
+    }
 }

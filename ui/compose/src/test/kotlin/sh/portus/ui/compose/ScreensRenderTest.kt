@@ -480,35 +480,68 @@ class ScreensRenderTest {
         assertTrue("no abrupt edge (steepest step $steepest): $profile", steepest < 30)
     }
 
+    /** A plain photo of one colour, saved where the browser reads thumbnails from. */
+    private fun plainPhoto(name: String, color: Int): String {
+        val file = File(File(compose.activity.cacheDir, "test_thumbs").apply { mkdirs() }, "$name.webp")
+        val bmp = Bitmap.createBitmap(240, 180, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
+        file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bmp.recycle()
+        return file.absolutePath
+    }
+
+    /** WCAG relative luminance of a drawn pixel. */
+    private fun luminanceOf(color: Int): Float {
+        fun lin(c: Int) = (c / 255f).let { if (it <= 0.04045f) it / 12.92f else Math.pow(((it + 0.055f) / 1.055f).toDouble(), 2.4).toFloat() }
+        return 0.2126f * lin(android.graphics.Color.red(color)) + 0.7152f * lin(android.graphics.Color.green(color)) + 0.0722f * lin(android.graphics.Color.blue(color))
+    }
+
+    /**
+     * The contrast a text gets on screen: inside its box most pixels are background (their
+     * median), and its strokes are the pixels furthest from that.
+     */
+    private fun Bitmap.textContrast(box: androidx.compose.ui.geometry.Rect): Float {
+        val lums = buildList {
+            for (y in box.top.toInt() until box.bottom.toInt()) for (x in box.left.toInt() until box.right.toInt()) add(luminanceOf(getPixel(x, y)))
+        }
+        val background = lums.sorted()[lums.size / 2]
+        val ink = lums.maxBy { kotlin.math.abs(it - background) }
+        return (maxOf(ink, background) + 0.05f) / (minOf(ink, background) + 0.05f)
+    }
+
     @Test
-    fun aPhotoStartsAsFarBelowTheTopLineAsTheLineIsFromTheTop() {
-        renderWithPhoto("browser-grid-photo-fade", withPhoto(sampleBrowser(columns = 4)).copy(showItemIndex = false))
+    fun aPhotoFillsItsWholeCell() {
+        val base = sampleBrowser(columns = 4).copy(showItemIndex = false)
+        val blue = plainPhoto("blue", android.graphics.Color.rgb(30, 64, 175))
+        renderWithPhoto("browser-grid-photo-poster", base.copy(items = base.items.map { if (it.fullName == "photo.jpg") it.copy(thumbnailPath = blue) else it }))
         val screen = drawnScreen()
         val cell = compose.onNode(hasText("photo.jpg", substring = true)).fetchSemanticsNode().boundsInRoot
-        val line = nameBounds("8.4 MB")
-        val nameTop = nameBounds("photo.jpg").top
         val dp = compose.density.density
-        fun column(from: Float, to: Float) = (0..((to - from) / dp).toInt()).map { screen.blueness(cell.center.x, from + it * dp) }
+        // A dark blue photo: light ink needs no veil over it, so it shows from edge to edge.
+        for (y in listOf(cell.top + 2 * dp, cell.center.y, cell.bottom - 2 * dp)) {
+            assertTrue("photo at y=$y", screen.blueness(cell.center.x, y) > 100)
+        }
+    }
 
-        // The size sits on the cell's own dark background, like in any other cell: no photo, no pill.
-        val band = column(cell.top + 2 * dp, line.bottom)
-        assertTrue("no photo behind the top line: $band", band.all { it < 10 })
-
-        // Below it, every 1 dp down to the name: the photo eases in, shows, and eases out again.
-        val photo = column(line.bottom, nameTop)
-        val full = photo.max()
-        assertTrue("the photo shows in between: $photo", full > 100)
-        assertTrue("it ends on the cell: $photo", photo.last() < 15)
-        val steepest = photo.zipWithNext { x, y -> kotlin.math.abs(x - y) }.max()
-        assertTrue("a fade, not a cut (steepest 1 dp step $steepest): $photo", steepest < 40)
-
-        // Half faded in as far below the line as the line is below the top edge...
-        val half = photo.indexOfFirst { it >= full / 2 }
-        assertEquals("gap below the size (dp)", (line.top - cell.top) / dp, half.toFloat(), 2f)
-        // ...and the fade itself is short: from barely there to almost solid within 10 dp.
-        val from = photo.indexOfFirst { it >= full * 0.05f }
-        val to = photo.indexOfFirst { it >= full * 0.95f }
-        assertTrue("fade in takes ${to - from} dp: $photo", to - from <= 10)
+    @Test
+    fun theNameAndSizeStayLegibleOverAWhiteOrABlackPhoto() {
+        val base = sampleBrowser(columns = 4).copy(showItemIndex = false)
+        val white = plainPhoto("white", android.graphics.Color.WHITE)
+        val black = plainPhoto("black", android.graphics.Color.BLACK)
+        renderWithPhoto(
+            "browser-grid-photo-contrast",
+            base.copy(items = base.items.map {
+                when (it.fullName) {
+                    "photo.jpg" -> it.copy(thumbnailPath = white)
+                    "app.log" -> it.copy(thumbnailPath = black)
+                    else -> it
+                }
+            }),
+        )
+        val screen = drawnScreen()
+        for (text in listOf("photo.jpg", "8.4 MB", "app.log", "230 MB")) {
+            val contrast = screen.textContrast(nameBounds(text))
+            assertTrue("'$text' contrast $contrast", contrast >= 4.5f)
+        }
     }
 
     @Test
