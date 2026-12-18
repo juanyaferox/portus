@@ -65,6 +65,11 @@ class FileNameLayoutTest {
     }
 
     @Test
+    fun `punctuation such as a colon is a natural place to break`() {
+        assertEquals("world.zip:\nZone.Identifier[fade]", layout("world.zip:Zone.Identifier", isDirectory = false))
+    }
+
+    @Test
     fun `no case, no natural edge and no syllable breaks at the width`() {
         assertEquals("bcdfghjklm\nnp.txt", layout("bcdfghjklmnp.txt", isDirectory = false))
     }

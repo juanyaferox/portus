@@ -215,16 +215,23 @@ private fun spaceBreak(head: String, limit: Int): Int? =
 private fun cleanEdge(head: String, at: Int): Boolean {
     val prev = head.getOrNull(at - 1) ?: return true
     val next = head.getOrNull(at) ?: return true
-    return prev in " _-." || next in " _-." ||
+    return prev in " _-." || next in " _-." || prev in BREAK_AFTER ||
         (prev.isDigit() != next.isDigit() && (prev.isLetterOrDigit() && next.isLetterOrDigit())) ||
         (prev.isLowerCase() && next.isUpperCase())
 }
 
-/** Going left from [limit]: where letters meet digits (numbers stay whole), or after an inner dot. */
+/** Punctuation after which a name may break naturally (an inner dot too, see [naturalBreak]). */
+private const val BREAK_AFTER = ":,;+@#~)]}"
+
+/**
+ * Going left from [limit]: where letters meet digits (numbers stay whole), after an inner dot or
+ * after punctuation such as ":" or "+".
+ */
 private fun naturalBreak(head: String, limit: Int): Int? = (limit downTo 1).firstOrNull { i ->
     val prev = head[i - 1]
     val at = head.getOrNull(i) ?: return@firstOrNull false
-    (prev.isLetter() && at.isDigit()) || (prev.isDigit() && at.isLetter()) || (prev == '.' && i > 1)
+    (prev.isLetter() && at.isDigit()) || (prev.isDigit() && at.isLetter()) ||
+        (prev == '.' && i > 1) || prev in BREAK_AFTER || at in "([{"
 }
 
 /** Going left from [limit]: the nearest break between syllables (see [syllableBreaks]). */

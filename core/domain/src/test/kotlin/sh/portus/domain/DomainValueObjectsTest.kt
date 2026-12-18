@@ -129,4 +129,11 @@ class DomainValueObjectsTest {
         group = "ops",
         modifiedAtEpochMillis = 1000L,
     )
+
+    @Test
+    fun `a type badge is only a real short extension, never a truncated word`() {
+        assertEquals("YML", FileKindClassifier.badgeOf(file("compose.yml", 10)))
+        assertEquals("JSON", FileKindClassifier.badgeOf(file("a.json", 10)))
+        assertEquals(null, FileKindClassifier.badgeOf(file("world.zip:Zone.Identifier", 25)))
+    }
 }

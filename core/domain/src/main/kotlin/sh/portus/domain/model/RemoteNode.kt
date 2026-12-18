@@ -92,8 +92,9 @@ object FileKindClassifier {
     fun badgeOf(node: RemoteNode): String? {
         if (node.isNavigableDirectory) return null
         val ext = extensionOf(node.name)
-        if (ext.isEmpty()) return null
-        return ext.uppercase().take(4)
+        // Only a real short type reads as a label; a longer one cut to 4 letters reads like a broken word.
+        if (ext.isEmpty() || ext.length > 4) return null
+        return ext.uppercase()
     }
 
     fun classify(node: RemoteNode): FileKind {
