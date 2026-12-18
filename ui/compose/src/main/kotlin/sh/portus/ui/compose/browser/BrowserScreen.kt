@@ -1,0 +1,1560 @@
+package sh.portus.ui.compose.browser
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items as lazyListItems
+import androidx.compose.foundation.lazy.itemsIndexed as lazyListItemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import sh.portus.designsystem.compose.components.PortusActionBanner
+import sh.portus.designsystem.compose.components.PortusChmodMatrix
+import sh.portus.designsystem.compose.components.PortusCircleButton
+import sh.portus.designsystem.compose.components.PortusDottedDivider
+import sh.portus.designsystem.compose.components.PortusFileRow
+import sh.portus.designsystem.compose.components.PortusFileTile
+import sh.portus.designsystem.compose.components.PortusIconButton
+import sh.portus.designsystem.compose.components.PortusMicroLabel
+import sh.portus.designsystem.compose.components.PortusMiniPill
+import sh.portus.designsystem.compose.components.PortusPillButton
+import sh.portus.designsystem.compose.components.PortusSectionLabel
+import sh.portus.designsystem.compose.components.PortusSessionChip
+import sh.portus.designsystem.compose.components.PortusSignalDot
+import sh.portus.designsystem.compose.components.TileDensity
+import sh.portus.designsystem.compose.components.horizontalFadingEdges
+import sh.portus.designsystem.compose.icons.PortusIcons
+import sh.portus.designsystem.compose.theme.InstrumentSansFamily
+import sh.portus.designsystem.compose.theme.PortusThemeTokens
+import sh.portus.presentation.browser.BookmarksSheetUi
+import sh.portus.presentation.browser.BrowserDialogUi
+import sh.portus.presentation.browser.BrowserIntent
+import sh.portus.presentation.browser.BrowserState
+import sh.portus.presentation.browser.ChmodEditorUi
+import sh.portus.presentation.browser.ClipboardMode
+import sh.portus.presentation.browser.FileItemUi
+import sh.portus.presentation.browser.HostPickUi
+import sh.portus.presentation.common.SortLabel
+import sh.portus.presentation.common.countLabel
+import sh.portus.presentation.transfers.TransfersIntent
+import sh.portus.presentation.transfers.TransfersState
+import sh.portus.ui.compose.common.formatCompactDate
+import sh.portus.ui.compose.common.formatTimestamp
+import sh.portus.ui.compose.common.fullLabel
+import sh.portus.ui.compose.common.hostAccentColor
+import sh.portus.ui.compose.common.rememberThumbnail
+import sh.portus.ui.compose.common.toSpanishText
+import sh.portus.ui.compose.common.toTileDensity
+import sh.portus.ui.compose.common.toTileKind
+import sh.portus.ui.compose.transfers.PendingShareBanner
+import sh.portus.ui.compose.transfers.TransferStrip
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BrowserScreen(
+    state: BrowserState,
+    transfers: TransfersState,
+    onIntent: (BrowserIntent) -> Unit,
+    onTransfersIntent: (TransfersIntent) -> Unit,
+    onGoToHosts: () -> Unit,
+    onPickFilesToUpload: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+
+    if (!state.hasActiveSession) {
+        Column(modifier = modifier.fillMaxSize().background(colors.canvas)) {
+            transfers.pendingShare?.let { pending ->
+                PendingShareBanner(
+                    pending = pending,
+                    destinationLabel = null,
+                    isBusy = false,
+                    onUploadHere = null,
+                    onDiscard = { onTransfersIntent(TransfersIntent.DiscardStagedFiles) },
+                )
+            }
+            NoSessionEmptyState(onGoToHosts = onGoToHosts, modifier = Modifier.weight(1f))
+        }
+        return
+    }
+
+    val shouldInterceptBack = state.selectionMode || state.searchOpen || state.canNavigateBack
+    BackHandler(enabled = shouldInterceptBack) {
+        when {
+            state.selectionMode -> onIntent(BrowserIntent.ClearSelection)
+            state.searchOpen -> onIntent(BrowserIntent.ClearSearch)
+            state.canNavigateBack -> onIntent(BrowserIntent.NavigateBack)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.canvas),
+    ) {
+        if (state.selectionMode) {
+            SelectionHeroHeader(state = state, onIntent = onIntent)
+            BrowserPathBreadcrumbs(
+                state = state,
+                showCurrentSegment = true,
+                onIntent = onIntent,
+                modifier = Modifier.padding(top = 12.dp),
+            )
+            SelectionHintStrip()
+        } else {
+            BrowserTopBar(
+                state = state,
+                transfers = transfers,
+                onIntent = onIntent,
+                onTransfersIntent = onTransfersIntent,
+                onPickFilesToUpload = onPickFilesToUpload,
+            )
+            BrowserDirectoryHero(state = state, onIntent = onIntent)
+            if (state.searchOpen) {
+                InlineSearchBar(
+                    query = state.searchQuery,
+                    onQueryChange = { onIntent(BrowserIntent.UpdateSearchQuery(it)) },
+                    onClose = { onIntent(BrowserIntent.ClearSearch) },
+                )
+            }
+            TransferStrip(state = transfers, onOpen = { onTransfersIntent(TransfersIntent.OpenSheet) })
+            transfers.pendingShare?.let { pending ->
+                PendingShareBanner(
+                    pending = pending,
+                    destinationLabel = "${state.activeHostName ?: ""}:${state.currentPath}",
+                    isBusy = transfers.isPlanningUpload,
+                    onUploadHere = {
+                        val host = state.activeHostId ?: return@PendingShareBanner
+                        onTransfersIntent(TransfersIntent.UploadStagedHere(host, state.currentPath))
+                    },
+                    onDiscard = { onTransfersIntent(TransfersIntent.DiscardStagedFiles) },
+                )
+            }
+            InstrumentControlStrip(state = state, onIntent = onIntent)
+        }
+
+        // Clipboard paste banner
+        state.clipboard?.let { clip ->
+            if (state.canPasteHere) {
+                val verb = if (clip.mode == ClipboardMode.MOVE) "mover" else "copiar"
+                PortusActionBanner(
+                    text = "${countLabel(clip.paths.size, "elemento", "elementos")} para $verb aquí",
+                    leading = if (clip.mode == ClipboardMode.MOVE) PortusIcons.ArrowRight else PortusIcons.Copy,
+                ) {
+                    TextButton(onClick = { onIntent(BrowserIntent.CancelClipboard) }) {
+                        Text("Cancelar", color = colors.textMuted, fontSize = 12.sp)
+                    }
+                    PortusMiniPill(
+                        label = "Pegar",
+                        active = true,
+                        onClick = { if (!state.isMutating) onIntent(BrowserIntent.PasteClipboard) },
+                    )
+                }
+            }
+        }
+
+        // File list (columns == 1) or grid (columns >= 2), with pinch-to-zoom between modes
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .pinchGridColumns(
+                    onZoomIn = { onIntent(BrowserIntent.PinchZoomIn) },
+                    onZoomOut = { onIntent(BrowserIntent.PinchZoomOut) },
+                ),
+        ) {
+            PullToRefreshBox(
+                isRefreshing = state.isRefreshing,
+                onRefresh = { onIntent(BrowserIntent.Refresh) },
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                when {
+                    state.isLoading && state.items.isEmpty() -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = colors.accent)
+                        }
+                    }
+                    state.items.isEmpty() -> EmptyFolder(state = state, onIntent = onIntent)
+                    state.gridColumns <= 1 -> InstrumentFileList(state = state, onIntent = onIntent)
+                    else -> FileGrid(state = state, onIntent = onIntent)
+                }
+            }
+        }
+    }
+
+    state.inspector?.let { inspector ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { onIntent(BrowserIntent.DismissInspector) },
+            sheetState = sheetState,
+            containerColor = colors.surface,
+            contentColor = colors.textPrimary,
+            shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+        ) {
+            FileInspectorSheetContent(inspector = inspector, onIntent = onIntent)
+        }
+    }
+
+    state.hostPicker?.let { hosts ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { onIntent(BrowserIntent.DismissHostPicker) },
+            sheetState = sheetState,
+            containerColor = colors.surface,
+            contentColor = colors.textPrimary,
+            shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+        ) {
+            HostPickerContent(hosts = hosts, onIntent = onIntent, onManageHosts = {
+                onIntent(BrowserIntent.DismissHostPicker)
+                onGoToHosts()
+            })
+        }
+    }
+
+    state.bookmarksSheet?.let { sheet ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { onIntent(BrowserIntent.DismissBookmarks) },
+            sheetState = sheetState,
+            containerColor = colors.surface,
+            contentColor = colors.textPrimary,
+            shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+        ) {
+            BookmarksSheetContent(sheet = sheet, onIntent = onIntent)
+        }
+    }
+
+    state.dialog?.let { dialog ->
+        BrowserActionDialog(dialog = dialog, onIntent = onIntent)
+    }
+}
+
+@Composable
+private fun BrowserTopBar(
+    state: BrowserState,
+    transfers: TransfersState,
+    onIntent: (BrowserIntent) -> Unit,
+    onTransfersIntent: (TransfersIntent) -> Unit,
+    onPickFilesToUpload: () -> Unit,
+) {
+    val colors = PortusThemeTokens.colors
+    var moreOpen by remember { mutableStateOf(false) }
+    val chipsScroll = rememberScrollState()
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 2.dp),
+    ) {
+        if (state.tabs.size <= 1) {
+            val activeTab = state.tabs.firstOrNull()
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) { onIntent(BrowserIntent.OpenHostPicker) }
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
+            ) {
+                PortusSignalDot(
+                    active = activeTab?.isConnected == true,
+                    activeColor = hostAccentColor(activeTab?.accentKey ?: "emerald"),
+                    size = 8.dp,
+                )
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    text = activeTab?.hostName ?: state.activeHostName.orEmpty(),
+                    fontFamily = InstrumentSansFamily,
+                    fontSize = 16.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalFadingEdges(chipsScroll)
+                    .horizontalScroll(chipsScroll),
+            ) {
+                state.tabs.forEach { tab ->
+                    PortusSessionChip(
+                        label = tab.hostName,
+                        isActive = tab.isActive,
+                        isConnected = tab.isConnected,
+                        hostColor = hostAccentColor(tab.accentKey),
+                        onClick = { onIntent(BrowserIntent.ActivateHost(tab.hostId)) },
+                        onClose = { onIntent(BrowserIntent.CloseSessionTab(tab.hostId)) },
+                    )
+                }
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (transfers.hasAnyTransfer) {
+                PortusCircleButton(
+                    icon = PortusIcons.ArrowUpDown,
+                    contentDescription = "Transferencias",
+                    containerColor = if (transfers.activeCount > 0) colors.accent else colors.surface,
+                    contentColor = if (transfers.activeCount > 0) colors.onAccent else colors.textPrimary,
+                    onClick = { onTransfersIntent(TransfersIntent.OpenSheet) },
+                )
+            }
+            PortusCircleButton(
+                icon = PortusIcons.Search,
+                contentDescription = "Buscar",
+                containerColor = if (state.searchOpen) colors.accent else colors.surface,
+                contentColor = if (state.searchOpen) colors.onAccent else colors.textPrimary,
+                onClick = { onIntent(BrowserIntent.ToggleSearch) },
+            )
+            Box {
+                PortusCircleButton(
+                    icon = PortusIcons.MoreHorizontal,
+                    contentDescription = "Más acciones",
+                    onClick = { moreOpen = true },
+                )
+                DropdownMenu(
+                    expanded = moreOpen,
+                    onDismissRequest = { moreOpen = false },
+                    containerColor = colors.surfaceElevated,
+                ) {
+                    BrowserMenuAction("Nueva carpeta", PortusIcons.FolderPlus) {
+                        moreOpen = false
+                        onIntent(BrowserIntent.OpenCreateFolder)
+                    }
+                    BrowserMenuAction("Subir archivos", PortusIcons.Upload) {
+                        moreOpen = false
+                        onPickFilesToUpload()
+                    }
+                    BrowserMenuAction("Accesos rápidos", PortusIcons.Bookmark) {
+                        moreOpen = false
+                        onIntent(BrowserIntent.OpenBookmarks)
+                    }
+                    BrowserMenuAction("Ir a ruta…", PortusIcons.Edit) {
+                        moreOpen = false
+                        onIntent(BrowserIntent.OpenEditPath)
+                    }
+                    if (!state.isAtDefaultPath) {
+                        BrowserMenuAction("Ruta inicial", PortusIcons.Home) {
+                            moreOpen = false
+                            onIntent(BrowserIntent.NavigateToDefaultPath)
+                        }
+                    }
+                    BrowserMenuAction("Selección múltiple", PortusIcons.CheckSquare) {
+                        moreOpen = false
+                        onIntent(BrowserIntent.ToggleSelectionMode)
+                    }
+                    BrowserMenuAction("Sesiones y servidores", PortusIcons.Server) {
+                        moreOpen = false
+                        onIntent(BrowserIntent.OpenHostPicker)
+                    }
+                    state.activeHostId?.let { hostId ->
+                        DropdownMenuItem(
+                            text = { Text("Desconectar", color = colors.danger, fontWeight = FontWeight.SemiBold) },
+                            leadingIcon = { Icon(PortusIcons.Close, contentDescription = null, tint = colors.danger, modifier = Modifier.size(17.dp)) },
+                            onClick = {
+                                moreOpen = false
+                                onIntent(BrowserIntent.CloseSessionTab(hostId))
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowserMenuAction(label: String, icon: ImageVector, onClick: () -> Unit) {
+    val colors = PortusThemeTokens.colors
+    DropdownMenuItem(
+        text = { Text(label, fontSize = 14.sp, color = colors.textPrimary) },
+        leadingIcon = { Icon(icon, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(17.dp)) },
+        onClick = onClick,
+    )
+}
+
+@Composable
+private fun BrowserDirectoryHero(
+    state: BrowserState,
+    onIntent: (BrowserIntent) -> Unit,
+) {
+    val colors = PortusThemeTokens.colors
+    val dot = PortusThemeTokens.dot
+    val folderTitle = state.breadcrumbs.lastOrNull()?.label ?: state.currentPath.ifBlank { "/" }
+    val titleStyle = when {
+        folderTitle.length <= 9 -> dot.title
+        folderTitle.length <= 14 -> dot.title.copy(fontSize = 40.sp, lineHeight = 40.sp)
+        else -> dot.title.copy(fontSize = 30.sp, lineHeight = 32.sp)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp),
+    ) {
+        BrowserPathBreadcrumbs(
+            state = state,
+            showCurrentSegment = false,
+            onIntent = onIntent,
+        )
+        Text(
+            text = folderTitle,
+            style = titleStyle,
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onIntent(BrowserIntent.OpenEditPath) }
+                .padding(horizontal = 20.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+private fun BrowserPathBreadcrumbs(
+    state: BrowserState,
+    showCurrentSegment: Boolean,
+    onIntent: (BrowserIntent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+    val scrollState = rememberScrollState()
+    val visibleSegments = if (showCurrentSegment || state.breadcrumbs.size <= 1) {
+        state.breadcrumbs
+    } else {
+        state.breadcrumbs.dropLast(1)
+    }
+
+    LaunchedEffect(visibleSegments) {
+        scrollState.animateScrollTo(scrollState.maxValue)
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp),
+    ) {
+        if (state.canNavigateBack && !state.selectionMode) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(colors.surface)
+                    .clickable(role = Role.Button) { onIntent(BrowserIntent.NavigateBack) },
+            ) {
+                Icon(
+                    imageVector = PortusIcons.ArrowLeft,
+                    contentDescription = "Ir atrás",
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .weight(1f)
+                .horizontalFadingEdges(scrollState)
+                .horizontalScroll(scrollState),
+        ) {
+            visibleSegments.forEachIndexed { idx, seg ->
+                val isLastShown = idx == visibleSegments.lastIndex
+                if (idx > 0) {
+                    // The root "/" already acts as the separator before the next segment.
+                    Text(
+                        text = if (visibleSegments[idx - 1].label == "/") " " else " / ",
+                        style = mono.path,
+                        color = colors.textDim,
+                    )
+                }
+                Text(
+                    text = seg.label,
+                    style = mono.path,
+                    color = if (isLastShown) colors.textMuted else colors.textDim,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onIntent(BrowserIntent.NavigateToPath(seg.fullPath)) }
+                        .padding(vertical = 2.dp),
+                )
+            }
+            if (!showCurrentSegment && visibleSegments.isNotEmpty() && visibleSegments.last().label != "/") {
+                Text(
+                    text = " /",
+                    style = mono.path,
+                    color = colors.textDim,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            placeholder = { Text("Filtrar en esta carpeta…", style = mono.meta, color = colors.textDim) },
+            singleLine = true,
+            textStyle = mono.path,
+            shape = RoundedCornerShape(18.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = colors.accent,
+                unfocusedBorderColor = Color.Transparent,
+                focusedContainerColor = colors.surface,
+                unfocusedContainerColor = colors.surface,
+                focusedTextColor = colors.textPrimary,
+                unfocusedTextColor = colors.textPrimary,
+                cursorColor = colors.accent,
+            ),
+            modifier = Modifier.weight(1f),
+        )
+        PortusCircleButton(
+            icon = PortusIcons.Close,
+            contentDescription = "Cerrar búsqueda",
+            containerColor = colors.surfaceElevated,
+            onClick = onClose,
+        )
+    }
+}
+
+@Composable
+private fun InstrumentControlStrip(
+    state: BrowserState,
+    onIntent: (BrowserIntent) -> Unit,
+) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+    val dot = PortusThemeTokens.dot
+    var sortMenu by remember { mutableStateOf(false) }
+    val controlsScroll = rememberScrollState()
+
+    val (sortWord, sortAsc) = sortControlParts(state.sortLabel)
+    val hiddenLabel = when {
+        !state.showDotfiles && state.hiddenCount > 0 -> "ocultos·${state.hiddenCount}"
+        state.showDotfiles -> "ocultos·on"
+        else -> "ocultos"
+    }
+    val viewModeLabel = if (state.gridColumns <= 1) "lista" else "${state.gridColumns} col"
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp),
+    ) {
+        PortusDottedDivider(modifier = Modifier.padding(horizontal = 20.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .padding(horizontal = 20.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalFadingEdges(controlsScroll)
+                    .horizontalScroll(controlsScroll),
+            ) {
+                Box {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Button) { sortMenu = true }
+                            .padding(vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = sortWord.uppercase(),
+                            style = mono.micro,
+                            color = colors.textPrimary,
+                        )
+                        Icon(
+                            imageVector = if (sortAsc) PortusIcons.ArrowUp else PortusIcons.ArrowDown,
+                            contentDescription = null,
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = sortMenu,
+                        onDismissRequest = { sortMenu = false },
+                        containerColor = colors.surfaceElevated,
+                    ) {
+                        SortLabel.entries.forEach { option ->
+                            val selected = option == state.sortLabel
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        option.fullLabel(),
+                                        fontSize = 13.5.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) colors.accent else colors.textPrimary,
+                                    )
+                                },
+                                trailingIcon = if (selected) {
+                                    { Icon(PortusIcons.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp)) }
+                                } else {
+                                    null
+                                },
+                                onClick = {
+                                    sortMenu = false
+                                    onIntent(BrowserIntent.SelectSort(option))
+                                },
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = hiddenLabel.uppercase(),
+                    style = mono.micro,
+                    color = if (state.showDotfiles) colors.textPrimary else colors.textMuted,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button) { onIntent(BrowserIntent.ToggleDotfiles) }
+                        .padding(vertical = 8.dp),
+                )
+
+                Text(
+                    text = viewModeLabel.uppercase(),
+                    style = mono.micro,
+                    color = if (state.gridColumns > 1) colors.accent else colors.textMuted,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button) { onIntent(BrowserIntent.CycleGridColumns) }
+                        .padding(vertical = 8.dp),
+                )
+            }
+
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = state.totalCount.toString(),
+                style = dot.counter,
+                color = colors.textPrimary,
+            )
+        }
+        PortusDottedDivider(modifier = Modifier.padding(horizontal = 20.dp))
+    }
+}
+
+private fun sortControlParts(sort: SortLabel): Pair<String, Boolean> = when (sort) {
+    SortLabel.NAME_ASC -> "nombre" to true
+    SortLabel.NAME_DESC -> "nombre" to false
+    SortLabel.SIZE_ASC -> "tamaño" to true
+    SortLabel.SIZE_DESC -> "tamaño" to false
+    SortLabel.MODIFIED_ASC -> "fecha" to true
+    SortLabel.MODIFIED_DESC -> "fecha" to false
+    SortLabel.TYPE_ASC -> "tipo" to true
+    SortLabel.TYPE_DESC -> "tipo" to false
+}
+
+@Composable
+private fun SelectionHeroHeader(
+    state: BrowserState,
+    onIntent: (BrowserIntent) -> Unit,
+) {
+    val colors = PortusThemeTokens.colors
+    val dot = PortusThemeTokens.dot
+    val allSelected = state.items.isNotEmpty() && state.selectedCount >= state.items.size
+
+    Row(
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 16.dp, top = 12.dp),
+    ) {
+        Column {
+            Text(
+                text = state.selectedCount.toString().padStart(2, '0'),
+                style = dot.selectionCount,
+                color = colors.accent,
+            )
+            Spacer(Modifier.height(4.dp))
+            PortusMicroLabel(
+                text = if (state.selectedCount == 1) "seleccionado" else "seleccionados",
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) {
+                        if (allSelected) {
+                            onIntent(BrowserIntent.ClearSelection)
+                        } else {
+                            onIntent(BrowserIntent.SelectAll)
+                        }
+                    }
+                    .padding(horizontal = 12.dp),
+            ) {
+                PortusMicroLabel(
+                    text = if (allSelected) "ninguno" else "todo",
+                    color = colors.textPrimary,
+                )
+            }
+            PortusCircleButton(
+                icon = PortusIcons.Close,
+                contentDescription = "Salir de la selección",
+                onClick = { onIntent(BrowserIntent.ClearSelection) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectionHintStrip() {
+    val colors = PortusThemeTokens.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 10.dp),
+    ) {
+        PortusDottedDivider(modifier = Modifier.padding(horizontal = 20.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(38.dp)
+                .padding(horizontal = 20.dp),
+        ) {
+            PortusMicroLabel(
+                text = "toca para añadir o quitar",
+                color = colors.textMuted,
+            )
+        }
+        PortusDottedDivider(modifier = Modifier.padding(horizontal = 20.dp))
+    }
+}
+
+@Composable
+private fun InstrumentFileList(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
+    val tileDensity = state.density.toTileDensity()
+    LazyColumn(
+        contentPadding = PaddingValues(top = 4.dp, bottom = 128.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding(),
+    ) {
+        lazyListItemsIndexed(state.items, key = { _, item -> item.path }) { idx, item ->
+            val thumbnail by rememberThumbnail(item.thumbnailPath)
+            val prevSelected = idx > 0 && state.items[idx - 1].isSelected
+            val dateText = formatCompactDate(item.modifiedAtEpochMillis)
+            val metaText = buildList {
+                if (item.isDirectory) {
+                    if (state.showPermissions && item.octalPermissions.isNotBlank()) add(item.octalPermissions)
+                } else {
+                    if (state.showSize && item.sizeFormatted.isNotBlank()) add(item.sizeFormatted)
+                }
+                if (dateText.isNotBlank()) add(dateText)
+            }.joinToString(" · ").ifBlank { null }
+
+            PortusFileRow(
+                index = idx + 1,
+                fullName = item.fullName,
+                isDirectory = item.isDirectory,
+                isSymlink = item.isSymlink,
+                isHidden = item.isHidden,
+                metaText = metaText,
+                isSelected = item.isSelected,
+                showTopDivider = idx > 0 && !prevSelected,
+                thumbnail = thumbnail,
+                density = tileDensity,
+                onClick = { onIntent(BrowserIntent.ClickItem(item.path)) },
+                onLongClick = { onIntent(BrowserIntent.LongPressItem(item.path)) },
+                modifier = Modifier.animateItem(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FileGrid(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
+    val hGap = when (state.gridColumns) {
+        2, 3 -> 10.dp
+        4 -> 8.dp
+        else -> 6.dp
+    }
+    val tileDensity = state.density.toTileDensity()
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(state.gridColumns),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 128.dp),
+        horizontalArrangement = Arrangement.spacedBy(hGap),
+        verticalArrangement = Arrangement.spacedBy(if (tileDensity == TileDensity.COMPACT) 6.dp else 10.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding(),
+    ) {
+        items(state.items, key = { it.path }) { item ->
+            val metaLine = when {
+                state.gridColumns <= 3 -> listOfNotNull(
+                    item.sizeFormatted.takeIf { state.showSize },
+                    item.octalPermissions.takeIf { state.showPermissions },
+                ).joinToString(" · ").ifBlank { null }
+                state.gridColumns == 4 -> item.sizeFormatted.takeIf { state.showSize }
+                else -> null
+            }
+            val thumbnail by rememberThumbnail(item.thumbnailPath)
+            val keepBadgeOverThumbnail = item.extensionBadge == "PDF"
+            PortusFileTile(
+                displayName = item.displayName,
+                metaLine = metaLine,
+                kind = item.kind.toTileKind(),
+                extensionBadge = item.extensionBadge.takeIf {
+                    state.showExtensionBadge && (thumbnail == null || keepBadgeOverThumbnail)
+                },
+                isSymlink = item.isSymlink,
+                isHidden = item.isHidden,
+                columns = state.gridColumns,
+                selectionMode = state.selectionMode,
+                isSelected = item.isSelected,
+                onClick = { onIntent(BrowserIntent.ClickItem(item.path)) },
+                onLongClick = { onIntent(BrowserIntent.LongPressItem(item.path)) },
+                thumbnail = thumbnail,
+                density = tileDensity,
+                modifier = Modifier.animateItem(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyFolder(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
+    val colors = PortusThemeTokens.colors
+    val dot = PortusThemeTokens.dot
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .padding(horizontal = 28.dp)
+                .padding(bottom = 96.dp),
+        ) {
+            Text(
+                text = "00",
+                style = dot.stat,
+                color = colors.border,
+            )
+            Spacer(Modifier.height(8.dp))
+            PortusMicroLabel(
+                text = if (state.searchQuery.isNotBlank()) "sin coincidencias" else "carpeta vacía",
+            )
+            state.errorMessage?.let { err ->
+                Spacer(Modifier.height(10.dp))
+                Text(text = err.toSpanishText(), fontSize = 13.sp, color = colors.danger, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(14.dp))
+                PortusMiniPill(label = "Reintentar", active = true, onClick = { onIntent(BrowserIntent.Refresh) })
+            }
+        }
+    }
+}
+
+/**
+ * Option B floating 5-button circular selection dock:
+ * `BAJAR`, `COPIAR`, `MOVER`, `MÁS` (opens Permissions / Info / Rename / Open with), `BORRAR`.
+ */
+@Composable
+fun BrowserSelectionActionBar(
+    selectedCount: Int,
+    selectedPaths: List<String>,
+    onIntent: (BrowserIntent) -> Unit,
+    modifier: Modifier = Modifier,
+    singleSelectedItem: FileItemUi? = null,
+) {
+    val colors = PortusThemeTokens.colors
+    val hasSelection = selectedCount > 0
+    var moreOpen by remember { mutableStateOf(false) }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        SelectionCircleAction(
+            icon = PortusIcons.Download,
+            label = "bajar",
+            enabled = hasSelection,
+            onClick = { onIntent(BrowserIntent.DownloadPaths(selectedPaths)) },
+        )
+        SelectionCircleAction(
+            icon = PortusIcons.Copy,
+            label = "copiar",
+            enabled = hasSelection,
+            onClick = { onIntent(BrowserIntent.StageClipboard(selectedPaths, ClipboardMode.COPY)) },
+        )
+        SelectionCircleAction(
+            icon = PortusIcons.ArrowRight,
+            label = "mover",
+            enabled = hasSelection,
+            onClick = { onIntent(BrowserIntent.StageClipboard(selectedPaths, ClipboardMode.MOVE)) },
+        )
+        Box {
+            SelectionCircleAction(
+                icon = PortusIcons.MoreHorizontal,
+                label = "más",
+                enabled = hasSelection,
+                onClick = { moreOpen = true },
+            )
+            DropdownMenu(
+                expanded = moreOpen,
+                onDismissRequest = { moreOpen = false },
+                containerColor = colors.surfaceElevated,
+            ) {
+                BrowserMenuAction(
+                    label = if (selectedCount == 1) "Info y permisos" else "Permisos (chmod)",
+                    icon = PortusIcons.Lock,
+                ) {
+                    moreOpen = false
+                    onIntent(BrowserIntent.OpenChmodBatch(selectedPaths))
+                }
+                if (selectedCount == 1) {
+                    val singlePath = selectedPaths.first()
+                    BrowserMenuAction("Renombrar", PortusIcons.Edit) {
+                        moreOpen = false
+                        onIntent(BrowserIntent.OpenRename(singlePath))
+                    }
+                    if (singleSelectedItem == null || !singleSelectedItem.isDirectory) {
+                        BrowserMenuAction("Abrir con otra app", PortusIcons.ExternalLink) {
+                            moreOpen = false
+                            onIntent(BrowserIntent.OpenWithExternalApp(singlePath))
+                        }
+                    }
+                    BrowserMenuAction("Copiar ruta", PortusIcons.Copy) {
+                        moreOpen = false
+                        onIntent(BrowserIntent.CopyPath(singlePath))
+                    }
+                }
+            }
+        }
+        SelectionCircleAction(
+            icon = PortusIcons.Trash,
+            label = "borrar",
+            enabled = hasSelection,
+            containerColor = colors.dangerSoft,
+            contentColor = colors.danger,
+            labelColor = colors.danger,
+            onClick = { onIntent(BrowserIntent.OpenDeleteConfirm(selectedPaths)) },
+        )
+    }
+}
+
+@Composable
+private fun SelectionCircleAction(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    containerColor: Color = PortusThemeTokens.colors.surfaceElevated,
+    contentColor: Color = PortusThemeTokens.colors.textPrimary,
+    labelColor: Color = PortusThemeTokens.colors.textMuted,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+        modifier = Modifier
+            .width(64.dp)
+            .alpha(if (enabled) 1f else 0.35f)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(vertical = 2.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(56.dp)
+                .background(containerColor, CircleShape),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = contentColor,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        PortusMicroLabel(text = label, color = labelColor, tight = true)
+    }
+}
+
+@Composable
+private fun FileInspectorSheetContent(
+    inspector: ChmodEditorUi,
+    onIntent: (BrowserIntent) -> Unit,
+) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 6.dp)
+            .padding(bottom = 28.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.weight(1f)) {
+                PortusMicroLabel(text = if (inspector.isSingleItem) "inspector" else "permisos por lote", color = colors.accent)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = inspector.title,
+                    fontFamily = InstrumentSansFamily,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(text = inspector.pathSubtitle, style = mono.meta, color = colors.textMuted)
+                inspector.symlinkTarget?.let { target ->
+                    Text(text = "→ $target", style = mono.meta, color = colors.accent)
+                }
+            }
+            if (inspector.isSingleItem) {
+                PortusCircleButton(
+                    icon = PortusIcons.Copy,
+                    contentDescription = "Copiar ruta",
+                    containerColor = colors.surfaceElevated,
+                    onClick = { onIntent(BrowserIntent.CopyPath(inspector.pathSubtitle)) },
+                )
+            }
+        }
+
+        if (inspector.isSingleItem) {
+            Spacer(Modifier.height(14.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                MetaKvTile("TAMAÑO", inspector.sizeFormatted.orEmpty(), Modifier.weight(1f))
+                MetaKvTile("OWNER", inspector.ownerDisplay.orEmpty(), Modifier.weight(1f))
+                MetaKvTile("MODO", inspector.octalDisplay, Modifier.weight(1f))
+            }
+            inspector.modifiedAtEpochMillis?.let { modified ->
+                Spacer(Modifier.height(8.dp))
+                MetaKvTile("MODIFICADO", formatTimestamp(modified), Modifier.fillMaxWidth())
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        PortusChmodMatrix(
+            octalDisplay = inspector.octalDisplay,
+            rwxDisplay = inspector.rwxDisplay,
+            hasBit = inspector::hasBit,
+            onToggleBit = { r, c -> onIntent(BrowserIntent.ToggleChmodBit(r, c)) },
+        )
+
+        Spacer(Modifier.height(16.dp))
+        if (inspector.isSingleItem) {
+            val singlePath = inspector.targetPaths.first()
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                PortusMiniPill(
+                    label = "Renombrar",
+                    active = false,
+                    onClick = { onIntent(BrowserIntent.OpenRename(singlePath)) },
+                    modifier = Modifier.weight(1f),
+                )
+                PortusMiniPill(
+                    label = "Copiar",
+                    active = false,
+                    onClick = { onIntent(BrowserIntent.StageClipboard(listOf(singlePath), ClipboardMode.COPY)) },
+                    modifier = Modifier.weight(1f),
+                )
+                PortusMiniPill(
+                    label = "Mover",
+                    active = false,
+                    onClick = { onIntent(BrowserIntent.StageClipboard(listOf(singlePath), ClipboardMode.MOVE)) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            if (inspector.isSingleItem) {
+                PortusPillButton(
+                    label = "Borrar",
+                    containerColor = Color.Transparent,
+                    contentColor = colors.danger,
+                    borderColor = colors.danger.copy(alpha = 0.45f),
+                    onClick = { onIntent(BrowserIntent.OpenDeleteConfirm(inspector.targetPaths)) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            PortusPillButton(
+                label = "Aplicar permisos",
+                containerColor = colors.accent,
+                contentColor = colors.onAccent,
+                enabled = !inspector.isApplying,
+                onClick = { onIntent(BrowserIntent.ApplyChmod) },
+                modifier = Modifier.weight(1.5f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetaKvTile(label: String, value: String, modifier: Modifier = Modifier) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+    Column(
+        modifier = modifier
+            .background(colors.canvas, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        PortusMicroLabel(text = label, color = colors.textDim, tight = true)
+        Spacer(Modifier.height(3.dp))
+        Text(value, style = mono.code.copy(fontSize = 12.sp), color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun HostPickerContent(
+    hosts: List<HostPickUi>,
+    onIntent: (BrowserIntent) -> Unit,
+    onManageHosts: () -> Unit,
+) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 6.dp)
+            .padding(bottom = 26.dp),
+    ) {
+        PortusMicroLabel(text = "sesiones paralelas", color = colors.accent)
+        Spacer(Modifier.height(4.dp))
+        Text("Servidores", fontFamily = InstrumentSansFamily, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+        Spacer(Modifier.height(14.dp))
+        if (hosts.isEmpty()) {
+            Text("Aún no hay servidores guardados.", fontSize = 14.sp, color = colors.textMuted)
+            Spacer(Modifier.height(14.dp))
+            PortusPillButton(
+                label = "Añadir servidor",
+                containerColor = colors.accent,
+                contentColor = colors.onAccent,
+                onClick = onManageHosts,
+            )
+            return
+        }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.heightIn(max = 460.dp)) {
+            lazyListItems(hosts, key = { it.hostId }) { host ->
+                val accent = hostAccentColor(host.accentKey)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(colors.canvas)
+                        .clickable { onIntent(BrowserIntent.PickHost(host.hostId)) }
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                ) {
+                    PortusSignalDot(active = host.isConnected, activeColor = accent, size = 8.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(host.name, fontFamily = InstrumentSansFamily, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                        Text(host.addressDisplay, style = mono.meta, color = colors.textMuted)
+                    }
+                    PortusMicroLabel(
+                        text = if (host.isConnected) "abierta" else "conectar",
+                        color = if (host.isConnected) colors.textMuted else colors.accent,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BookmarksSheetContent(
+    sheet: BookmarksSheetUi,
+    onIntent: (BrowserIntent) -> Unit,
+) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 6.dp)
+            .padding(bottom = 26.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.weight(1f)) {
+                PortusMicroLabel(text = sheet.hostName, color = colors.accent)
+                Spacer(Modifier.height(2.dp))
+                Text("Accesos rápidos", fontFamily = InstrumentSansFamily, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+            }
+            if (!sheet.currentIsBookmarked) {
+                PortusMiniPill(label = "Guardar esta ruta", active = true, onClick = { onIntent(BrowserIntent.OpenAddBookmark) })
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        if (sheet.bookmarks.isEmpty()) {
+            PortusSectionLabel("Sin accesos rápidos")
+            Text(
+                text = "Guarda carpetas frecuentes (/etc/nginx, /var/log…) para abrirlas en un toque.",
+                fontSize = 13.5.sp,
+                color = colors.textMuted,
+            )
+            return
+        }
+        LazyColumn(modifier = Modifier.heightIn(max = 460.dp)) {
+            lazyListItems(sheet.bookmarks, key = { it.id }) { bookmark ->
+                PortusDottedDivider(color = colors.borderSubtle)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .clickable { onIntent(BrowserIntent.OpenBookmark(bookmark.path)) }
+                        .padding(vertical = 8.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = bookmark.path,
+                            style = mono.path.copy(fontSize = 13.5.sp),
+                            color = if (bookmark.isCurrent) colors.accent else colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (bookmark.label.isNotBlank() && bookmark.label != bookmark.path) {
+                            PortusMicroLabel(text = bookmark.label, color = colors.textDim)
+                        }
+                    }
+                    PortusIconButton(
+                        icon = PortusIcons.Trash,
+                        contentDescription = "Eliminar favorito",
+                        onClick = { onIntent(BrowserIntent.RemoveBookmark(bookmark.id)) },
+                        tint = colors.textDim,
+                        size = 44.dp,
+                        iconSize = 16.dp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowserActionDialog(
+    dialog: BrowserDialogUi,
+    onIntent: (BrowserIntent) -> Unit,
+) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+
+    when (dialog) {
+        is BrowserDialogUi.CreateFolder -> InputDialog(
+            title = "Nueva carpeta",
+            label = "Nombre de carpeta",
+            value = dialog.name,
+            confirmText = "Crear",
+            onValueChange = { onIntent(BrowserIntent.UpdateDialogInput(it)) },
+            onConfirm = { onIntent(BrowserIntent.ConfirmDialog) },
+            onDismiss = { onIntent(BrowserIntent.DismissDialog) },
+        )
+        is BrowserDialogUi.Rename -> InputDialog(
+            title = "Renombrar",
+            label = "Nuevo nombre",
+            value = dialog.newName,
+            confirmText = "Renombrar",
+            onValueChange = { onIntent(BrowserIntent.UpdateDialogInput(it)) },
+            onConfirm = { onIntent(BrowserIntent.ConfirmDialog) },
+            onDismiss = { onIntent(BrowserIntent.DismissDialog) },
+        )
+        is BrowserDialogUi.EditPath -> InputDialog(
+            title = "Ir a ruta remota",
+            label = "Ruta POSIX (ej. /var/log)",
+            value = dialog.rawPath,
+            confirmText = "Ir",
+            onValueChange = { onIntent(BrowserIntent.UpdateDialogInput(it)) },
+            onConfirm = { onIntent(BrowserIntent.ConfirmDialog) },
+            onDismiss = { onIntent(BrowserIntent.DismissDialog) },
+        )
+        is BrowserDialogUi.AddBookmark -> InputDialog(
+            title = "Guardar acceso rápido",
+            label = "Etiqueta para ${dialog.path}",
+            value = dialog.label,
+            confirmText = "Guardar",
+            onValueChange = { onIntent(BrowserIntent.UpdateDialogInput(it)) },
+            onConfirm = { onIntent(BrowserIntent.ConfirmDialog) },
+            onDismiss = { onIntent(BrowserIntent.DismissDialog) },
+        )
+        is BrowserDialogUi.DeleteConfirm -> {
+            AlertDialog(
+                onDismissRequest = { onIntent(BrowserIntent.DismissDialog) },
+                containerColor = colors.surface,
+                titleContentColor = colors.textPrimary,
+                textContentColor = colors.textMuted,
+                shape = RoundedCornerShape(28.dp),
+                title = { Text("Eliminar en servidor remoto", fontWeight = FontWeight.SemiBold) },
+                text = {
+                    val preview = dialog.displayNames.take(4).joinToString("\n") { "• $it" }
+                    val more = if (dialog.displayNames.size > 4) "\n… y ${dialog.displayNames.size - 4} más" else ""
+                    Text(
+                        text = "Esta acción elimina permanentemente " +
+                            "${countLabel(dialog.paths.size, "elemento", "elementos")}:\n\n$preview$more",
+                        style = mono.meta.copy(fontSize = 12.sp),
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { onIntent(BrowserIntent.ConfirmDialog) }) {
+                        Text("Eliminar", color = colors.danger, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { onIntent(BrowserIntent.DismissDialog) }) {
+                        Text("Cancelar", color = colors.textMuted)
+                    }
+                },
+            )
+        }
+        is BrowserDialogUi.ConfirmDisconnect -> {
+            AlertDialog(
+                onDismissRequest = { onIntent(BrowserIntent.DismissDialog) },
+                containerColor = colors.surface,
+                titleContentColor = colors.textPrimary,
+                textContentColor = colors.textMuted,
+                shape = RoundedCornerShape(28.dp),
+                title = { Text("¿Cerrar la sesión con ${dialog.hostName}?", fontWeight = FontWeight.SemiBold) },
+                text = {
+                    Text(
+                        if (dialog.activeTransfers == 1) {
+                            "Hay 1 transferencia en curso con este servidor. Si cierras la sesión se cancelará."
+                        } else {
+                            "Hay ${dialog.activeTransfers} transferencias en curso con este servidor. " +
+                                "Si cierras la sesión se cancelarán."
+                        },
+                        fontSize = 13.5.sp,
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { onIntent(BrowserIntent.ConfirmDialog) }) {
+                        Text("Cerrar y cancelar", color = colors.danger, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { onIntent(BrowserIntent.DismissDialog) }) {
+                        Text("Seguir conectado", color = colors.textMuted)
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun InputDialog(
+    title: String,
+    label: String,
+    value: String,
+    confirmText: String,
+    onValueChange: (String) -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+        titleContentColor = colors.textPrimary,
+        shape = RoundedCornerShape(28.dp),
+        title = { Text(title, fontWeight = FontWeight.SemiBold) },
+        text = {
+            OutlinedTextField(
+                value = value,
+                onValueChange = onValueChange,
+                label = { Text(label) },
+                singleLine = true,
+                textStyle = mono.path,
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.accent,
+                    unfocusedBorderColor = Color.Transparent,
+                    focusedContainerColor = colors.canvas,
+                    unfocusedContainerColor = colors.canvas,
+                    focusedTextColor = colors.textPrimary,
+                    unfocusedTextColor = colors.textPrimary,
+                    cursorColor = colors.accent,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(confirmText, color = colors.accent, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar", color = colors.textMuted)
+            }
+        },
+    )
+}
+
+@Composable
+private fun NoSessionEmptyState(
+    onGoToHosts: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = PortusThemeTokens.colors
+    val dot = PortusThemeTokens.dot
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 28.dp)
+            .padding(bottom = 84.dp),
+    ) {
+        Text(
+            text = "00",
+            style = dot.stat,
+            color = colors.border,
+        )
+        Spacer(Modifier.height(10.dp))
+        PortusMicroLabel(text = "ninguna sesión abierta")
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = "Conecta con un servidor desde Servidores para explorar tus archivos.",
+            fontFamily = InstrumentSansFamily,
+            fontSize = 14.5.sp,
+            color = colors.textMuted,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(22.dp))
+        PortusPillButton(
+            label = "Ir a Servidores",
+            icon = PortusIcons.Server,
+            containerColor = colors.accent,
+            contentColor = colors.onAccent,
+            onClick = onGoToHosts,
+        )
+    }
+}
+
+/**
+ * Two-finger pinch-to-zoom detector that leaves single-finger vertical scroll untouched.
+ * Pinch apart (zoom > 1.24) => fewer, larger columns (zoomIn, down to 1 = Instrument list).
+ * Pinch together (zoom < 0.80) => more, denser columns (zoomOut, up to 6).
+ */
+private fun Modifier.pinchGridColumns(
+    onZoomIn: () -> Unit,
+    onZoomOut: () -> Unit,
+): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false)
+        var cumulativeZoom = 1f
+        do {
+            val event = awaitPointerEvent()
+            val pressedCount = event.changes.count { it.pressed }
+            if (pressedCount >= 2) {
+                val zoomChange = event.calculateZoom()
+                cumulativeZoom *= zoomChange
+                if (cumulativeZoom > 1.24f) {
+                    onZoomIn()
+                    cumulativeZoom = 1f
+                } else if (cumulativeZoom < 0.80f) {
+                    onZoomOut()
+                    cumulativeZoom = 1f
+                }
+            }
+        } while (event.changes.any { it.pressed })
+    }
+}
