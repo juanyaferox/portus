@@ -44,6 +44,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import sh.portus.designsystem.compose.components.PortusBottomFade
+import sh.portus.designsystem.compose.components.DockClearance
 import sh.portus.designsystem.compose.components.PortusDockCapsule
 import sh.portus.designsystem.compose.components.PrintedFileName
 import sh.portus.designsystem.compose.components.PortusToast
@@ -465,6 +466,31 @@ class ScreensRenderTest {
         compose.onNodeWithText("SELECCIONADO").assertIsDisplayed()
         compose.onNodeWithText("TODO").assertIsDisplayed()
         compose.onNodeWithContentDescription("Salir de la selección").assertIsDisplayed()
+    }
+
+    @Test
+    fun listEndsAboveTheDockWithTheSameGapItHasAtTheTop() {
+        render("browser-list-end") {
+            BrowserScreen(
+                state = sampleBrowser(columns = 1),
+                transfers = TransfersState(),
+                onIntent = {},
+                onTransfersIntent = {},
+                onGoToHosts = {},
+                onPickFilesToUpload = {},
+            )
+        }
+        val list = compose.onNode(hasScrollToIndexAction())
+        val top = list.fetchSemanticsNode().boundsInRoot
+        val firstGap = compose.onNode(hasText("conf.d/")).fetchSemanticsNode().boundsInRoot.top - top.top
+        list.performScrollToIndex(10)
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        val lastGap = list.fetchSemanticsNode().boundsInRoot.bottom -
+            compose.onNode(hasText("README.md")).fetchSemanticsNode().boundsInRoot.bottom
+        val dock = with(compose.density) { DockClearance.toPx() }
+        // Below the last row: room for the dock, then the same gap the first row has above it.
+        assertEquals(firstGap, lastGap - dock, 1.5f)
     }
 
     @Test

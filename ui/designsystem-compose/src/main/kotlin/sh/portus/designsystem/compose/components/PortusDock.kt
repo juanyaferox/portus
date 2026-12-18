@@ -35,6 +35,12 @@ import sh.portus.designsystem.compose.theme.PortusThemeTokens
 val DockKeySize = 52.dp
 
 /**
+ * What the floating dock covers at the bottom of a screen: the 64 dp capsule plus its 16 dp margin.
+ * A list leaves this under its last item, plus the same gap it has at the top.
+ */
+val DockClearance = 80.dp
+
+/**
  * The floating capsule every bottom control lives in: navigation, selection actions and the
  * upload key share its 64 dp height, 6 dp inset, full rounding and black shadow.
  */

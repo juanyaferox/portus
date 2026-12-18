@@ -1,5 +1,6 @@
 package sh.portus.ui.compose.browser
 
+import sh.portus.designsystem.compose.components.DockClearance
 import sh.portus.designsystem.compose.components.PortusScreenSwitch
 import sh.portus.designsystem.compose.components.PortusAppear
 import sh.portus.designsystem.compose.components.topFadingEdge
@@ -827,7 +828,7 @@ private fun InstrumentFileList(state: BrowserState, onIntent: (BrowserIntent) ->
     val listState = rememberLazyListState()
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(top = 4.dp, bottom = 128.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = DockClearance + 4.dp),
         modifier = Modifier
             .fillMaxSize()
             .navigationBarsPadding()
@@ -865,7 +866,7 @@ private fun FileGrid(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
     LazyVerticalGrid(
         state = gridState,
         columns = GridCells.Fixed(state.gridColumns),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 128.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = DockClearance + 12.dp),
         horizontalArrangement = Arrangement.spacedBy(gap),
         verticalArrangement = Arrangement.spacedBy(if (tileDensity == TileDensity.COMPACT) gap else gap + 4.dp),
         modifier = Modifier

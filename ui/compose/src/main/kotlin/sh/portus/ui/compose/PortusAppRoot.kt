@@ -1,5 +1,6 @@
 package sh.portus.ui.compose
 
+import sh.portus.designsystem.compose.components.DockClearance
 import androidx.compose.animation.EnterTransition
 import sh.portus.designsystem.compose.components.PortusMotion
 import sh.portus.designsystem.compose.components.PortusOverlay
@@ -387,7 +388,7 @@ fun PortusAppRoot(
             // One floating dock: navigation, or the selection actions in the same capsule.
             PortusOverlay(visible = viewerState.content == null, modifier = Modifier.align(Alignment.BottomCenter)) {
               Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
-                PortusBottomFade(height = 132.dp, modifier = Modifier.align(Alignment.BottomCenter))
+                PortusBottomFade(height = DockClearance + 16.dp, modifier = Modifier.align(Alignment.BottomCenter))
                 PortusBottomDock(
                     activeTab = activeTab,
                     transferBadge = transfersState.activeCount,

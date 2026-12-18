@@ -1,5 +1,6 @@
 package sh.portus.ui.compose.hosts
 
+import sh.portus.designsystem.compose.components.DockClearance
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -145,7 +146,7 @@ fun HostsScreen(
             val showHostPrefix = state.hosts.size > 1
 
             LazyColumn(
-                contentPadding = PaddingValues(bottom = 124.dp),
+                contentPadding = PaddingValues(bottom = DockClearance + 14.dp),
                 modifier = Modifier
                     .weight(1f)
                     .navigationBarsPadding(),

@@ -1,5 +1,6 @@
 package sh.portus.ui.compose.settings
 
+import sh.portus.designsystem.compose.components.DockClearance
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -71,7 +72,7 @@ fun SettingsScreen(
         modifier = modifier.fillMaxSize(),
     ) {
         LazyColumn(
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 128.dp),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = DockClearance + 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier
                 .weight(1f)
