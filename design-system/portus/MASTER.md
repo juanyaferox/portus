@@ -38,5 +38,9 @@
 - **Typographic folder indicator:** No folder icons anywhere — a signal-colored `/` immediately after the directory name; dimmed `.ext` on files.
 - **Grid cell (2–6 columns):** The list row folded into a tile on the raised surface, no outline: mono index on top, a Doto glyph (signal `/` for folders, the type label for files, the thumbnail when there is one, with a small mono tag only over PDFs), the styled name and one mono line (mode for folders, size for files, date at 2–3 columns). Sizes come from the column count in one place; at 5–6 columns only glyph and name remain.
 - **Inverted selection:** Selected rows and grid cells invert to solid signal accent fill with dark ink and a check icon in place of the index.
-- **Floating dock:** Bottom fade gradient + pill nav capsule with inverted active circle (`ink` on `canvas`) + circular signal action button for upload.
+- **One backdrop:** Every screen sits on `portusBackdrop()` (canvas + one faint dot grid that stays put while content scrolls), painted once per layer (app root, viewer, transfer sheet, lock). Screens never paint their own canvas or grid patches.
+- **Floating dock:** One `PortusDockCapsule` (64dp, 6dp inset, full rounding, black shadow) with 52dp keys. Tabs use `PortusDockKey` (active key inverted, `ink` on `canvas`); while selecting, the same capsule widens to labelled `PortusDockAction`s (Bajar, Copiar, Mover, Más, Borrar in danger). Upload is a sibling capsule holding one signal key, no glow; it fades out while selecting.
+- **Press feedback:** `portusPressable` everywhere: the element sinks to 96% (98% for full-width rows) with a short spring and its shape lifts one tone. No platform ripple.
+- **File names:** Always through `PortusFileName`: wrap at word boundaries (snake_case, kebab-case, camelCase/PascalCase, letter/digit, before the extension), else plain, else start + `…` + extension. The extension is never hidden.
+- **Back button:** The standard circle button at 34dp with a 16dp arrow in the path's muted colour, so it sits with the path text (touch target still 48dp).
 - **14-segment LED progress bar:** Discrete hardware segments for active transfer telemetry.
