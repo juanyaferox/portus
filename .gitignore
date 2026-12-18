@@ -1,0 +1,26 @@
+# Gradle & Build
+.gradle/
+**/.gradle/
+.kotlin/
+**/.kotlin/
+build/
+**/build/
+local.properties
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+*.ipr
+*.iws
+.DS_Store
+
+# Keystores & secrets
+*.jks
+*.keystore
+*.pem
+*.key
+
+# Kotlin / Java
+*.class
+*.log
+hs_err_pid*
