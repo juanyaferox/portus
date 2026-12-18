@@ -27,3 +27,4 @@ include(":adapters:crypto-keystore")
 include(":adapters:local-files")
 include(":adapters:network-android")
 
+include(":ui:designsystem-compose")
