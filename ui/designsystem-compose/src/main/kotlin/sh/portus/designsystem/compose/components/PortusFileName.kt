@@ -44,9 +44,10 @@ internal data class NameLayout(val lines: List<AnnotatedString>, val fadedHead: 
  * 1. It stays on one line if it fits.
  * 2. Otherwise the line is classed as snake_case, kebab-case, camelCase/PascalCase or none, and
  *    it breaks at the first "_", "-" or capital found going left from the last character that
- *    fits (no case: where the width ends), unless that leaves the first line under
- *    [MIN_FIRST_LINE_RATIO] of the second, which breaks at the width too. The extension is
- *    never split.
+ *    fits. A line with no case breaks where letters meet digits or after an inner dot, else
+ *    between syllables. Any of these breaks that leaves the first line under
+ *    [MIN_FIRST_LINE_RATIO] of the second is dropped, and the line breaks where the width ends.
+ *    The extension is never split.
  * 3. If what is left still does not fit its line, its end fades out and the extension (or a
  *    folder's "/") stays pinned and visible at the right.
  * A folder's "/" counts in every width: it is measured with the name and never sits alone.
@@ -156,12 +157,17 @@ internal fun layoutFileName(
     var breakAt = widthBreak
     if (widthBreak < tailStart) {
         val head = styled.text.substring(0, tailStart)
-        breakBefore(head, widthBreak)?.let { caseBreak ->
-            // The second line prints at most one full width (it fades past that).
-            val firstWidth = widthOf(styled.subSequence(0, caseBreak))
-            val secondWidth = minOf(widthOf(styled.subSequence(caseBreak, styled.length)), width)
-            if (firstWidth >= MIN_FIRST_LINE_RATIO * secondWidth) breakAt = caseBreak
+        // A smart break must leave the first line at least MIN_FIRST_LINE_RATIO of the second,
+        // which prints at most one full width (it fades past that).
+        fun balanced(at: Int) = widthOf(styled.subSequence(0, at)) >=
+            MIN_FIRST_LINE_RATIO * minOf(widthOf(styled.subSequence(at, styled.length)), width)
+        val case = classify(head.substring(0, widthBreak))
+        val candidates = if (case != NameCase.NONE) {
+            listOf(caseBreak(head, widthBreak, case))
+        } else {
+            listOf(naturalBreak(head, widthBreak), syllableBreak(head, widthBreak))
         }
+        candidates.firstOrNull { it != null && balanced(it) }?.let { breakAt = it }
     }
     val line1 = styled.subSequence(0, breakAt)
     val rest = styled.subSequence(breakAt, styled.length)
@@ -171,30 +177,103 @@ internal fun layoutFileName(
 
 private enum class NameCase { SNAKE, KEBAB, CAMEL, NONE }
 
-private fun classify(name: String): NameCase = when {
-    '_' in name -> NameCase.SNAKE
-    '-' in name -> NameCase.KEBAB
-    name.zipWithNext().any { (a, b) -> (a.isLowerCase() || a.isDigit()) && b.isUpperCase() } -> NameCase.CAMEL
+private fun classify(line: String): NameCase = when {
+    '_' in line -> NameCase.SNAKE
+    '-' in line -> NameCase.KEBAB
+    line.zipWithNext().any { (a, b) -> (a.isLowerCase() || a.isDigit()) && b.isUpperCase() } -> NameCase.CAMEL
     else -> NameCase.NONE
 }
 
 /**
  * Going left from [limit] (the first character that does not fit), the index to break before:
  * after the nearest "_" (snake) or "-" (kebab), or before the nearest capital (camel/Pascal).
- * Null when the name has no case or no break point on the line.
  */
-private fun breakBefore(head: String, limit: Int): Int? {
-    val case = classify(head)
-    for (i in limit downTo 1) {
-        val prev = head[i - 1]
-        val at = head.getOrNull(i)
-        val ok = when (case) {
-            NameCase.SNAKE -> prev == '_'
-            NameCase.KEBAB -> prev == '-'
-            NameCase.CAMEL -> at != null && at.isUpperCase() && (prev.isLowerCase() || prev.isDigit())
-            NameCase.NONE -> false
-        }
-        if (ok && i < head.length) return i
+private fun caseBreak(head: String, limit: Int, case: NameCase): Int? = (limit downTo 1).firstOrNull { i ->
+    val prev = head[i - 1]
+    val at = head.getOrNull(i) ?: return@firstOrNull false
+    when (case) {
+        NameCase.SNAKE -> prev == '_'
+        NameCase.KEBAB -> prev == '-'
+        NameCase.CAMEL -> at.isUpperCase() && (prev.isLowerCase() || prev.isDigit())
+        NameCase.NONE -> false
     }
-    return null
+}
+
+/** Going left from [limit]: where letters meet digits (numbers stay whole), or after an inner dot. */
+private fun naturalBreak(head: String, limit: Int): Int? = (limit downTo 1).firstOrNull { i ->
+    val prev = head[i - 1]
+    val at = head.getOrNull(i) ?: return@firstOrNull false
+    (prev.isLetter() && at.isDigit()) || (prev.isDigit() && at.isLetter()) || (prev == '.' && i > 1)
+}
+
+/** Going left from [limit]: the nearest break between syllables (see [syllableBreaks]). */
+private fun syllableBreak(head: String, limit: Int): Int? = syllableBreaks(head).lastOrNull { it <= limit }
+
+/** Consonant pairs that open a syllable together ("pre·sen·ta", "pho·to·gra·phy"). */
+private val INSEPARABLE = setOf(
+    "bl", "br", "cl", "cr", "dr", "fl", "fr", "gl", "gr", "kl", "kr", "pl", "pr", "tr",
+    "ch", "ll", "rr", "th", "sh", "ph", "wh",
+)
+
+/** Consonant pairs that close the syllable before them ("pock·et", "sing·er"). */
+private val CLOSING = setOf("ck", "ng")
+
+/**
+ * Indexes where [text] may break between syllables: a light heuristic for Spanish and English,
+ * not a dictionary. Inside each run of letters, between two vowel groups: one consonant goes to
+ * the next syllable (pre·sen); two split (con·fi) unless they open a syllable together (pho·to·gra)
+ * or close the previous one (pock·et); with three, the last two stay together if they open a
+ * syllable (con·tra), else the first two stay (ins·ta). Each side keeps at least two letters.
+ */
+internal fun syllableBreaks(text: String): List<Int> {
+    val breaks = mutableListOf<Int>()
+    var runStart = 0
+    while (runStart < text.length) {
+        if (!text[runStart].isLetter()) {
+            runStart++
+            continue
+        }
+        var runEnd = runStart
+        while (runEnd < text.length && text[runEnd].isLetter()) runEnd++
+        val word = text.substring(runStart, runEnd).lowercase()
+        nucleusGaps(word).forEach { (gapStart, gapEnd) ->
+            val consonants = word.substring(gapStart, gapEnd)
+            val at = when {
+                consonants.length == 1 -> gapStart
+                consonants.length == 2 && consonants in INSEPARABLE -> gapStart
+                consonants.length == 2 && consonants in CLOSING -> gapEnd
+                consonants.length == 2 -> gapStart + 1
+                consonants.length == 3 && consonants.substring(1) in INSEPARABLE -> gapStart + 1
+                consonants.length == 3 -> gapStart + 2
+                consonants.length >= 4 -> gapStart + 2
+                else -> null
+            }
+            if (at != null && at >= 2 && word.length - at >= 2) breaks += runStart + at
+        }
+        runStart = runEnd
+    }
+    return breaks
+}
+
+/** The consonant stretches [start, end) lying between two vowel groups of [word]. */
+private fun nucleusGaps(word: String): List<Pair<Int, Int>> {
+    fun vowel(i: Int): Boolean {
+        val c = word[i]
+        if (c in "aeiouáéíóúü") return true
+        // "y" sounds as a vowel after a consonant and before a consonant or the end (photography).
+        return c == 'y' && i > 0 && word[i - 1] !in "aeiouáéíóúü" && (i == word.lastIndex || word[i + 1] !in "aeiouáéíóúü")
+    }
+    val gaps = mutableListOf<Pair<Int, Int>>()
+    var lastVowelEnd = -1
+    var i = 0
+    while (i < word.length) {
+        if (vowel(i)) {
+            if (lastVowelEnd in 1 until i) gaps += lastVowelEnd to i
+            while (i < word.length && vowel(i)) i++
+            lastVowelEnd = i
+        } else {
+            i++
+        }
+    }
+    return gaps
 }

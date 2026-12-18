@@ -17,8 +17,33 @@ class FileNameLayoutTest {
 
     @Test
     fun `a folder's slash is measured with its name and never ends up alone`() {
-        // "abcdefghij" fits one line, "abcdefghij/" does not: the slash takes the last letter with it.
-        assertEquals("abcdefghi\nj/", layout("abcdefghij", isDirectory = true))
+        // Fits one line only without its slash, and has no syllables: the slash takes the last letter.
+        assertEquals("bcdfghjkl\nm/", layout("bcdfghjklm", isDirectory = true))
+    }
+
+    @Test
+    fun `a line without case breaks between syllables`() {
+        assertEquals("presenta\ncion.pdf", layout("presentacion.pdf", isDirectory = false))
+        assertEquals("configura\ntion.yaml", layout("configuration.yaml", isDirectory = false))
+        assertEquals("photogra\nphy.jpg", layout("photography.jpg", isDirectory = false))
+        assertEquals("abcdefg\nhij/", layout("abcdefghij", isDirectory = true))
+    }
+
+    @Test
+    fun `letters meeting digits break before syllables and numbers stay whole`() {
+        assertEquals("backup2026\nfinal.zip", layout("backup2026final.zip", isDirectory = false))
+        assertEquals("backup\n20261231[fade].zip", layout("backup20261231.zip", isDirectory = false))
+    }
+
+    @Test
+    fun `an inner dot that would leave a stub gives way to a syllable`() {
+        // "app." is under half a line, so the syllable break wins: "app.confi" / "guration".
+        assertEquals("app.confi\nguration[fade].json", layout("app.configuration.json", isDirectory = false))
+    }
+
+    @Test
+    fun `no case, no natural edge and no syllable breaks at the width`() {
+        assertEquals("bcdfghjklm\nnp.txt", layout("bcdfghjklmnp.txt", isDirectory = false))
     }
 
     @Test
