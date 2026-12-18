@@ -1,0 +1,486 @@
+package sh.portus.designsystem.compose.components
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import sh.portus.designsystem.compose.icons.PortusIcons
+import sh.portus.designsystem.compose.theme.InstrumentSansFamily
+import sh.portus.designsystem.compose.theme.PortusThemeTokens
+
+/** Horizontal hardware dot-rule separating sections and typographic rows. */
+@Composable
+fun PortusDottedDivider(
+    modifier: Modifier = Modifier,
+    color: Color = PortusThemeTokens.colors.border,
+    dotRadius: Dp = 0.9.dp,
+    pitch: Dp = 5.dp,
+) {
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(2.dp),
+    ) {
+        val r = dotRadius.toPx()
+        val step = pitch.toPx().coerceAtLeast(r * 2f + 1f)
+        val cy = size.height / 2f
+        var x = r
+        while (x <= size.width - r) {
+            drawCircle(color = color, radius = r, center = Offset(x, cy))
+            x += step
+        }
+    }
+}
+
+/** Vertical hardware dot-rule used inside multi-cell telemetry panels. */
+@Composable
+fun PortusVerticalDottedDivider(
+    modifier: Modifier = Modifier,
+    color: Color = PortusThemeTokens.colors.border,
+    dotRadius: Dp = 0.9.dp,
+    pitch: Dp = 5.dp,
+) {
+    Canvas(
+        modifier = modifier
+            .width(2.dp)
+            .fillMaxHeight(),
+    ) {
+        val r = dotRadius.toPx()
+        val step = pitch.toPx().coerceAtLeast(r * 2f + 1f)
+        val cx = size.width / 2f
+        var y = r
+        while (y <= size.height - r) {
+            drawCircle(color = color, radius = r, center = Offset(cx, y))
+            y += step
+        }
+    }
+}
+
+/** Faint dot-matrix grid painted behind large Doto numeric panels. */
+fun Modifier.dotMatrixBackground(
+    color: Color,
+    dotRadius: Dp = 1.dp,
+    pitch: Dp = 10.dp,
+): Modifier = drawBehind {
+    val r = dotRadius.toPx()
+    val step = pitch.toPx().coerceAtLeast(r * 2f + 1f)
+    var y = step / 2f
+    while (y < size.height) {
+        var x = step / 2f
+        while (x < size.width) {
+            drawCircle(color = color, radius = r, center = Offset(x, y))
+            x += step
+        }
+        y += step
+    }
+}
+
+/** Hardware status LED: glowing signal circle when active, muted dot when offline. */
+@Composable
+fun PortusSignalDot(
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    activeColor: Color = PortusThemeTokens.colors.accent,
+    inactiveColor: Color = PortusThemeTokens.colors.textDim,
+    size: Dp = 8.dp,
+) {
+    val glowSize = size + 6.dp
+    Canvas(modifier = modifier.size(glowSize)) {
+        val center = Offset(this.size.width / 2f, this.size.height / 2f)
+        val coreRadius = size.toPx() / 2f
+        if (active) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(activeColor.copy(alpha = 0.45f), Color.Transparent),
+                    center = center,
+                    radius = glowSize.toPx() / 2f,
+                ),
+                radius = glowSize.toPx() / 2f,
+                center = center,
+            )
+            drawCircle(color = activeColor, radius = coreRadius, center = center)
+        } else {
+            drawCircle(color = inactiveColor, radius = coreRadius, center = center)
+        }
+    }
+}
+
+/** Uppercase wide-tracked JetBrains Mono micro label. */
+@Composable
+fun PortusMicroLabel(
+    text: String,
+    modifier: Modifier = Modifier,
+    color: Color = PortusThemeTokens.colors.textDim,
+    tight: Boolean = false,
+    maxLines: Int = 1,
+) {
+    val mono = PortusThemeTokens.mono
+    Text(
+        text = text.uppercase(),
+        style = if (tight) mono.microTight else mono.micro,
+        color = color,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
+}
+
+/** Circular tactile hardware button (minimum 48dp touch hit area, clean tonal circle). */
+@Composable
+fun PortusCircleButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    touchSize: Dp = 48.dp,
+    visualSize: Dp = 44.dp,
+    iconSize: Dp = 20.dp,
+    containerColor: Color = PortusThemeTokens.colors.surface,
+    contentColor: Color = PortusThemeTokens.colors.textPrimary,
+    enabled: Boolean = true,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(touchSize)
+            .alpha(if (enabled) 1f else 0.38f)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(visualSize)
+                .background(containerColor, CircleShape),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = contentColor,
+                modifier = Modifier.size(iconSize),
+            )
+        }
+    }
+}
+
+/** Pill-shaped Instrument CTA button (52dp height, zero Material elevation boxes). */
+@Composable
+fun PortusPillButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    containerColor: Color = PortusThemeTokens.colors.surfaceElevated,
+    contentColor: Color = PortusThemeTokens.colors.textPrimary,
+    borderColor: Color? = null,
+    enabled: Boolean = true,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+        modifier = modifier
+            .heightIn(min = 52.dp)
+            .alpha(if (enabled) 1f else 0.4f)
+            .clip(CircleShape)
+            .background(containerColor)
+            .then(
+                if (borderColor != null) Modifier.border(1.5.dp, borderColor, CircleShape) else Modifier,
+            )
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(
+            text = label,
+            fontFamily = InstrumentSansFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 15.sp,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * 14-segment hardware LED bar for active SFTP transfers.
+ * Supports smooth partial fill on the leading active segment and a clean fallback for indeterminate progress.
+ */
+@Composable
+fun PortusSegmentedBar(
+    progress: Float?,
+    modifier: Modifier = Modifier,
+    segmentCount: Int = 14,
+    activeColor: Color = PortusThemeTokens.colors.accent,
+    trackColor: Color = PortusThemeTokens.colors.surfaceElevated,
+    height: Dp = 22.dp,
+) {
+    val count = segmentCount.coerceAtLeast(4)
+    val clamped = progress?.coerceIn(0f, 1f)
+    val exact = (clamped ?: 0.35f) * count
+
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height),
+    ) {
+        for (i in 0 until count) {
+            val fill = when {
+                clamped == null -> if (i % 3 == 0) 0.45f else 0f
+                exact >= i + 1 -> 1f
+                exact > i -> (exact - i).coerceIn(0.15f, 1f)
+                else -> 0f
+            }
+            val shape = RoundedCornerShape(4.dp)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(shape)
+                    .background(trackColor),
+            ) {
+                if (fill > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(fill)
+                            .fillMaxHeight()
+                            .background(activeColor),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Soft canvas gradient at the bottom edge so scrolling lists fade cleanly behind the floating dock. */
+@Composable
+fun PortusBottomFade(
+    modifier: Modifier = Modifier,
+    height: Dp = 132.dp,
+) {
+    val canvas = PortusThemeTokens.colors.canvas
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .background(
+                Brush.verticalGradient(
+                    0.0f to Color.Transparent,
+                    0.64f to canvas,
+                    1.0f to canvas,
+                ),
+            ),
+    )
+}
+
+/**
+ * Option B signature typographic browser row:
+ * - Zero-padded mono index (`01`) — or crisp 26dp rounded thumbnail if cached for media.
+ * - Filename in Instrument Sans Medium (`16.5sp`) with signal-colored `/` for directories and dimmed `.ext` for files.
+ * - Right-aligned mono metadata column.
+ * - Inverted solid signal pill when selected (`RoundedCornerShape(16.dp)`).
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun PortusFileRow(
+    index: Int,
+    fullName: String,
+    isDirectory: Boolean,
+    isSymlink: Boolean,
+    isHidden: Boolean,
+    metaText: String?,
+    isSelected: Boolean,
+    showTopDivider: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    thumbnail: ImageBitmap? = null,
+    density: TileDensity = TileDensity.COMFORTABLE,
+) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+
+    val minRowHeight = when (density) {
+        TileDensity.COMPACT -> 48.dp
+        TileDensity.COMFORTABLE -> 52.dp
+        TileDensity.SPACIOUS -> 58.dp
+    }
+
+    val primaryInk = if (isSelected) colors.onAccent else colors.textPrimary
+    val mutedInk = if (isSelected) colors.onAccent.copy(alpha = 0.68f) else colors.textDim
+    val slashColor = if (isSelected) colors.onAccent.copy(alpha = 0.72f) else colors.accent
+
+    val styledName = buildAnnotatedString {
+        if (isDirectory) {
+            withStyle(SpanStyle(color = primaryInk, fontWeight = FontWeight.Medium)) {
+                append(fullName)
+            }
+            withStyle(SpanStyle(color = slashColor, fontWeight = FontWeight.SemiBold)) {
+                append("/")
+            }
+        } else {
+            val (stem, ext) = splitFileExtension(fullName)
+            withStyle(SpanStyle(color = primaryInk, fontWeight = FontWeight.Medium)) {
+                append(stem)
+            }
+            if (ext.isNotEmpty()) {
+                withStyle(SpanStyle(color = mutedInk, fontWeight = FontWeight.Normal)) {
+                    append(ext)
+                }
+            }
+        }
+        if (isSymlink) {
+            withStyle(SpanStyle(color = mutedInk, fontWeight = FontWeight.Normal)) {
+                append(" ↗")
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .alpha(if (isHidden && !isSelected) 0.62f else 1f),
+    ) {
+        if (showTopDivider && !isSelected) {
+            PortusDottedDivider(
+                color = colors.borderSubtle,
+                modifier = Modifier.padding(start = 52.dp, end = 20.dp),
+            )
+        }
+
+        val rowShape = if (isSelected) RoundedCornerShape(16.dp) else RoundedCornerShape(0.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = if (isSelected) 10.dp else 0.dp,
+                    vertical = if (isSelected) 2.dp else 0.dp,
+                )
+                .heightIn(min = minRowHeight)
+                .clip(rowShape)
+                .background(if (isSelected) colors.accent else Color.Transparent)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                )
+                .padding(horizontal = if (isSelected) 10.dp else 20.dp, vertical = 10.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier.width(32.dp),
+            ) {
+                when {
+                    isSelected -> Icon(
+                        imageVector = PortusIcons.Check,
+                        contentDescription = "Seleccionado",
+                        tint = colors.onAccent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    thumbnail != null -> Image(
+                        bitmap = thumbnail,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(RoundedCornerShape(6.dp)),
+                    )
+                    else -> Text(
+                        text = index.toString().padStart(2, '0'),
+                        style = mono.index,
+                        color = mutedInk,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            Text(
+                text = styledName,
+                fontFamily = InstrumentSansFamily,
+                fontSize = 16.5.sp,
+                lineHeight = 21.sp,
+                letterSpacing = (-0.15).sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 10.dp),
+            )
+
+            if (!metaText.isNullOrBlank()) {
+                Text(
+                    text = metaText,
+                    style = mono.meta,
+                    color = mutedInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** Splits a filename into stem and extension for typographic dimming (keeps dotfiles like `.env` intact). */
+fun splitFileExtension(name: String): Pair<String, String> {
+    val lower = name.lowercase()
+    val compound = listOf(".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2").firstOrNull { lower.endsWith(it) }
+    if (compound != null && name.length > compound.length) {
+        val cut = name.length - compound.length
+        return name.substring(0, cut) to name.substring(cut)
+    }
+    val dot = name.lastIndexOf('.')
+    return if (dot > 0 && dot < name.length - 1 && name.length - dot <= 8) {
+        name.substring(0, dot) to name.substring(dot)
+    } else {
+        name to ""
+    }
+}
