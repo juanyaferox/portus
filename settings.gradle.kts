@@ -18,4 +18,5 @@ dependencyResolutionManagement {
 rootProject.name = "portus"
 
 include(":core:domain")
+include(":core:presentation")
 

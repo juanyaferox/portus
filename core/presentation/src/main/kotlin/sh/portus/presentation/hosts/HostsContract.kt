@@ -1,0 +1,96 @@
+package sh.portus.presentation.hosts
+
+import sh.portus.presentation.common.TofuPromptUi
+import sh.portus.presentation.common.UiMessage
+import sh.portus.presentation.common.ValidationReason
+
+data class BookmarkChipUi(
+    val id: String,
+    val label: String,
+    val path: String,
+)
+
+data class HostCardUi(
+    val id: String,
+    val name: String,
+    val initials: String,
+    val addressDisplay: String,
+    val username: String,
+    val accentKey: String,
+    val usesSshKey: Boolean,
+    val isConnected: Boolean,
+    val isConnecting: Boolean,
+    val initialPath: String?,
+    val bookmarks: List<BookmarkChipUi>,
+    val lastConnectedAtEpochMillis: Long? = null,
+)
+
+data class HostEditorFormUi(
+    val editingHostId: String? = null,
+    val name: String = "",
+    val host: String = "",
+    val port: String = "22",
+    val username: String = "",
+    val password: String = "",
+    val useSshKey: Boolean = false,
+    val sshPrivateKey: String = "",
+    val sshPassphrase: String = "",
+    val initialPath: String = "",
+    val accentKey: String = "emerald",
+    val validationError: ValidationReason? = null,
+    val isSaving: Boolean = false,
+) {
+    val isEditing: Boolean get() = editingHostId != null
+}
+
+/** Disconnecting would cancel running transfers of that host. */
+data class DisconnectConfirmUi(
+    val hostId: String,
+    val hostName: String,
+    val activeTransfers: Int,
+)
+
+data class HostsState(
+    val hosts: List<HostCardUi> = emptyList(),
+    val activeSessionCount: Int = 0,
+    val editor: HostEditorFormUi? = null,
+    val tofuPrompt: TofuPromptUi? = null,
+    val deletingHost: HostCardUi? = null,
+    val disconnectConfirm: DisconnectConfirmUi? = null,
+    val isLoading: Boolean = true,
+)
+
+sealed interface HostsIntent {
+    data object OpenNewHost : HostsIntent
+    data class OpenEditHost(val hostId: String) : HostsIntent
+    data object DismissEditor : HostsIntent
+    data class UpdateName(val value: String) : HostsIntent
+    data class UpdateHost(val value: String) : HostsIntent
+    data class UpdatePort(val value: String) : HostsIntent
+    data class UpdateUsername(val value: String) : HostsIntent
+    data class UpdatePassword(val value: String) : HostsIntent
+    data class ToggleAuthMode(val useSshKey: Boolean) : HostsIntent
+    data class UpdateSshKey(val value: String) : HostsIntent
+    data class UpdateSshPassphrase(val value: String) : HostsIntent
+    data class UpdateInitialPath(val value: String) : HostsIntent
+    data class UpdateAccentKey(val value: String) : HostsIntent
+    data class SaveEditor(val connectAfterSave: Boolean = true) : HostsIntent
+
+    data class Connect(val hostId: String, val targetPath: String? = null) : HostsIntent
+    data class Disconnect(val hostId: String) : HostsIntent
+    data object ConfirmDisconnect : HostsIntent
+    data object DismissDisconnect : HostsIntent
+    data object AutoConnectOnLaunch : HostsIntent
+    data object AcceptTofuAndConnect : HostsIntent
+    data object DismissTofu : HostsIntent
+
+    data class RequestDeleteHost(val hostId: String) : HostsIntent
+    data object ConfirmDeleteHost : HostsIntent
+    data object DismissDeleteHost : HostsIntent
+    data class DeleteBookmark(val bookmarkId: String) : HostsIntent
+}
+
+sealed interface HostsEffect {
+    data class NavigateToBrowser(val hostId: String) : HostsEffect
+    data class ShowMessage(val message: UiMessage) : HostsEffect
+}

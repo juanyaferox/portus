@@ -1,0 +1,120 @@
+package sh.portus.presentation.common
+
+enum class ThemeVariant {
+    CARBON,
+    SLATE,
+    OLED,
+    LIGHT,
+    SYSTEM,
+}
+
+enum class AccentVariant {
+    EMERALD,
+    CYAN,
+    INDIGO,
+    VIOLET,
+    AMBER,
+    ROSE,
+}
+
+enum class DensityVariant {
+    COMPACT,
+    COMFORTABLE,
+    SPACIOUS,
+}
+
+enum class ThumbnailPolicy {
+    ALWAYS,
+    WIFI_ONLY,
+    NEVER,
+}
+
+enum class FileVisualKind {
+    FOLDER,
+    CODE,
+    CONFIG,
+    EXECUTABLE,
+    SECRET,
+    ARCHIVE,
+    IMAGE,
+    AUDIO,
+    VIDEO,
+    DOCUMENT,
+    LOG,
+    BINARY,
+}
+
+enum class SortLabel {
+    NAME_ASC,
+    NAME_DESC,
+    SIZE_DESC,
+    SIZE_ASC,
+    MODIFIED_DESC,
+    MODIFIED_ASC,
+    TYPE_ASC,
+    TYPE_DESC,
+}
+
+enum class ValidationReason {
+    EMPTY_NAME,
+    EMPTY_HOST,
+    INVALID_PORT,
+    EMPTY_USERNAME,
+    MISSING_PASSWORD,
+    MISSING_SSH_KEY,
+    INVALID_NAME,
+}
+
+enum class ErrorKind {
+    UNREACHABLE,
+    AUTH_FAILED,
+    HOST_KEY_UNKNOWN,
+    HOST_KEY_CHANGED,
+    PERMISSION_DENIED,
+    NOT_FOUND,
+    ALREADY_EXISTS,
+    INVALID_PATH,
+    DISCONNECTED,
+    CANCELLED,
+    UNKNOWN,
+}
+
+sealed interface UiMessage {
+    data class HostSaved(val name: String) : UiMessage
+    data class HostDeleted(val name: String) : UiMessage
+    data class BookmarkAdded(val label: String) : UiMessage
+    data class BookmarkRemoved(val label: String) : UiMessage
+    data class Connected(val hostName: String) : UiMessage
+    data class Disconnected(val hostName: String) : UiMessage
+    data class FolderCreated(val name: String) : UiMessage
+    data class Renamed(val oldName: String, val newName: String) : UiMessage
+    data class Deleted(val count: Int) : UiMessage
+    data class ChmodApplied(val count: Int, val octal: String) : UiMessage
+    data class Copied(val count: Int) : UiMessage
+    data class Moved(val count: Int) : UiMessage
+    data class TransfersQueued(val count: Int, val destination: String) : UiMessage
+    data class UploadsQueued(val count: Int, val destination: String) : UiMessage
+    data class UploadsSkipped(val count: Int) : UiMessage
+    data class SharedFilesReady(val count: Int) : UiMessage
+    data class Downloaded(val count: Int, val destination: String) : UiMessage
+    data class ClipboardReady(val count: Int, val isMove: Boolean) : UiMessage
+    data class KnownHostRevoked(val host: String) : UiMessage
+    data class NoViewerApp(val fileName: String) : UiMessage
+    data class CopiedToClipboard(val what: String) : UiMessage
+    data object NothingSelectedToUpload : UiMessage
+    data object DeviceAuthUnavailable : UiMessage
+    data class ValidationError(val reason: ValidationReason) : UiMessage
+    data class ConnectionError(val kind: ErrorKind, val detail: String? = null) : UiMessage
+}
+
+data class TofuPromptUi(
+    val hostId: String,
+    val hostName: String,
+    val host: String,
+    val port: Int,
+    val algorithm: String,
+    val sha256: String,
+    val expectedSha256: String? = null,
+    val isKeyChanged: Boolean = false,
+    val pendingTargetPath: String? = null,
+)
