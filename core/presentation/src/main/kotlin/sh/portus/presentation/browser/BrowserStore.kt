@@ -31,6 +31,8 @@ import sh.portus.domain.model.TransferPurpose
 import sh.portus.domain.model.TransferState
 import sh.portus.domain.model.TransferTask
 import sh.portus.domain.model.UserPreferences
+import sh.portus.domain.model.hidesThumbnailOf
+import sh.portus.domain.model.showsThumbnailsOf
 import sh.portus.domain.port.inbound.BrowseRemoteUseCase
 import sh.portus.domain.port.inbound.ManageHostsUseCase
 import sh.portus.domain.port.inbound.ManagePreferencesUseCase
@@ -90,8 +92,11 @@ class BrowserStore(
     init {
         scope.launch {
             managePreferences.observePreferences().collect { prefs ->
+                // Cached thumbnails come back at once; others are fetched.
                 val thumbnailsTurnedOn =
-                    currentPrefs.thumbnailMode == ThumbnailMode.NEVER && prefs.thumbnailMode != ThumbnailMode.NEVER
+                    (currentPrefs.thumbnailMode == ThumbnailMode.NEVER && prefs.thumbnailMode != ThumbnailMode.NEVER) ||
+                        (prefs.thumbnailKinds - currentPrefs.thumbnailKinds).isNotEmpty() ||
+                        (currentPrefs.hiddenThumbnails - prefs.hiddenThumbnails).isNotEmpty()
                 currentPrefs = prefs
                 reprojectState()
                 if (thumbnailsTurnedOn) requestThumbnails()
@@ -225,6 +230,12 @@ class BrowserStore(
             is BrowserIntent.OpenWithExternalApp -> rawNodes.find { it.path.value == intent.path }?.let { node ->
                 clearSelectionState()
                 openExternally(node)
+            }
+            is BrowserIntent.SetThumbnailsHidden -> _state.value.activeHostId?.let { hostId ->
+                clearSelectionState()
+                scope.launch {
+                    managePreferences.setThumbnailsHidden(HostId(hostId), intent.paths.map { RemotePath.of(it) }, intent.hidden)
+                }
             }
 
             BrowserIntent.ToggleSearch -> {
@@ -890,7 +901,12 @@ class BrowserStore(
         val hiddenTotal = rawNodes.count { it.isHidden }
         val cols = currentPrefs.columns
         val thumbsOn = thumbnails != null && currentPrefs.thumbnailMode != ThumbnailMode.NEVER
-        val activeHost = current.activeHostId
+        val activeHost = current.activeHostId?.let(::HostId)
+        // A file shows its thumbnail if its kind is on and the user hasn't removed its own.
+        fun canShowThumbnail(node: RemoteNode) =
+            PreviewClassifier.thumbnailKindOf(node)?.let(currentPrefs::showsThumbnailsOf) == true
+        fun showsThumbnail(node: RemoteNode) =
+            thumbsOn && activeHost != null && canShowThumbnail(node) && !currentPrefs.hidesThumbnailOf(activeHost, node.path)
         val previousItems = lastItemsByPath
         val uiItems = sorted.map { node ->
             val symlinkTarget = (node as? RemoteNode.Symlink)?.targetPath
@@ -917,16 +933,23 @@ class BrowserStore(
                 group = node.group,
                 modifiedAtEpochMillis = node.modifiedAtEpochMillis,
                 isSelected = node.path.value in current.selectedPaths,
-                thumbnailPath = if (thumbsOn && activeHost != null) {
-                    thumbnailPaths[ThumbnailUseCase.keyOf(HostId(activeHost), node.path)]
-                } else {
-                    null
-                },
+                thumbnailPath = activeHost?.takeIf { showsThumbnail(node) }
+                    ?.let { host -> thumbnailPaths[ThumbnailUseCase.keyOf(host, node.path)] },
             )
             // Same instance for an unchanged file: Compose then skips its tile entirely.
             previousItems[item.path]?.takeIf { it == item } ?: item
         }
         lastItemsByPath = uiItems.associateBy { it.path }
+        val selectedWithThumbnails = if (thumbsOn && activeHost != null && current.selectionMode) {
+            sorted.filter { it.path.value in current.selectedPaths && canShowThumbnail(it) }
+        } else {
+            emptyList()
+        }
+        val selectionThumbnails = when {
+            selectedWithThumbnails.any { showsThumbnail(it) } -> SelectionThumbnails.REMOVE
+            selectedWithThumbnails.isNotEmpty() -> SelectionThumbnails.RESTORE
+            else -> null
+        }
         _state.update {
             it.copy(
                 items = uiItems,
@@ -940,6 +963,7 @@ class BrowserStore(
                 showItemIndex = currentPrefs.showItemIndex,
                 density = currentPrefs.cellDensity.toUi(),
                 thumbnailsEnabled = thumbsOn,
+                selectionThumbnails = selectionThumbnails,
                 sortLabel = currentPrefs.toSortLabel(),
             )
         }

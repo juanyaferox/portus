@@ -50,6 +50,7 @@ import sh.portus.presentation.browser.BrowserDialogUi
 import sh.portus.presentation.browser.BrowserEffect
 import sh.portus.presentation.browser.BrowserIntent
 import sh.portus.presentation.browser.BrowserStore
+import sh.portus.presentation.browser.SelectionThumbnails
 import sh.portus.presentation.browser.ViewerRequest
 import sh.portus.presentation.common.AccentVariant
 import sh.portus.presentation.common.DensityVariant
@@ -394,6 +395,65 @@ class PhaseThreeFourStoresTest {
             assertFalse(h.browser.state.value.thumbnailsEnabled)
             assertNull(h.browser.state.value.items.first { it.fullName == "photo.png" }.thumbnailPath)
             assertNull(h.browser.state.value.items.first { it.fullName == "report.pdf" }.thumbnailPath)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `images or pdfs can lose their thumbnails from the settings`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            fun thumbOf(name: String) = h.browser.state.value.items.first { it.fullName == name }.thumbnailPath
+
+            h.settings.dispatch(SettingsIntent.SetPdfThumbnails(false))
+            h.scope.advanceUntilIdle()
+            assertFalse(h.settings.state.value.pdfThumbnails)
+            assertTrue(h.settings.state.value.imageThumbnails)
+            assertNull(thumbOf("report.pdf"))
+            assertNotNull(thumbOf("photo.png"))
+
+            h.settings.dispatch(SettingsIntent.SetImageThumbnails(false))
+            h.settings.dispatch(SettingsIntent.SetPdfThumbnails(true))
+            h.scope.advanceUntilIdle()
+            assertNull(thumbOf("photo.png"))
+            assertNotNull(thumbOf("report.pdf"), "turned back on, the cached thumbnail shows again")
+            assertEquals(2, h.thumbStore.storeCalls, "and it is not downloaded twice")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a selected file's thumbnail can be removed and brought back`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            fun item(name: String) = h.browser.state.value.items.first { it.fullName == name }
+            val photo = item("photo.png").path
+
+            h.browser.dispatch(BrowserIntent.LongPressItem(item("nginx.conf").path))
+            h.scope.advanceUntilIdle()
+            assertNull(h.browser.state.value.selectionThumbnails, "a text file has no thumbnail to remove")
+
+            h.browser.dispatch(BrowserIntent.ClickItem(photo))
+            h.scope.advanceUntilIdle()
+            assertEquals(SelectionThumbnails.REMOVE, h.browser.state.value.selectionThumbnails)
+
+            h.browser.dispatch(BrowserIntent.SetThumbnailsHidden(h.browser.state.value.selectedPaths.toList(), hidden = true))
+            h.scope.advanceUntilIdle()
+            assertNull(item("photo.png").thumbnailPath)
+            assertNotNull(item("report.pdf").thumbnailPath, "only the chosen file loses its thumbnail")
+            assertFalse(h.browser.state.value.selectionMode)
+
+            h.browser.dispatch(BrowserIntent.LongPressItem(photo))
+            h.scope.advanceUntilIdle()
+            assertEquals(SelectionThumbnails.RESTORE, h.browser.state.value.selectionThumbnails)
+
+            h.browser.dispatch(BrowserIntent.SetThumbnailsHidden(listOf(photo), hidden = false))
+            h.scope.advanceUntilIdle()
+            assertNotNull(item("photo.png").thumbnailPath)
         } finally {
             h.close()
         }

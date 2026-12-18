@@ -135,6 +135,8 @@ data class BrowserState(
     val showItemIndex: Boolean = true,
     val density: DensityVariant = DensityVariant.COMFORTABLE,
     val thumbnailsEnabled: Boolean = true,
+    /** What the selection menu offers for thumbnails; null when no selected file has one to change. */
+    val selectionThumbnails: SelectionThumbnails? = null,
     val sortLabel: SortLabel = SortLabel.NAME_ASC,
     val searchOpen: Boolean = false,
     val searchQuery: String = "",
@@ -186,6 +188,9 @@ sealed interface ViewerRequest {
     ) : ViewerRequest
 }
 
+/** The selection menu's thumbnail action: some selected file still shows one, or all had theirs removed. */
+enum class SelectionThumbnails { REMOVE, RESTORE }
+
 sealed interface BrowserIntent {
     data class ActivateHost(val hostId: String) : BrowserIntent
     data class CloseSessionTab(val hostId: String) : BrowserIntent
@@ -211,6 +216,9 @@ sealed interface BrowserIntent {
     data object CycleGridColumns : BrowserIntent
     data object PinchZoomIn : BrowserIntent
     data object PinchZoomOut : BrowserIntent
+
+    /** Removes ([hidden]) or brings back the thumbnails of [paths]; the selection ends. */
+    data class SetThumbnailsHidden(val paths: List<String>, val hidden: Boolean) : BrowserIntent
 
     data object ToggleSelectionMode : BrowserIntent
     data object SelectAll : BrowserIntent

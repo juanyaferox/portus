@@ -25,6 +25,8 @@ data class SettingsState(
     val foldersFirst: Boolean = true,
     val density: DensityVariant = DensityVariant.COMFORTABLE,
     val thumbnailPolicy: ThumbnailPolicy = ThumbnailPolicy.WIFI_ONLY,
+    val imageThumbnails: Boolean = true,
+    val pdfThumbnails: Boolean = true,
     // Appearance
     val themeVariant: ThemeVariant = ThemeVariant.CARBON,
     val accent: AccentVariant = AccentVariant.EMERALD,
@@ -53,6 +55,8 @@ sealed interface SettingsIntent {
     data class SetFoldersFirst(val enabled: Boolean) : SettingsIntent
     data class SetDensity(val density: DensityVariant) : SettingsIntent
     data class SetThumbnailPolicy(val policy: ThumbnailPolicy) : SettingsIntent
+    data class SetImageThumbnails(val enabled: Boolean) : SettingsIntent
+    data class SetPdfThumbnails(val enabled: Boolean) : SettingsIntent
     data class SetThemeVariant(val variant: ThemeVariant) : SettingsIntent
     data class SetAccent(val accent: AccentVariant) : SettingsIntent
     data class SetInAppPreview(val enabled: Boolean) : SettingsIntent

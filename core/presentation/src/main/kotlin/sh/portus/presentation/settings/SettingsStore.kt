@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import sh.portus.domain.model.ConcurrentTransfers
 import sh.portus.domain.model.GridColumns
 import sh.portus.domain.model.LockGracePeriod
+import sh.portus.domain.model.ThumbnailKind
 import sh.portus.domain.port.inbound.ManagePreferencesUseCase
 import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.common.toDomain
@@ -47,6 +48,8 @@ class SettingsStore(
                     foldersFirst = prefs.foldersFirst,
                     density = prefs.cellDensity.toUi(),
                     thumbnailPolicy = prefs.thumbnailMode.toUi(),
+                    imageThumbnails = ThumbnailKind.IMAGE in prefs.thumbnailKinds,
+                    pdfThumbnails = ThumbnailKind.PDF in prefs.thumbnailKinds,
                     themeVariant = prefs.themeMode.toUi(),
                     accent = prefs.accentColor.toUi(),
                     inAppPreview = prefs.inAppPreview,
@@ -82,6 +85,8 @@ class SettingsStore(
                 is SettingsIntent.SetFoldersFirst -> managePreferences.setFoldersFirst(intent.enabled)
                 is SettingsIntent.SetDensity -> managePreferences.setCellDensity(intent.density.toDomain())
                 is SettingsIntent.SetThumbnailPolicy -> managePreferences.setThumbnailMode(intent.policy.toDomain())
+                is SettingsIntent.SetImageThumbnails -> managePreferences.setThumbnailKindShown(ThumbnailKind.IMAGE, intent.enabled)
+                is SettingsIntent.SetPdfThumbnails -> managePreferences.setThumbnailKindShown(ThumbnailKind.PDF, intent.enabled)
                 is SettingsIntent.SetThemeVariant -> managePreferences.setThemeMode(intent.variant.toDomain())
                 is SettingsIntent.SetAccent -> managePreferences.setAccentColor(intent.accent.toDomain())
                 is SettingsIntent.SetInAppPreview -> managePreferences.setInAppPreview(intent.enabled)
