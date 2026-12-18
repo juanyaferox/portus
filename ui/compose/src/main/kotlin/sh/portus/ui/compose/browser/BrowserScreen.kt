@@ -1,5 +1,8 @@
 package sh.portus.ui.compose.browser
 
+import sh.portus.designsystem.compose.components.PortusMenuDivider
+import sh.portus.designsystem.compose.components.PortusMenuItem
+import sh.portus.designsystem.compose.components.PortusMenu
 import sh.portus.designsystem.compose.components.CellHeader
 import sh.portus.designsystem.compose.components.DockClearance
 import sh.portus.designsystem.compose.components.PortusScreenSwitch
@@ -40,8 +43,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -387,10 +388,9 @@ private fun BrowserTopBar(
                     contentDescription = "Más acciones",
                     onClick = { moreOpen = true },
                 )
-                DropdownMenu(
+                PortusMenu(
                     expanded = moreOpen,
                     onDismissRequest = { moreOpen = false },
-                    containerColor = colors.surfaceElevated,
                 ) {
                     BrowserMenuAction("Nueva carpeta", PortusIcons.FolderPlus) {
                         moreOpen = false
@@ -423,9 +423,11 @@ private fun BrowserTopBar(
                         onIntent(BrowserIntent.OpenHostPicker)
                     }
                     state.activeHostId?.let { hostId ->
-                        DropdownMenuItem(
-                            text = { Text("Desconectar", color = colors.danger, fontWeight = FontWeight.SemiBold) },
-                            leadingIcon = { Icon(PortusIcons.Close, contentDescription = null, tint = colors.danger, modifier = Modifier.size(17.dp)) },
+                        PortusMenuDivider()
+                        PortusMenuItem(
+                            label = "Desconectar",
+                            icon = PortusIcons.Close,
+                            danger = true,
                             onClick = {
                                 moreOpen = false
                                 onIntent(BrowserIntent.CloseSessionTab(hostId))
@@ -440,12 +442,7 @@ private fun BrowserTopBar(
 
 @Composable
 private fun BrowserMenuAction(label: String, icon: ImageVector, onClick: () -> Unit) {
-    val colors = PortusThemeTokens.colors
-    DropdownMenuItem(
-        text = { Text(label, fontSize = 14.sp, color = colors.textPrimary) },
-        leadingIcon = { Icon(icon, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(17.dp)) },
-        onClick = onClick,
-    )
+    PortusMenuItem(label = label, icon = icon, onClick = onClick)
 }
 
 @Composable
@@ -697,27 +694,16 @@ private fun InstrumentControlStrip(
                             modifier = Modifier.size(12.dp),
                         )
                     }
-                    DropdownMenu(
+                    PortusMenu(
                         expanded = sortMenu,
                         onDismissRequest = { sortMenu = false },
-                        containerColor = colors.surfaceElevated,
+                        title = "ordenar por",
                     ) {
                         SortLabel.entries.forEach { option ->
                             val selected = option == state.sortLabel
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        option.fullLabel(),
-                                        fontSize = 13.5.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (selected) colors.accent else colors.textPrimary,
-                                    )
-                                },
-                                trailingIcon = if (selected) {
-                                    { Icon(PortusIcons.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp)) }
-                                } else {
-                                    null
-                                },
+                            PortusMenuItem(
+                                label = option.fullLabel(),
+                                selected = selected,
                                 onClick = {
                                     sortMenu = false
                                     onIntent(BrowserIntent.SelectSort(option))
@@ -999,10 +985,9 @@ fun BrowserSelectionActionBar(
                 onClick = { moreOpen = true },
                 modifier = Modifier.fillMaxWidth(),
             )
-            DropdownMenu(
+            PortusMenu(
                 expanded = moreOpen,
                 onDismissRequest = { moreOpen = false },
-                containerColor = colors.surfaceElevated,
             ) {
                 BrowserMenuAction(
                     label = if (selectedCount == 1) "Info y permisos" else "Permisos (chmod)",

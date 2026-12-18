@@ -1,5 +1,8 @@
 package sh.portus.ui.compose.viewer
 
+import sh.portus.designsystem.compose.components.PortusMenuDivider
+import sh.portus.designsystem.compose.components.PortusMenuItem
+import sh.portus.designsystem.compose.components.PortusMenu
 import sh.portus.designsystem.compose.components.PortusFileName
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -28,8 +31,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -184,10 +185,9 @@ private fun ViewerTopBar(
                 contentDescription = "Más acciones",
                 onClick = { menuOpen = true },
             )
-            DropdownMenu(
+            PortusMenu(
                 expanded = menuOpen,
                 onDismissRequest = { menuOpen = false },
-                containerColor = colors.surfaceElevated,
             ) {
                 if (content is ViewerContentUi.Text && !content.isBinary) {
                     MenuEntry("Números de línea", PortusIcons.Hash) { menuOpen = false; onIntent(ViewerIntent.ToggleLineNumbers) }
@@ -219,12 +219,7 @@ private fun ViewerTopBar(
 
 @Composable
 private fun MenuEntry(label: String, icon: ImageVector, onClick: () -> Unit) {
-    val colors = PortusThemeTokens.colors
-    DropdownMenuItem(
-        text = { Text(label, fontSize = 14.sp, color = colors.textPrimary) },
-        leadingIcon = { Icon(icon, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(17.dp)) },
-        onClick = onClick,
-    )
+    PortusMenuItem(label = label, icon = icon, onClick = onClick)
 }
 
 @Composable

@@ -1,5 +1,8 @@
 package sh.portus.ui.compose.hosts
 
+import sh.portus.designsystem.compose.components.PortusMenuDivider
+import sh.portus.designsystem.compose.components.PortusMenuItem
+import sh.portus.designsystem.compose.components.PortusMenu
 import sh.portus.designsystem.compose.components.DockClearance
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -29,8 +32,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -393,25 +394,16 @@ private fun HostModuleWidget(
                                 modifier = Modifier.size(16.dp),
                             )
                         }
-                        DropdownMenu(
+                        PortusMenu(
                             expanded = menuOpen,
                             onDismissRequest = { menuOpen = false },
-                            containerColor = colors.surfaceElevated,
                         ) {
                             if (onDisconnect != null) {
-                                DropdownMenuItem(
-                                    text = { Text("Desconectar", color = colors.textPrimary) },
-                                    onClick = { menuOpen = false; onDisconnect() },
-                                )
+                                PortusMenuItem(label = "Desconectar", icon = PortusIcons.Close, onClick = { menuOpen = false; onDisconnect() })
                             }
-                            DropdownMenuItem(
-                                text = { Text("Editar", color = colors.textPrimary) },
-                                onClick = { menuOpen = false; onEdit() },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Borrar", color = colors.danger, fontWeight = FontWeight.SemiBold) },
-                                onClick = { menuOpen = false; onDelete() },
-                            )
+                            PortusMenuItem(label = "Editar", icon = PortusIcons.Edit, onClick = { menuOpen = false; onEdit() })
+                            PortusMenuDivider()
+                            PortusMenuItem(label = "Borrar", icon = PortusIcons.Trash, danger = true, onClick = { menuOpen = false; onDelete() })
                         }
                     }
                 }
