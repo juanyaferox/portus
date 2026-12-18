@@ -24,4 +24,5 @@ include(":adapters:sftp-jsch")
 include(":adapters:database-room")
 include(":adapters:prefs-datastore")
 include(":adapters:crypto-keystore")
+include(":adapters:network-android")
 
