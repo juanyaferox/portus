@@ -1,5 +1,6 @@
 package sh.portus.ui.compose.lock
 
+import sh.portus.designsystem.compose.components.portusBackdrop
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -45,7 +46,6 @@ fun LockScreen(
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
     val dot = PortusThemeTokens.dot
-    val gridDotColor = colors.textPrimary.copy(alpha = if (colors.isDark) 0.06f else 0.08f)
 
     BackHandler(onBack = onExitApp)
     LaunchedEffect(Unit) { onUnlockRequest() }
@@ -53,8 +53,7 @@ fun LockScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.canvas)
-            .dotMatrixBackground(color = gridDotColor)
+            .portusBackdrop()
             // Swallow every touch so nothing behind the lock can be used.
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
     ) {

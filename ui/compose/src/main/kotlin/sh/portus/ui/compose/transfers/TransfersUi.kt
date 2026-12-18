@@ -1,5 +1,6 @@
 package sh.portus.ui.compose.transfers
 
+import sh.portus.designsystem.compose.components.portusBackdrop
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -133,7 +134,7 @@ fun TransfersSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.canvas)
+            .portusBackdrop()
             .navigationBarsPadding()
             .padding(top = 14.dp, bottom = 22.dp),
     ) {
@@ -174,14 +175,12 @@ fun TransfersSheetContent(
 
         if (hasActiveOrPaused) {
             val pct = ((state.summaryProgress ?: 0f) * 100f).toInt().coerceIn(0, 100)
-            val gridDotColor = colors.textPrimary.copy(alpha = if (colors.isDark) 0.07f else 0.09f)
 
             // Giant dot-matrix percentage hero
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 8.dp)
-                    .dotMatrixBackground(color = gridDotColor)
                     .padding(horizontal = 20.dp, vertical = 14.dp),
             ) {
                 Row(verticalAlignment = Alignment.Bottom) {

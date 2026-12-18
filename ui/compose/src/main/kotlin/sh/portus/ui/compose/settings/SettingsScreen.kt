@@ -66,12 +66,9 @@ fun SettingsScreen(
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
     val dot = PortusThemeTokens.dot
-    val gridDotColor = colors.textPrimary.copy(alpha = if (colors.isDark) 0.06f else 0.08f)
 
     Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.canvas),
+        modifier = modifier.fillMaxSize(),
     ) {
         LazyColumn(
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 128.dp),
@@ -84,7 +81,6 @@ fun SettingsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .dotMatrixBackground(color = gridDotColor)
                         .padding(horizontal = 6.dp, vertical = 14.dp),
                 ) {
                     PortusMicroLabel(text = "configuración del sistema", color = colors.textDim)

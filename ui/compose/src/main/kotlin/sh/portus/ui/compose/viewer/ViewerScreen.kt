@@ -100,9 +100,7 @@ fun ViewerScreen(
     BackHandler { onIntent(ViewerIntent.Close) }
 
     Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.canvas),
+        modifier = modifier.fillMaxSize(),
     ) {
         ViewerTopBar(content = content, onIntent = onIntent)
         PortusDottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
@@ -126,7 +124,6 @@ private fun ViewerTopBar(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.canvas)
             .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
         PortusCircleButton(
@@ -252,7 +249,6 @@ private fun TextViewerBody(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .background(colors.canvas)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             OutlinedTextField(

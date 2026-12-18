@@ -96,9 +96,7 @@ fun HostsScreen(
     var bookmarkToDelete by remember { mutableStateOf<BookmarkChipUi?>(null) }
 
     Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.canvas),
+        modifier = modifier.fillMaxSize(),
     ) {
         // Brand wordmark + circular add trigger
         Row(
@@ -291,14 +289,12 @@ private fun HostsStatsHero(
 ) {
     val colors = PortusThemeTokens.colors
     val dot = PortusThemeTokens.dot
-    val gridDotColor = colors.textPrimary.copy(alpha = if (colors.isDark) 0.07f else 0.09f)
 
     Row(
         horizontalArrangement = Arrangement.spacedBy(28.dp),
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 6.dp)
-            .dotMatrixBackground(color = gridDotColor)
             .padding(horizontal = 20.dp, vertical = 14.dp),
     ) {
         Column {

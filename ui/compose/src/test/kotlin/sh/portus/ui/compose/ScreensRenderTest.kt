@@ -1,5 +1,6 @@
 package sh.portus.ui.compose
 
+import sh.portus.designsystem.compose.components.portusBackdrop
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
@@ -101,7 +102,7 @@ class ScreensRenderTest {
             val baseDensity = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, fontScale)) {
                 PortusTheme(style = style, accent = PortusAccent.EMERALD) {
-                    Box(Modifier.fillMaxSize()) { content() }
+                    Box(Modifier.fillMaxSize().portusBackdrop()) { content() }
                 }
             }
         }

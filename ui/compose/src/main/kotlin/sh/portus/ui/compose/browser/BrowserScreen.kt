@@ -119,7 +119,7 @@ fun BrowserScreen(
     val mono = PortusThemeTokens.mono
 
     if (!state.hasActiveSession) {
-        Column(modifier = modifier.fillMaxSize().background(colors.canvas)) {
+        Column(modifier = modifier.fillMaxSize()) {
             transfers.pendingShare?.let { pending ->
                 PendingShareBanner(
                     pending = pending,
@@ -144,9 +144,7 @@ fun BrowserScreen(
     }
 
     Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.canvas),
+        modifier = modifier.fillMaxSize(),
     ) {
         // One header for both modes: selection only swaps the title and the control strip's
         // contents in place, so nothing below moves.

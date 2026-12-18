@@ -1,5 +1,6 @@
 package sh.portus.designsystem.compose.components
 
+import androidx.compose.ui.composed
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -98,6 +99,17 @@ fun PortusVerticalDottedDivider(
 }
 
 /** Faint dot-matrix grid painted behind large Doto numeric panels. */
+/**
+ * The one backdrop every Portus screen sits on: the palette's canvas plus a faint dot grid that
+ * stays put while content scrolls over it. Paint it once per layer (app root, overlays, sheets);
+ * screens themselves stay transparent so navigating never changes the background.
+ */
+fun Modifier.portusBackdrop(): Modifier = composed {
+    val colors = PortusThemeTokens.colors
+    background(colors.canvas)
+        .dotMatrixBackground(color = colors.textPrimary.copy(alpha = if (colors.isDark) 0.06f else 0.08f))
+}
+
 fun Modifier.dotMatrixBackground(
     color: Color,
     dotRadius: Dp = 1.dp,

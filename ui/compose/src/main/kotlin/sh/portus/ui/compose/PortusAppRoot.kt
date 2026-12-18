@@ -1,5 +1,10 @@
 package sh.portus.ui.compose
 
+import androidx.compose.ui.graphics.toArgb
+import android.graphics.drawable.ColorDrawable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalView
+import sh.portus.designsystem.compose.components.portusBackdrop
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -313,10 +318,16 @@ fun PortusAppRoot(
         val inSelection = activeTab == PortusTab.BROWSER && browserState.selectionMode
         val showUploadOrb = activeTab == PortusTab.BROWSER && browserState.hasActiveSession && !inSelection
 
+        // The palette's canvas also paints the window, so a light palette opens without a dark flash.
+        val view = LocalView.current
+        SideEffect {
+            view.context.findActivity()?.window?.setBackgroundDrawable(ColorDrawable(colors.canvas.toArgb()))
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(colors.canvas),
+                .portusBackdrop(),
         ) {
             Box(
                 modifier = Modifier
@@ -394,7 +405,7 @@ fun PortusAppRoot(
                     scrollRequests = viewerScrollRequests,
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(colors.canvas)
+                        .portusBackdrop()
                         .windowInsetsPadding(WindowInsets.systemBars),
                 )
             }
