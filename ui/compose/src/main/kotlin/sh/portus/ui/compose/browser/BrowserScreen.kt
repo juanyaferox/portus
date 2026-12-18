@@ -24,7 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items as lazyListItems
 import androidx.compose.foundation.lazy.itemsIndexed as lazyListItemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -87,6 +87,7 @@ import sh.portus.presentation.browser.BrowserState
 import sh.portus.presentation.browser.ChmodEditorUi
 import sh.portus.presentation.browser.ClipboardMode
 import sh.portus.presentation.browser.FileItemUi
+import sh.portus.presentation.common.FileVisualKind
 import sh.portus.presentation.browser.HostPickUi
 import sh.portus.presentation.common.SortLabel
 import sh.portus.presentation.common.countLabel
@@ -99,7 +100,6 @@ import sh.portus.ui.compose.common.hostAccentColor
 import sh.portus.ui.compose.common.rememberThumbnail
 import sh.portus.ui.compose.common.toSpanishText
 import sh.portus.ui.compose.common.toTileDensity
-import sh.portus.ui.compose.common.toTileKind
 import sh.portus.ui.compose.transfers.PendingShareBanner
 import sh.portus.ui.compose.transfers.TransferStrip
 
@@ -831,15 +831,7 @@ private fun InstrumentFileList(state: BrowserState, onIntent: (BrowserIntent) ->
         lazyListItemsIndexed(state.items, key = { _, item -> item.path }) { idx, item ->
             val thumbnail by rememberThumbnail(item.thumbnailPath)
             val prevSelected = idx > 0 && state.items[idx - 1].isSelected
-            val dateText = formatCompactDate(item.modifiedAtEpochMillis)
-            val metaText = buildList {
-                if (item.isDirectory) {
-                    if (state.showPermissions && item.octalPermissions.isNotBlank()) add(item.octalPermissions)
-                } else {
-                    if (state.showSize && item.sizeFormatted.isNotBlank()) add(item.sizeFormatted)
-                }
-                if (dateText.isNotBlank()) add(dateText)
-            }.joinToString(" · ").ifBlank { null }
+            val metaText = fileMetaText(item, state, withDate = true)
 
             PortusFileRow(
                 index = idx + 1,
@@ -862,53 +854,52 @@ private fun InstrumentFileList(state: BrowserState, onIntent: (BrowserIntent) ->
 
 @Composable
 private fun FileGrid(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
-    val hGap = when (state.gridColumns) {
-        2, 3 -> 10.dp
-        4 -> 8.dp
-        else -> 6.dp
-    }
+    val gap = if (state.gridColumns <= 3) 8.dp else 6.dp
     val tileDensity = state.density.toTileDensity()
     LazyVerticalGrid(
         columns = GridCells.Fixed(state.gridColumns),
         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 128.dp),
-        horizontalArrangement = Arrangement.spacedBy(hGap),
-        verticalArrangement = Arrangement.spacedBy(if (tileDensity == TileDensity.COMPACT) 6.dp else 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(gap),
+        verticalArrangement = Arrangement.spacedBy(if (tileDensity == TileDensity.COMPACT) gap else gap + 4.dp),
         modifier = Modifier
             .fillMaxSize()
             .navigationBarsPadding(),
     ) {
-        items(state.items, key = { it.path }) { item ->
-            val metaLine = when {
-                state.gridColumns <= 3 -> listOfNotNull(
-                    item.sizeFormatted.takeIf { state.showSize },
-                    item.octalPermissions.takeIf { state.showPermissions },
-                ).joinToString(" · ").ifBlank { null }
-                state.gridColumns == 4 -> item.sizeFormatted.takeIf { state.showSize }
-                else -> null
-            }
+        itemsIndexed(state.items, key = { _, item -> item.path }) { idx, item ->
             val thumbnail by rememberThumbnail(item.thumbnailPath)
-            val keepBadgeOverThumbnail = item.extensionBadge == "PDF"
+            // A photo shows what it is; a PDF page looks like any document, so it keeps its tag.
+            val keepLabelOverThumbnail = item.extensionBadge == "PDF"
             PortusFileTile(
-                displayName = item.displayName,
-                metaLine = metaLine,
-                kind = item.kind.toTileKind(),
-                extensionBadge = item.extensionBadge.takeIf {
-                    state.showExtensionBadge && (thumbnail == null || keepBadgeOverThumbnail)
-                },
+                index = idx + 1,
+                fullName = item.fullName,
+                isDirectory = item.isDirectory,
                 isSymlink = item.isSymlink,
                 isHidden = item.isHidden,
+                typeLabel = item.extensionBadge.takeIf {
+                    state.showExtensionBadge && (thumbnail == null || keepLabelOverThumbnail)
+                },
+                metaText = fileMetaText(item, state, withDate = state.gridColumns <= 3),
                 columns = state.gridColumns,
-                selectionMode = state.selectionMode,
                 isSelected = item.isSelected,
                 onClick = { onIntent(BrowserIntent.ClickItem(item.path)) },
                 onLongClick = { onIntent(BrowserIntent.LongPressItem(item.path)) },
                 thumbnail = thumbnail,
-                density = tileDensity,
+                thumbnailFromTop = item.kind == FileVisualKind.DOCUMENT,
                 modifier = Modifier.animateItem(),
             )
         }
     }
 }
+
+/** Folders show their mode, files their size; then the date when there is room. */
+private fun fileMetaText(item: FileItemUi, state: BrowserState, withDate: Boolean): String? = buildList {
+    if (item.isDirectory) {
+        if (state.showPermissions && item.octalPermissions.isNotBlank()) add(item.octalPermissions)
+    } else if (state.showSize && item.sizeFormatted.isNotBlank()) {
+        add(item.sizeFormatted)
+    }
+    if (withDate) formatCompactDate(item.modifiedAtEpochMillis).takeIf { it.isNotBlank() }?.let(::add)
+}.joinToString(" · ").ifBlank { null }
 
 @Composable
 private fun EmptyFolder(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {

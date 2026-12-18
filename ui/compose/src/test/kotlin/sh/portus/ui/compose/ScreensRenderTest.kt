@@ -204,6 +204,10 @@ class ScreensRenderTest {
         compose.onNodeWithText("docker-compose.yml").assertExists()
         compose.onNodeWithText("Subir aquí").assertExists()
         compose.onNodeWithText("4 COL").assertExists()
+        // Grid cells read like list rows: an index, and folders show their mode, not "DIR".
+        compose.onNodeWithText("01").assertExists()
+        compose.onAllNodesWithText("DIR").assertCountEquals(0)
+        compose.onAllNodesWithText("755").assertCountEquals(3)
     }
 
     @Test
@@ -294,6 +298,25 @@ class ScreensRenderTest {
     }
 
     @Test
+    fun browserDenseGridKeepsOnlyGlyphAndName() {
+        render("browser-grid-6col") {
+            BrowserScreen(
+                state = sampleBrowser(columns = 6),
+                transfers = TransfersState(),
+                onIntent = {},
+                onTransfersIntent = {},
+                onGoToHosts = {},
+                onPickFilesToUpload = {},
+            )
+        }
+        compose.onNodeWithText("6 COL").assertExists()
+        compose.onNodeWithText("docker-compose.yml").assertExists()
+        // At six columns a cell has room for its glyph and name only: no index, no metadata.
+        compose.onAllNodesWithText("01").assertCountEquals(0)
+        compose.onAllNodesWithText("755").assertCountEquals(0)
+    }
+
+    @Test
     fun browserTwoColumnsInSelectionModeLight() {
         render("browser-2col-selection-light", style = PortusThemeStyle.LIGHT) {
             BrowserScreen(
@@ -311,7 +334,9 @@ class ScreensRenderTest {
                 onPickFilesToUpload = {},
             )
         }
-        compose.onNodeWithText("01").assertIsDisplayed()
+        // "01" is both the selection counter and the first cell's index.
+        compose.onAllNodesWithText("01").assertCountEquals(2)
+        compose.onNodeWithContentDescription("Seleccionado").assertExists()
         compose.onNodeWithText("TODO").assertIsDisplayed()
         compose.onNodeWithContentDescription("Salir de la selección").assertExists()
     }

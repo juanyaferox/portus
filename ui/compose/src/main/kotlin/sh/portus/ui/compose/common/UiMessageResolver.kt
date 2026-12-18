@@ -1,13 +1,11 @@
 package sh.portus.ui.compose.common
 
-import sh.portus.designsystem.compose.components.FileTileKind
 import sh.portus.designsystem.compose.components.TileDensity
 import sh.portus.designsystem.compose.theme.PortusAccent
 import sh.portus.designsystem.compose.theme.PortusThemeStyle
 import sh.portus.presentation.common.AccentVariant
 import sh.portus.presentation.common.DensityVariant
 import sh.portus.presentation.common.ErrorKind
-import sh.portus.presentation.common.FileVisualKind
 import sh.portus.presentation.common.SortLabel
 import sh.portus.presentation.common.ThemeVariant
 import sh.portus.presentation.common.ThumbnailPolicy
@@ -33,21 +31,6 @@ fun DensityVariant.toTileDensity(): TileDensity = when (this) {
     DensityVariant.COMPACT -> TileDensity.COMPACT
     DensityVariant.COMFORTABLE -> TileDensity.COMFORTABLE
     DensityVariant.SPACIOUS -> TileDensity.SPACIOUS
-}
-
-fun FileVisualKind.toTileKind(): FileTileKind = when (this) {
-    FileVisualKind.FOLDER -> FileTileKind.FOLDER
-    FileVisualKind.CODE -> FileTileKind.CODE
-    FileVisualKind.CONFIG -> FileTileKind.CONFIG
-    FileVisualKind.EXECUTABLE -> FileTileKind.EXECUTABLE
-    FileVisualKind.SECRET -> FileTileKind.SECRET
-    FileVisualKind.ARCHIVE -> FileTileKind.ARCHIVE
-    FileVisualKind.IMAGE -> FileTileKind.IMAGE
-    FileVisualKind.AUDIO -> FileTileKind.AUDIO
-    FileVisualKind.VIDEO -> FileTileKind.VIDEO
-    FileVisualKind.DOCUMENT -> FileTileKind.DOCUMENT
-    FileVisualKind.LOG -> FileTileKind.LOG
-    FileVisualKind.BINARY -> FileTileKind.BINARY
 }
 
 fun SortLabel.compactLabel(): String = when (this) {
