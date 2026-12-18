@@ -57,6 +57,25 @@ fun PortusProgressBar(
  * clipped chip or pill reads as "scroll for more" instead of a layout bug. Apply it before
  * `horizontalScroll(state)` so it works in viewport coordinates.
  */
+/**
+ * Dissolves scrolled content over the top [edge] of a list or grid, so rows and cells fade out
+ * before they reach whatever divides them from the header above. Only while scrolled.
+ */
+fun Modifier.topFadingEdge(state: androidx.compose.foundation.gestures.ScrollableState, edge: Dp = 28.dp): Modifier = this
+    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        val height = edge.toPx().coerceAtMost(size.height / 3f)
+        if (height > 0f && state.canScrollBackward) {
+            drawRect(
+                brush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black), startY = 0f, endY = height),
+                topLeft = Offset.Zero,
+                size = Size(size.width, height),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+    }
+
 fun Modifier.horizontalFadingEdges(state: ScrollState, edge: Dp = 20.dp): Modifier = this
     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
     .drawWithContent {

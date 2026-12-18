@@ -1,5 +1,8 @@
 package sh.portus.ui.compose.browser
 
+import sh.portus.designsystem.compose.components.topFadingEdge
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
@@ -805,11 +808,14 @@ private fun sortControlParts(sort: SortLabel): Pair<String, Boolean> = when (sor
 @Composable
 private fun InstrumentFileList(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
     val tileDensity = state.density.toTileDensity()
+    val listState = rememberLazyListState()
     LazyColumn(
+        state = listState,
         contentPadding = PaddingValues(top = 4.dp, bottom = 128.dp),
         modifier = Modifier
             .fillMaxSize()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .topFadingEdge(listState),
     ) {
         lazyListItemsIndexed(state.items, key = { _, item -> item.path }) { idx, item ->
             val thumbnail by rememberThumbnail(item.thumbnailPath)
@@ -839,14 +845,17 @@ private fun InstrumentFileList(state: BrowserState, onIntent: (BrowserIntent) ->
 private fun FileGrid(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
     val gap = if (state.gridColumns <= 3) 8.dp else 6.dp
     val tileDensity = state.density.toTileDensity()
+    val gridState = rememberLazyGridState()
     LazyVerticalGrid(
+        state = gridState,
         columns = GridCells.Fixed(state.gridColumns),
         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 128.dp),
         horizontalArrangement = Arrangement.spacedBy(gap),
         verticalArrangement = Arrangement.spacedBy(if (tileDensity == TileDensity.COMPACT) gap else gap + 4.dp),
         modifier = Modifier
             .fillMaxSize()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .topFadingEdge(gridState),
     ) {
         itemsIndexed(state.items, key = { _, item -> item.path }) { idx, item ->
             val thumbnail by rememberThumbnail(item.thumbnailPath)

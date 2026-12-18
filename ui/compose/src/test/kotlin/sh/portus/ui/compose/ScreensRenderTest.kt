@@ -20,7 +20,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -109,6 +111,10 @@ class ScreensRenderTest {
         }
         compose.mainClock.advanceTimeBy(1_500)
         compose.waitForIdle()
+        capture(name)
+    }
+
+    private fun capture(name: String) {
         val root = compose.activity.window.decorView
         val bitmap = Bitmap.createBitmap(root.width.coerceAtLeast(1), root.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
         root.draw(Canvas(bitmap))
@@ -420,6 +426,25 @@ class ScreensRenderTest {
         compose.onNodeWithText("SELECCIONADO").assertIsDisplayed()
         compose.onNodeWithText("TODO").assertIsDisplayed()
         compose.onNodeWithContentDescription("Salir de la selección").assertIsDisplayed()
+    }
+
+    @Test
+    fun scrolledGridDissolvesBeforeTheControlStrip() {
+        render("browser-grid-scrolled") {
+            BrowserScreen(
+                state = sampleBrowser(columns = 3),
+                transfers = TransfersState(),
+                onIntent = {},
+                onTransfersIntent = {},
+                onGoToHosts = {},
+                onPickFilesToUpload = {},
+            )
+        }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(4)
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        capture("browser-grid-scrolled")
+        compose.onNodeWithText("3 COL").assertIsDisplayed()
     }
 
     @Test
