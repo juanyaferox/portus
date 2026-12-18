@@ -101,30 +101,44 @@ fun PortusVerticalDottedDivider(
     }
 }
 
-/** Faint dot-matrix grid painted behind large Doto numeric panels. */
 /**
  * The one backdrop every Portus screen sits on: the palette's canvas plus a faint dot grid that
- * stays put while content scrolls over it. Paint it once per layer (app root, overlays, sheets);
- * screens themselves stay transparent so navigating never changes the background.
+ * stays put while content scrolls over it, fading out between [fadeFrom] and [fadeTo] (fractions
+ * of the height). Paint it once per layer (app root, overlays, sheets); screens themselves stay
+ * transparent so navigating never changes the background.
  */
-fun Modifier.portusBackdrop(): Modifier = composed {
+fun Modifier.portusBackdrop(fadeFrom: Float = 0f, fadeTo: Float = 0.5f): Modifier = composed {
     val colors = PortusThemeTokens.colors
-    background(colors.canvas)
-        .dotMatrixBackground(color = colors.textPrimary.copy(alpha = if (colors.isDark) 0.06f else 0.08f))
+    background(colors.canvas).dotMatrixBackground(
+        color = colors.textPrimary.copy(alpha = if (colors.isDark) 0.06f else 0.08f),
+        fadeFrom = fadeFrom,
+        fadeTo = fadeTo,
+    )
 }
 
+/** Faint dot-matrix grid; rows fade out linearly from [fadeFrom] to [fadeTo] of the height. */
 fun Modifier.dotMatrixBackground(
     color: Color,
     dotRadius: Dp = 1.dp,
     pitch: Dp = 10.dp,
+    fadeFrom: Float = 1f,
+    fadeTo: Float = 1f,
 ): Modifier = drawBehind {
     val r = dotRadius.toPx()
     val step = pitch.toPx().coerceAtLeast(r * 2f + 1f)
+    val start = size.height * fadeFrom
+    val end = size.height * fadeTo
     var y = step / 2f
     while (y < size.height) {
+        val alpha = when {
+            y <= start -> 1f
+            y >= end -> 0f
+            else -> 1f - (y - start) / (end - start)
+        }
+        if (alpha <= 0f) break
         var x = step / 2f
         while (x < size.width) {
-            drawCircle(color = color, radius = r, center = Offset(x, y))
+            drawCircle(color = color.copy(alpha = color.alpha * alpha), radius = r, center = Offset(x, y))
             x += step
         }
         y += step
