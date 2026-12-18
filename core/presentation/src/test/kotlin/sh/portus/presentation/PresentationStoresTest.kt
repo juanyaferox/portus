@@ -1,0 +1,435 @@
+package sh.portus.presentation
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import sh.portus.domain.contract.FakeBookmarkRepository
+import sh.portus.domain.contract.FakeClock
+import sh.portus.domain.contract.FakeHostRepository
+import sh.portus.domain.contract.FakeKnownHostRepository
+import sh.portus.domain.contract.FakeLocalFileGateway
+import sh.portus.domain.contract.FakePreferencesRepository
+import sh.portus.domain.contract.FakeSecretVault
+import sh.portus.domain.contract.FakeSftpEngine
+import sh.portus.domain.contract.FakeSftpSession
+import sh.portus.domain.contract.SequentialIdGenerator
+import sh.portus.domain.contract.TestDispatcherProvider
+import sh.portus.domain.model.HostAddress
+import sh.portus.domain.model.HostKeyFingerprint
+import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.PosixPermissions
+import sh.portus.domain.model.RemotePath
+import sh.portus.domain.port.inbound.AuthInput
+import sh.portus.domain.port.inbound.SaveHostRequest
+import sh.portus.domain.port.outbound.HostReachabilityProbe
+import sh.portus.domain.service.BrowseRemoteService
+import sh.portus.domain.service.ManageHostsService
+import sh.portus.domain.service.ManagePreferencesService
+import sh.portus.domain.service.ManageSessionsService
+import sh.portus.domain.service.MutateRemoteNodeService
+import sh.portus.domain.service.SessionCoordinator
+import sh.portus.domain.service.TransferRemoteFileService
+import sh.portus.presentation.browser.BrowserEffect
+import sh.portus.presentation.browser.BrowserIntent
+import sh.portus.presentation.browser.BrowserStore
+import sh.portus.presentation.browser.ClipboardMode
+import sh.portus.presentation.browser.ViewerRequest
+import sh.portus.presentation.transfers.TransferStatusUi
+import sh.portus.presentation.transfers.TransfersIntent
+import sh.portus.presentation.transfers.TransfersStore
+import sh.portus.presentation.common.ThemeVariant
+import sh.portus.presentation.hosts.HostsEffect
+import sh.portus.presentation.hosts.HostsIntent
+import sh.portus.presentation.hosts.HostsStore
+import sh.portus.presentation.settings.SettingsIntent
+import sh.portus.presentation.settings.SettingsStore
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PresentationStoresTest {
+
+    private class Harness(
+        testScope: TestScope,
+        reachabilityProbe: HostReachabilityProbe = HostReachabilityProbe { _, _ -> true },
+    ) {
+        val dispatcher = StandardTestDispatcher(testScope.testScheduler)
+        val storeScope = TestScope(dispatcher)
+        val bookmarks = FakeBookmarkRepository()
+        val hosts = FakeHostRepository(bookmarks)
+        val knownHosts = FakeKnownHostRepository()
+        val prefs = FakePreferencesRepository()
+        val vault = FakeSecretVault()
+        val localFiles = FakeLocalFileGateway()
+
+        val fsNodes = linkedMapOf(
+            RemotePath.ROOT to FakeSftpSession.dirNode(RemotePath.ROOT),
+            RemotePath.of("/srv") to FakeSftpSession.dirNode(RemotePath.of("/srv")),
+            RemotePath.of("/srv/conf.d") to FakeSftpSession.dirNode(RemotePath.of("/srv/conf.d")),
+            RemotePath.of("/srv/nginx.conf") to FakeSftpSession.fileNode(
+                RemotePath.of("/srv/nginx.conf"),
+                sizeBytes = 3400,
+                mode = PosixPermissions.fromOctal("644")!!,
+            ),
+            RemotePath.of("/srv/.env") to FakeSftpSession.fileNode(
+                RemotePath.of("/srv/.env"),
+                sizeBytes = 412,
+                mode = PosixPermissions.fromOctal("600")!!,
+            ),
+        )
+
+        val engine = FakeSftpEngine(
+            expectedPassword = "linux-pass",
+            sessionFactory = { FakeSftpSession(RemotePath.of("/srv"), fsNodes) },
+        )
+
+        val coordinator = SessionCoordinator(
+            engine, hosts, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher), reachabilityProbe,
+        )
+        val manageHosts = ManageHostsService(hosts, bookmarks, vault, coordinator, SequentialIdGenerator())
+        val manageSessions = ManageSessionsService(coordinator)
+        val browseRemote = BrowseRemoteService(coordinator)
+        val mutateRemote = MutateRemoteNodeService(coordinator)
+        val transferRemote = TransferRemoteFileService(
+            coordinator = coordinator,
+            localFileGateway = localFiles,
+            clock = FakeClock(),
+            idGenerator = SequentialIdGenerator("tx"),
+            dispatchers = TestDispatcherProvider(dispatcher),
+            managerScope = storeScope,
+        )
+        val managePrefs = ManagePreferencesService(prefs, knownHosts)
+
+        val hostsStore = HostsStore(manageHosts, manageSessions, storeScope, transferRemote)
+        val browserStore = BrowserStore(
+            manageSessions, manageHosts, browseRemote, mutateRemote, transferRemote, managePrefs, storeScope,
+        )
+        val transfersStore = TransfersStore(transferRemote, managePrefs, storeScope)
+        val settingsStore = SettingsStore(managePrefs, storeScope)
+
+        fun close() {
+            storeScope.cancel()
+        }
+    }
+
+    @Test
+    fun `End-to-end headless MVP flow - host save, TOFU accept, 4-col browse, pinch zoom, chmod and clipboard move`() = runTest {
+        val h = Harness(this)
+        try {
+            h.storeScope.advanceUntilIdle()
+
+            // 1. Add VPN Linux host via HostsStore
+            h.hostsStore.dispatch(HostsIntent.OpenNewHost)
+            h.hostsStore.dispatch(HostsIntent.UpdateName("prod-eu-01"))
+            h.hostsStore.dispatch(HostsIntent.UpdateHost("10.8.0.14"))
+            h.hostsStore.dispatch(HostsIntent.UpdatePort("22"))
+            h.hostsStore.dispatch(HostsIntent.UpdateUsername("ferox"))
+            h.hostsStore.dispatch(HostsIntent.UpdatePassword("linux-pass"))
+            h.hostsStore.dispatch(HostsIntent.UpdateInitialPath("/srv"))
+            h.hostsStore.dispatch(HostsIntent.SaveEditor(connectAfterSave = true))
+            h.storeScope.advanceUntilIdle()
+
+            // TOFU prompt must appear on first connection
+            assertNotNull(h.hostsStore.state.value.tofuPrompt)
+            assertFalse(h.hostsStore.state.value.tofuPrompt!!.isKeyChanged)
+
+            // Accept TOFU -> connects and populates BrowserStore automatically
+            h.hostsStore.dispatch(HostsIntent.AcceptTofuAndConnect)
+            h.storeScope.advanceUntilIdle()
+
+            assertNull(h.hostsStore.state.value.tofuPrompt)
+            assertEquals(1, h.hostsStore.state.value.activeSessionCount)
+
+            val browserState = h.browserStore.state.value
+            assertEquals(1, browserState.gridColumns)
+            assertEquals("/srv", browserState.currentPath)
+            assertEquals(listOf("conf.d", ".env", "nginx.conf"), browserState.items.map { it.fullName })
+
+            // 2. Customize grid columns via pinch zoom & direct selection
+            h.browserStore.dispatch(BrowserIntent.PinchZoomOut)
+            h.storeScope.advanceUntilIdle()
+            assertEquals(2, h.browserStore.state.value.gridColumns)
+            assertEquals(2, h.settingsStore.state.value.gridColumns)
+
+            h.settingsStore.dispatch(SettingsIntent.SetThemeVariant(ThemeVariant.OLED))
+            h.settingsStore.dispatch(SettingsIntent.SetShowDotfiles(false))
+            h.storeScope.advanceUntilIdle()
+            assertEquals(ThemeVariant.OLED, h.settingsStore.state.value.themeVariant)
+            assertEquals(listOf("conf.d", "nginx.conf"), h.browserStore.state.value.items.map { it.fullName })
+            assertEquals(1, h.browserStore.state.value.hiddenCount)
+
+            // 3. Single tap on a text file OPENS it in the integrated viewer (NO chmod inspector, no download)
+            val collectedEffects = mutableListOf<BrowserEffect>()
+            val effectJob = h.storeScope.launch { h.browserStore.effects.collect { collectedEffects += it } }
+
+            h.browserStore.dispatch(BrowserIntent.ClickItem("/srv/nginx.conf"))
+            h.storeScope.advanceUntilIdle()
+            assertNull(h.browserStore.state.value.inspector, "Tap on file must open it, not show chmod")
+            val viewerEffect = collectedEffects.filterIsInstance<BrowserEffect.OpenViewer>().single()
+            assertEquals(ViewerRequest.Text(viewerEffect.request.hostId, "/srv/nginx.conf", "nginx.conf", 3400), viewerEffect.request)
+            assertTrue(h.localFiles.cachedFiles.isEmpty(), "text previews are streamed, never cached as files")
+
+            // 4. Long-press activates selection -> Simultaneous downloads of multiple files work together
+            h.browserStore.dispatch(BrowserIntent.LongPressItem("/srv/nginx.conf"))
+            assertTrue(h.browserStore.state.value.selectionMode)
+            assertEquals(1, h.browserStore.state.value.selectedCount)
+
+            h.browserStore.dispatch(BrowserIntent.DownloadPaths(listOf("/srv/nginx.conf", "/srv/.env")))
+            h.storeScope.advanceUntilIdle()
+            assertTrue("nginx.conf" in h.localFiles.downloadedFiles)
+            assertTrue(".env" in h.localFiles.downloadedFiles)
+            assertFalse(h.browserStore.state.value.selectionMode)
+            assertEquals(2, h.transfersStore.state.value.items.count { it.status == TransferStatusUi.COMPLETED })
+
+            // Clear finished transfers cleans queue
+            h.transfersStore.dispatch(TransfersIntent.ClearFinished)
+            h.storeScope.advanceUntilIdle()
+            assertTrue(h.transfersStore.state.value.items.isEmpty())
+
+            // 5. Chmod still works explicitly from long-press selection bar
+            h.browserStore.dispatch(BrowserIntent.LongPressItem("/srv/nginx.conf"))
+            h.browserStore.dispatch(BrowserIntent.OpenChmodBatch(listOf("/srv/nginx.conf")))
+            h.storeScope.advanceUntilIdle()
+            val insp = h.browserStore.state.value.inspector!!
+            assertEquals("0644", insp.octalDisplay)
+
+            h.browserStore.dispatch(BrowserIntent.ToggleChmodBit(scopeRow = 0, permCol = 2))
+            assertEquals("0744", h.browserStore.state.value.inspector!!.octalDisplay)
+
+            h.browserStore.dispatch(BrowserIntent.ApplyChmod)
+            h.storeScope.advanceUntilIdle()
+            assertNull(h.browserStore.state.value.inspector)
+            assertEquals("744", h.browserStore.state.value.items.first { it.fullName == "nginx.conf" }.octalPermissions)
+
+            // 6. Back button & Default Path button navigation + clipboard move
+            h.browserStore.dispatch(BrowserIntent.LongPressItem("/srv/nginx.conf"))
+            h.browserStore.dispatch(BrowserIntent.StageClipboard(listOf("/srv/nginx.conf"), ClipboardMode.MOVE))
+            h.browserStore.dispatch(BrowserIntent.ClickItem("/srv/conf.d"))
+            h.storeScope.advanceUntilIdle()
+            assertEquals("/srv/conf.d", h.browserStore.state.value.currentPath)
+            assertFalse(h.browserStore.state.value.isAtDefaultPath)
+            assertTrue(h.browserStore.state.value.canNavigateBack)
+            assertTrue(h.browserStore.state.value.canPasteHere)
+
+            h.browserStore.dispatch(BrowserIntent.PasteClipboard)
+            h.storeScope.advanceUntilIdle()
+            assertEquals(listOf("nginx.conf"), h.browserStore.state.value.items.map { it.fullName })
+            assertNull(h.browserStore.state.value.clipboard)
+
+            // Back pops history -> /srv
+            h.browserStore.dispatch(BrowserIntent.NavigateBack)
+            h.storeScope.advanceUntilIdle()
+            assertEquals("/srv", h.browserStore.state.value.currentPath)
+            assertTrue(h.browserStore.state.value.isAtDefaultPath)
+
+            // Back with empty history goes to parent -> /
+            h.browserStore.dispatch(BrowserIntent.NavigateBack)
+            h.storeScope.advanceUntilIdle()
+            assertEquals("/", h.browserStore.state.value.currentPath)
+            assertFalse(h.browserStore.state.value.isAtDefaultPath)
+
+            // Default Path button jumps directly back to /srv
+            h.browserStore.dispatch(BrowserIntent.NavigateToDefaultPath)
+            h.storeScope.advanceUntilIdle()
+            assertEquals("/srv", h.browserStore.state.value.currentPath)
+            assertTrue(h.browserStore.state.value.isAtDefaultPath)
+
+            effectJob.cancel()
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Host validation, edit without re-entering password, search filter, mkdir, rename and delete flows work cleanly`() = runTest {
+        val h = Harness(this)
+        try {
+            h.storeScope.advanceUntilIdle()
+
+            // Validation catches missing fields
+            h.hostsStore.dispatch(HostsIntent.OpenNewHost)
+            h.hostsStore.dispatch(HostsIntent.SaveEditor(connectAfterSave = false))
+            assertNotNull(h.hostsStore.state.value.editor?.validationError)
+
+            // Save valid host without auto-connecting
+            h.hostsStore.dispatch(HostsIntent.UpdateName("homelab"))
+            h.hostsStore.dispatch(HostsIntent.UpdateHost("10.8.0.5"))
+            h.hostsStore.dispatch(HostsIntent.UpdatePort("22"))
+            h.hostsStore.dispatch(HostsIntent.UpdateUsername("ferox"))
+            h.hostsStore.dispatch(HostsIntent.UpdatePassword("linux-pass"))
+            h.hostsStore.dispatch(HostsIntent.UpdateInitialPath("/srv"))
+            h.hostsStore.dispatch(HostsIntent.SaveEditor(connectAfterSave = false))
+            h.storeScope.advanceUntilIdle()
+
+            val hostId = h.hostsStore.state.value.hosts.first().id
+
+            // Edit host name leaving password blank -> keeps saved secret
+            h.hostsStore.dispatch(HostsIntent.OpenEditHost(hostId))
+            h.storeScope.advanceUntilIdle()
+            h.hostsStore.dispatch(HostsIntent.UpdateName("homelab-nas"))
+            h.hostsStore.dispatch(HostsIntent.SaveEditor(connectAfterSave = true))
+            h.storeScope.advanceUntilIdle()
+
+            // Accept TOFU and verify rename + mkdir + search + delete
+            h.hostsStore.dispatch(HostsIntent.AcceptTofuAndConnect)
+            h.storeScope.advanceUntilIdle()
+            assertEquals("homelab-nas", h.browserStore.state.value.tabs.first().hostName)
+
+            h.browserStore.dispatch(BrowserIntent.OpenCreateFolder)
+            h.browserStore.dispatch(BrowserIntent.UpdateDialogInput("ssl"))
+            h.browserStore.dispatch(BrowserIntent.ConfirmDialog)
+            h.storeScope.advanceUntilIdle()
+            assertTrue(h.browserStore.state.value.items.any { it.fullName == "ssl" })
+
+            // Search filter
+            h.browserStore.dispatch(BrowserIntent.ToggleSearch)
+            h.browserStore.dispatch(BrowserIntent.UpdateSearchQuery("nginx"))
+            assertEquals(listOf("nginx.conf"), h.browserStore.state.value.items.map { it.fullName })
+            h.browserStore.dispatch(BrowserIntent.ClearSearch)
+
+            // Rename folder
+            h.browserStore.dispatch(BrowserIntent.OpenRename("/srv/ssl"))
+            h.browserStore.dispatch(BrowserIntent.UpdateDialogInput("certs"))
+            h.browserStore.dispatch(BrowserIntent.ConfirmDialog)
+            h.storeScope.advanceUntilIdle()
+            assertTrue(h.browserStore.state.value.items.any { it.fullName == "certs" })
+
+            // Delete folder
+            h.browserStore.dispatch(BrowserIntent.OpenDeleteConfirm(listOf("/srv/certs")))
+            h.browserStore.dispatch(BrowserIntent.ConfirmDialog)
+            h.storeScope.advanceUntilIdle()
+            assertFalse(h.browserStore.state.value.items.any { it.fullName == "certs" })
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `AutoConnectOnLaunch connects automatically when only one SSH host is configured`() = runTest {
+        val h = Harness(this)
+        try {
+            val saved = (h.manageHosts.saveHost(
+                SaveHostRequest(
+                    name = "solo-nas",
+                    host = "10.8.0.10",
+                    port = 22,
+                    username = "ferox",
+                    auth = AuthInput.Password("linux-pass"),
+                    initialPath = "/srv",
+                ),
+            ) as sh.portus.domain.model.DomainResult.Success).value
+            h.knownHosts.trust(KnownHost("10.8.0.10", 22, h.engine.serverFingerprint, 1L))
+            h.storeScope.advanceUntilIdle()
+
+            val effects = mutableListOf<HostsEffect>()
+            val effJob = h.storeScope.launch { h.hostsStore.effects.collect { effects += it } }
+
+            h.hostsStore.dispatch(HostsIntent.AutoConnectOnLaunch)
+            h.storeScope.advanceUntilIdle()
+
+            assertEquals(1, h.hostsStore.state.value.activeSessionCount)
+            assertTrue(effects.any { it is HostsEffect.NavigateToBrowser && it.hostId == saved.id.value })
+            effJob.cancel()
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `AutoConnectOnLaunch connects automatically when multiple hosts exist but only one is reachable`() = runTest {
+        val reachableHosts = setOf("10.8.0.20")
+        val h = Harness(this, reachabilityProbe = { addr: HostAddress, _ -> addr.normalizedHost in reachableHosts })
+        try {
+            val offline1 = (h.manageHosts.saveHost(
+                SaveHostRequest(
+                    name = "vps-a",
+                    host = "10.8.0.11",
+                    port = 22,
+                    username = "ferox",
+                    auth = AuthInput.Password("linux-pass"),
+                    initialPath = "/srv",
+                ),
+            ) as sh.portus.domain.model.DomainResult.Success).value
+            val online = (h.manageHosts.saveHost(
+                SaveHostRequest(
+                    name = "nas-lan",
+                    host = "10.8.0.20",
+                    port = 22,
+                    username = "ferox",
+                    auth = AuthInput.Password("linux-pass"),
+                    initialPath = "/srv",
+                ),
+            ) as sh.portus.domain.model.DomainResult.Success).value
+            val offline2 = (h.manageHosts.saveHost(
+                SaveHostRequest(
+                    name = "vps-b",
+                    host = "10.8.0.12",
+                    port = 22,
+                    username = "ferox",
+                    auth = AuthInput.Password("linux-pass"),
+                    initialPath = "/srv",
+                ),
+            ) as sh.portus.domain.model.DomainResult.Success).value
+
+            listOf(offline1, online, offline2).forEach {
+                h.knownHosts.trust(KnownHost(it.address.normalizedHost, 22, h.engine.serverFingerprint, 1L))
+            }
+            h.storeScope.advanceUntilIdle()
+
+            val effects = mutableListOf<HostsEffect>()
+            val effJob = h.storeScope.launch { h.hostsStore.effects.collect { effects += it } }
+
+            h.hostsStore.dispatch(HostsIntent.AutoConnectOnLaunch)
+            h.storeScope.advanceUntilIdle()
+
+            assertEquals(1, h.hostsStore.state.value.activeSessionCount)
+            assertTrue(effects.any { it is HostsEffect.NavigateToBrowser && it.hostId == online.id.value })
+            effJob.cancel()
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `AutoConnectOnLaunch stays on Hosts when multiple hosts are reachable`() = runTest {
+        val h = Harness(this, reachabilityProbe = { _, _ -> true })
+        try {
+            h.manageHosts.saveHost(
+                SaveHostRequest(
+                    name = "srv-1",
+                    host = "10.8.0.1",
+                    port = 22,
+                    username = "ferox",
+                    auth = AuthInput.Password("linux-pass"),
+                    initialPath = "/srv",
+                ),
+            )
+            h.manageHosts.saveHost(
+                SaveHostRequest(
+                    name = "srv-2",
+                    host = "10.8.0.2",
+                    port = 22,
+                    username = "ferox",
+                    auth = AuthInput.Password("linux-pass"),
+                    initialPath = "/srv",
+                ),
+            )
+            h.storeScope.advanceUntilIdle()
+
+            h.hostsStore.dispatch(HostsIntent.AutoConnectOnLaunch)
+            h.storeScope.advanceUntilIdle()
+
+            assertEquals(0, h.hostsStore.state.value.activeSessionCount)
+        } finally {
+            h.close()
+        }
+    }
+}

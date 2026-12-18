@@ -1,0 +1,400 @@
+package sh.portus.presentation.transfers
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import sh.portus.domain.model.ConflictPolicy
+import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.HostId
+import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.RetryReason
+import sh.portus.domain.model.TransferId
+import sh.portus.domain.model.TransferOutcome
+import sh.portus.domain.model.TransferPurpose
+import sh.portus.domain.model.TransferState
+import sh.portus.domain.model.TransferTask
+import sh.portus.domain.model.UploadPlan
+import sh.portus.domain.port.inbound.ManagePreferencesUseCase
+import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
+import sh.portus.domain.service.ByteSizeFormatter
+import sh.portus.presentation.common.UiMessage
+import sh.portus.presentation.common.countLabel
+import sh.portus.presentation.common.formatEta
+import sh.portus.presentation.common.formatEtaClock
+import sh.portus.presentation.common.formatSpeed
+import sh.portus.presentation.common.toShortSpanish
+import sh.portus.presentation.common.toUiMessage
+
+fun interface TransfersStoreFactory {
+    fun create(scope: CoroutineScope): TransfersStore
+}
+
+/**
+ * Headless MVI store for the transfer queue: live progress projection, per-item control
+ * (pause / resume / retry / cancel), uploads with conflict resolution and files shared from
+ * other apps that wait for a destination folder.
+ */
+class TransfersStore(
+    private val transfers: TransferRemoteFileUseCase,
+    private val managePreferences: ManagePreferencesUseCase,
+    private val scope: CoroutineScope,
+) {
+    private val _state = MutableStateFlow(TransfersState())
+    val state: StateFlow<TransfersState> = _state.asStateFlow()
+
+    private val _effects = MutableSharedFlow<TransfersEffect>(extraBufferCapacity = 16)
+    val effects: SharedFlow<TransfersEffect> = _effects.asSharedFlow()
+
+    private var pendingPlan: UploadPlan? = null
+
+    init {
+        scope.launch {
+            transfers.tasks.collect { project(it) }
+        }
+        scope.launch {
+            managePreferences.observePreferences().collect { prefs ->
+                _state.update { it.copy(maxConcurrent = prefs.maxConcurrentTransfers.value) }
+            }
+        }
+    }
+
+    fun dispatch(intent: TransfersIntent) {
+        when (intent) {
+            TransfersIntent.OpenSheet -> _state.update { it.copy(sheetOpen = true) }
+            TransfersIntent.DismissSheet -> _state.update { it.copy(sheetOpen = false) }
+
+            is TransfersIntent.Pause -> transfers.pauseTransfer(TransferId(intent.transferId))
+            is TransfersIntent.Resume -> transfers.resumeTransfer(TransferId(intent.transferId))
+            is TransfersIntent.Retry -> transfers.retryTransfer(TransferId(intent.transferId))
+            is TransfersIntent.Cancel -> transfers.cancelTransfer(TransferId(intent.transferId))
+            TransfersIntent.PauseAll -> transfers.pauseAll()
+            TransfersIntent.ResumeAll -> transfers.resumeAll()
+            TransfersIntent.CancelAll -> transfers.cancelAllActive()
+            TransfersIntent.ClearFinished -> transfers.clearFinished()
+            is TransfersIntent.Dismiss -> transfers.dismissTransfer(TransferId(intent.transferId))
+
+            is TransfersIntent.UploadFiles -> planAndUpload(intent.hostId, intent.destinationPath, intent.refs)
+            is TransfersIntent.StageSharedFiles -> stageSharedFiles(intent.refs)
+            is TransfersIntent.UploadStagedHere -> {
+                val pending = _state.value.pendingShare ?: return
+                planAndUpload(intent.hostId, intent.destinationPath, pending.refs, fromShare = true)
+            }
+            TransfersIntent.DiscardStagedFiles -> _state.update { it.copy(pendingShare = null) }
+
+            is TransfersIntent.ResolveConflicts -> resolveConflicts(intent.choice)
+            TransfersIntent.DismissConflicts -> {
+                pendingPlan = null
+                _state.update { it.copy(uploadConflict = null) }
+            }
+        }
+    }
+
+    private fun stageSharedFiles(refs: List<String>) {
+        if (refs.isEmpty()) return
+        scope.launch {
+            val sources = transfers.describeLocalSources(refs)
+            if (sources.isEmpty()) {
+                emit(UiMessage.NothingSelectedToUpload)
+                return@launch
+            }
+            val total = sources.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+            _state.update {
+                it.copy(
+                    pendingShare = PendingShareUi(
+                        refs = sources.map { s -> s.ref },
+                        fileNames = sources.map { s -> s.displayName },
+                        totalSizeLabel = ByteSizeFormatter.format(total),
+                    ),
+                )
+            }
+            emit(UiMessage.SharedFilesReady(sources.size))
+        }
+    }
+
+    private fun planAndUpload(hostId: String, destinationPath: String, refs: List<String>, fromShare: Boolean = false) {
+        if (refs.isEmpty()) {
+            scope.launch { emit(UiMessage.NothingSelectedToUpload) }
+            return
+        }
+        _state.update { it.copy(isPlanningUpload = true) }
+        scope.launch {
+            val planned = transfers.planUpload(HostId(hostId), RemotePath.of(destinationPath), refs)
+            _state.update { it.copy(isPlanningUpload = false) }
+            when (planned) {
+                is DomainResult.Failure -> emit(planned.error.toUiMessage())
+                is DomainResult.Success -> {
+                    if (fromShare) _state.update { it.copy(pendingShare = null) }
+                    val plan = planned.value
+                    if (plan.hasConflicts) {
+                        pendingPlan = plan
+                        _state.update {
+                            it.copy(
+                                uploadConflict = UploadConflictUi(
+                                    destinationPath = plan.destinationDir.value,
+                                    conflictingNames = plan.conflicts.map { c -> c.remoteName },
+                                    totalCount = plan.items.size,
+                                    directoryConflicts = plan.conflicts.count { c -> c.conflictsWithDirectory },
+                                ),
+                            )
+                        }
+                    } else {
+                        enqueue(plan, ConflictPolicy.KEEP_BOTH)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resolveConflicts(choice: ConflictChoice) {
+        val plan = pendingPlan ?: return
+        pendingPlan = null
+        _state.update { it.copy(uploadConflict = null) }
+        val policy = when (choice) {
+            ConflictChoice.REPLACE -> ConflictPolicy.OVERWRITE
+            ConflictChoice.KEEP_BOTH -> ConflictPolicy.KEEP_BOTH
+            ConflictChoice.SKIP -> ConflictPolicy.SKIP
+        }
+        scope.launch { enqueue(plan, policy) }
+    }
+
+    private suspend fun enqueue(plan: UploadPlan, policy: ConflictPolicy) {
+        when (val res = transfers.enqueueUploads(plan, policy)) {
+            is DomainResult.Failure -> emit(res.error.toUiMessage())
+            is DomainResult.Success -> {
+                if (res.value > 0) emit(UiMessage.UploadsQueued(res.value, plan.destinationDir.value))
+                val skipped = if (policy == ConflictPolicy.SKIP) plan.conflicts.size else 0
+                if (skipped > 0) emit(UiMessage.UploadsSkipped(skipped))
+                if (res.value == 0 && skipped == 0) emit(UiMessage.NothingSelectedToUpload)
+            }
+        }
+    }
+
+    private fun project(tasks: List<TransferTask>) {
+        val items = tasks.map { it.toUi() }
+        val active = tasks.filter { it.isActive }
+        val running = active.mapNotNull { it.state as? TransferState.Running }
+        val measured = active.filter { it.bytesTotal > 0L }
+        val done = measured.sumOf { it.bytesDone }
+        val total = measured.sumOf { it.bytesTotal }
+        val speed = running.sumOf { it.bytesPerSecond }
+        val progress = if (active.isNotEmpty() && total > 0L) {
+            (done.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f)
+        } else {
+            null
+        }
+        val waitingForNetwork = active.isNotEmpty() && running.isEmpty() &&
+            active.any { (it.state as? TransferState.Retrying)?.reason == RetryReason.WAITING_FOR_NETWORK }
+
+        val pctText = progress?.let { " · ${(it * 100).toInt()}%" } ?: ""
+        val speedText = if (speed > 0L) " · ${formatSpeed(speed)}" else ""
+        val summary = when {
+            active.isEmpty() -> null
+            waitingForNetwork -> if (active.size == 1) {
+                "Sin red · 1 en espera, se reanudará sola"
+            } else {
+                "Sin red · ${active.size} en espera, se reanudarán solas"
+            }
+            active.size == 1 -> {
+                val single = active.first()
+                val verb = when (single.purpose) {
+                    TransferPurpose.OPEN_PREVIEW -> "Abriendo"
+                    TransferPurpose.UPLOAD -> "Subiendo"
+                    TransferPurpose.DOWNLOAD -> "Descargando"
+                }
+                val retrying = (single.state as? TransferState.Retrying)?.let { " · reintentando" } ?: ""
+                "$verb ${single.fileName}$pctText$speedText$retrying"
+            }
+            else -> {
+                val uploads = active.count { it.purpose == TransferPurpose.UPLOAD }
+                val downloads = active.size - uploads
+                val downloadsLabel = countLabel(downloads, "descarga", "descargas")
+                val uploadsLabel = countLabel(uploads, "subida", "subidas")
+                val label = when {
+                    uploads == 0 -> downloadsLabel
+                    downloads == 0 -> uploadsLabel
+                    else -> "$downloadsLabel · $uploadsLabel"
+                }
+                "$label$pctText$speedText"
+            }
+        }
+
+        val telemetry = buildTransferTelemetry(tasks, active, waitingForNetwork, done, total, speed)
+
+        _state.update {
+            it.copy(
+                items = items,
+                activeCount = active.size,
+                pausedCount = tasks.count { t -> t.state is TransferState.Paused },
+                finishedCount = tasks.count { t -> t.isFinished },
+                summary = summary,
+                summaryProgress = progress,
+                heroTitle = telemetry.heroTitle,
+                speedLabel = telemetry.speedLabel,
+                etaLabel = telemetry.etaLabel,
+                transferredLabel = telemetry.transferredLabel,
+                destinationLabel = telemetry.destinationLabel,
+                isWaitingForNetwork = waitingForNetwork,
+            )
+        }
+    }
+
+    private data class TransferTelemetry(
+        val heroTitle: String?,
+        val speedLabel: String?,
+        val etaLabel: String?,
+        val transferredLabel: String?,
+        val destinationLabel: String?,
+    )
+
+    private fun buildTransferTelemetry(
+        allTasks: List<TransferTask>,
+        active: List<TransferTask>,
+        waitingForNetwork: Boolean,
+        done: Long,
+        total: Long,
+        speed: Long,
+    ): TransferTelemetry {
+        val focus = active.ifEmpty { allTasks.filter { it.state is TransferState.Paused } }
+        if (focus.isEmpty()) {
+            return TransferTelemetry(null, null, null, null, null)
+        }
+        val focusMeasured = focus.filter { it.bytesTotal > 0L }
+        val focusDone = if (active.isNotEmpty()) done else focusMeasured.sumOf { it.bytesDone }
+        val focusTotal = if (active.isNotEmpty()) total else focusMeasured.sumOf { it.bytesTotal }
+        return TransferTelemetry(
+            heroTitle = buildHeroTitle(focus, active.isEmpty(), waitingForNetwork),
+            speedLabel = if (speed > 0L) formatSpeed(speed) else null,
+            etaLabel = formatEtaClock(focusTotal - focusDone, speed),
+            transferredLabel = if (focusTotal > 0L) {
+                "${ByteSizeFormatter.format(focusDone)} / ${ByteSizeFormatter.format(focusTotal)}"
+            } else {
+                null
+            },
+            destinationLabel = buildDestinationLabel(focus),
+        )
+    }
+
+    private fun buildHeroTitle(
+        focus: List<TransferTask>,
+        allPaused: Boolean,
+        waitingForNetwork: Boolean,
+    ): String {
+        if (waitingForNetwork) return "Sin red"
+        if (allPaused) return "En pausa"
+        val hostNames = focus.map { it.hostName }.distinct()
+        val onlyUploads = focus.all { it.purpose == TransferPurpose.UPLOAD }
+        val onlyDownloads = focus.all { it.purpose != TransferPurpose.UPLOAD }
+        val hostSuffix = hostNames.singleOrNull()
+        return when {
+            onlyUploads && hostSuffix != null -> "Subiendo a $hostSuffix"
+            onlyDownloads && hostSuffix != null -> "Descargando de $hostSuffix"
+            onlyUploads -> "Subiendo"
+            onlyDownloads -> "Descargando"
+            else -> "Transfiriendo"
+        }
+    }
+
+    private fun buildDestinationLabel(focus: List<TransferTask>): String {
+        val destinations = focus.map { task ->
+            when (task.purpose) {
+                TransferPurpose.UPLOAD -> task.remotePath.parent().value
+                TransferPurpose.DOWNLOAD -> transfers.downloadsDisplayLabel
+                TransferPurpose.OPEN_PREVIEW -> "caché"
+            }
+        }.distinct()
+        return destinations.singleOrNull() ?: "${destinations.size} destinos"
+    }
+
+    private fun TransferTask.toUi(): TransferItemUi {
+        val direction = when (purpose) {
+            TransferPurpose.DOWNLOAD -> TransferDirectionUi.DOWNLOAD
+            TransferPurpose.OPEN_PREVIEW -> TransferDirectionUi.PREVIEW
+            TransferPurpose.UPLOAD -> TransferDirectionUi.UPLOAD
+        }
+        val status = when (state) {
+            TransferState.Queued -> TransferStatusUi.QUEUED
+            is TransferState.Running -> TransferStatusUi.RUNNING
+            is TransferState.Retrying -> TransferStatusUi.RETRYING
+            is TransferState.Paused -> TransferStatusUi.PAUSED
+            is TransferState.Completed -> TransferStatusUi.COMPLETED
+            is TransferState.Failed -> TransferStatusUi.FAILED
+            TransferState.Cancelled -> TransferStatusUi.CANCELLED
+        }
+        val route = when (purpose) {
+            TransferPurpose.DOWNLOAD -> "$hostName → ${transfers.downloadsDisplayLabel}"
+            TransferPurpose.OPEN_PREVIEW -> "$hostName · caché temporal"
+            TransferPurpose.UPLOAD -> "→ $hostName:${remotePath.parent().value}"
+        }
+        val detail = when (val s = state) {
+            TransferState.Queued -> "En cola…"
+            is TransferState.Running -> progressText(s.bytesTransferred, s.totalBytes, s.bytesPerSecond)
+            is TransferState.Retrying -> {
+                val reason = when (s.reason) {
+                    RetryReason.WAITING_FOR_NETWORK -> "Sin red · se reanudará al volver la conexión"
+                    RetryReason.SERVER_UNREACHABLE -> "Servidor inaccesible · reintento ${s.attempt}/${s.maxAttempts}"
+                    RetryReason.CONNECTION_LOST -> "Conexión perdida · reintento ${s.attempt}/${s.maxAttempts}"
+                }
+                if (s.totalBytes > 0L) "$reason · ${percentOf(s.bytesTransferred, s.totalBytes)}%" else reason
+            }
+            is TransferState.Paused -> if (s.totalBytes > 0L) {
+                "En pausa · ${ByteSizeFormatter.format(s.bytesTransferred)} / ${ByteSizeFormatter.format(s.totalBytes)}"
+            } else {
+                "En pausa"
+            }
+            is TransferState.Completed -> when (val outcome = s.outcome) {
+                is TransferOutcome.SavedLocally -> {
+                    val size = ByteSizeFormatter.format(outcome.localFile.sizeBytes)
+                    if (purpose == TransferPurpose.OPEN_PREVIEW) "Caché temporal · $size" else "Guardado · $size"
+                }
+                is TransferOutcome.Uploaded -> {
+                    val renamed = if (outcome.remotePath.name != fileName) " como ${outcome.remotePath.name}" else ""
+                    "Subido$renamed · ${ByteSizeFormatter.format(outcome.sizeBytes)}"
+                }
+            }
+            is TransferState.Failed -> s.error.toShortSpanish()
+            TransferState.Cancelled -> "Cancelado"
+        }
+        val activeOrPaused = status == TransferStatusUi.QUEUED || status == TransferStatusUi.RUNNING ||
+            status == TransferStatusUi.RETRYING || status == TransferStatusUi.PAUSED
+        return TransferItemUi(
+            id = id.value,
+            fileName = fileName,
+            hostName = hostName,
+            routeText = route,
+            direction = direction,
+            status = status,
+            progressFraction = progressFraction,
+            detailText = detail,
+            canPause = purpose != TransferPurpose.OPEN_PREVIEW &&
+                (status == TransferStatusUi.QUEUED || status == TransferStatusUi.RUNNING || status == TransferStatusUi.RETRYING),
+            canResume = status == TransferStatusUi.PAUSED,
+            canRetry = status == TransferStatusUi.FAILED || status == TransferStatusUi.CANCELLED,
+            canCancel = activeOrPaused,
+        )
+    }
+
+    private fun progressText(done: Long, total: Long, speed: Long): String {
+        val speedText = if (speed > 0L) " · ${formatSpeed(speed)}" else ""
+        return when {
+            total > 0L -> {
+                val eta = formatEta(total - done, speed)?.let { " · $it" } ?: ""
+                "${ByteSizeFormatter.format(done)} / ${ByteSizeFormatter.format(total)} (${percentOf(done, total)}%)$speedText$eta"
+            }
+            done > 0L -> "${ByteSizeFormatter.format(done)}$speedText"
+            else -> "Iniciando canal SFTP…"
+        }
+    }
+
+    private fun percentOf(done: Long, total: Long): Int =
+        if (total <= 0L) 0 else ((done * 100L) / total).toInt().coerceIn(0, 100)
+
+    private suspend fun emit(message: UiMessage) {
+        _effects.emit(TransfersEffect.ShowMessage(message))
+    }
+}

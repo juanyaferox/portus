@@ -1,0 +1,122 @@
+package sh.portus.presentation.transfers
+
+import sh.portus.presentation.common.UiMessage
+
+enum class TransferDirectionUi {
+    DOWNLOAD,
+    UPLOAD,
+    PREVIEW,
+}
+
+enum class TransferStatusUi {
+    QUEUED,
+    RUNNING,
+    RETRYING,
+    PAUSED,
+    COMPLETED,
+    FAILED,
+    CANCELLED,
+}
+
+data class TransferItemUi(
+    val id: String,
+    val fileName: String,
+    val hostName: String,
+    /** Where it goes / comes from: "nas → Descargas/Portus", "nas:/srv/uploads". */
+    val routeText: String,
+    val direction: TransferDirectionUi,
+    val status: TransferStatusUi,
+    val progressFraction: Float?,
+    val detailText: String,
+    val canPause: Boolean,
+    val canResume: Boolean,
+    val canRetry: Boolean,
+    val canCancel: Boolean,
+) {
+    val isActive: Boolean
+        get() = status == TransferStatusUi.QUEUED || status == TransferStatusUi.RUNNING || status == TransferStatusUi.RETRYING
+    val isFinished: Boolean
+        get() = status == TransferStatusUi.COMPLETED || status == TransferStatusUi.FAILED || status == TransferStatusUi.CANCELLED
+    val isPreview: Boolean get() = direction == TransferDirectionUi.PREVIEW
+    val isUpload: Boolean get() = direction == TransferDirectionUi.UPLOAD
+}
+
+/** Files received from another app's share sheet, waiting for the user to pick a destination folder. */
+data class PendingShareUi(
+    val refs: List<String>,
+    val fileNames: List<String>,
+    val totalSizeLabel: String,
+) {
+    val count: Int get() = refs.size
+}
+
+/** Shown when some uploaded names already exist in the destination directory. */
+data class UploadConflictUi(
+    val destinationPath: String,
+    val conflictingNames: List<String>,
+    val totalCount: Int,
+    /** Names that clash with a directory: they can only be kept side by side. */
+    val directoryConflicts: Int,
+)
+
+enum class ConflictChoice {
+    REPLACE,
+    KEEP_BOTH,
+    SKIP,
+}
+
+data class TransfersState(
+    val items: List<TransferItemUi> = emptyList(),
+    val activeCount: Int = 0,
+    val pausedCount: Int = 0,
+    val finishedCount: Int = 0,
+    /** One-line live summary for the strip above the browser (null when idle). */
+    val summary: String? = null,
+    val summaryProgress: Float? = null,
+    /** Structured live telemetry for the Option B Instrument transfer readout. */
+    val heroTitle: String? = null,
+    val speedLabel: String? = null,
+    val etaLabel: String? = null,
+    val transferredLabel: String? = null,
+    val destinationLabel: String? = null,
+    val isWaitingForNetwork: Boolean = false,
+    val sheetOpen: Boolean = false,
+    val maxConcurrent: Int = 3,
+    val pendingShare: PendingShareUi? = null,
+    val uploadConflict: UploadConflictUi? = null,
+    val isPlanningUpload: Boolean = false,
+) {
+    val hasAnyTransfer: Boolean get() = items.isNotEmpty()
+}
+
+sealed interface TransfersIntent {
+    data object OpenSheet : TransfersIntent
+    data object DismissSheet : TransfersIntent
+
+    data class Pause(val transferId: String) : TransfersIntent
+    data class Resume(val transferId: String) : TransfersIntent
+    data class Retry(val transferId: String) : TransfersIntent
+    data class Cancel(val transferId: String) : TransfersIntent
+    data object PauseAll : TransfersIntent
+    data object ResumeAll : TransfersIntent
+    data object CancelAll : TransfersIntent
+    data object ClearFinished : TransfersIntent
+
+    /** Removes one finished (completed / failed / cancelled) row from the queue. */
+    data class Dismiss(val transferId: String) : TransfersIntent
+
+    /** Files picked with the system document picker, uploaded to [destinationPath]. */
+    data class UploadFiles(val hostId: String, val destinationPath: String, val refs: List<String>) : TransfersIntent
+
+    /** Files shared from another app: kept until the user chooses where to upload them. */
+    data class StageSharedFiles(val refs: List<String>) : TransfersIntent
+    data class UploadStagedHere(val hostId: String, val destinationPath: String) : TransfersIntent
+    data object DiscardStagedFiles : TransfersIntent
+
+    data class ResolveConflicts(val choice: ConflictChoice) : TransfersIntent
+    data object DismissConflicts : TransfersIntent
+}
+
+sealed interface TransfersEffect {
+    data class ShowMessage(val message: UiMessage) : TransfersEffect
+}
