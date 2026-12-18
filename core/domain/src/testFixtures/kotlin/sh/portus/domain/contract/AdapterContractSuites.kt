@@ -1,0 +1,334 @@
+package sh.portus.domain.contract
+
+import kotlinx.coroutines.flow.first
+import sh.portus.domain.model.AccentColor
+import sh.portus.domain.model.AuthMethod
+import sh.portus.domain.model.Bookmark
+import sh.portus.domain.model.ByteSpan
+import sh.portus.domain.model.CellDensity
+import sh.portus.domain.model.ConcurrentTransfers
+import sh.portus.domain.model.ConnectionTarget
+import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.GridColumns
+import sh.portus.domain.model.HostAddress
+import sh.portus.domain.model.HostId
+import sh.portus.domain.model.HostKeyFingerprint
+import sh.portus.domain.model.HostProfile
+import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.LockGracePeriod
+import sh.portus.domain.model.PosixPermissions
+import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.ResolvedCredentials
+import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.SortDirection
+import sh.portus.domain.model.SortField
+import sh.portus.domain.model.ThemeMode
+import sh.portus.domain.model.ThumbnailMode
+import sh.portus.domain.model.UserPreferences
+import sh.portus.domain.port.outbound.BookmarkRepository
+import sh.portus.domain.port.outbound.HostKeyVerificationResult
+import sh.portus.domain.port.outbound.HostKeyVerifier
+import sh.portus.domain.port.outbound.HostRepository
+import sh.portus.domain.port.outbound.KnownHostRepository
+import sh.portus.domain.port.outbound.PreferencesRepository
+import sh.portus.domain.port.outbound.SecretVault
+import sh.portus.domain.port.outbound.SftpEngine
+import sh.portus.domain.port.outbound.SftpSession
+import sh.portus.domain.port.outbound.UploadSource
+
+private fun contractCheck(condition: Boolean, message: () -> String) {
+    if (!condition) throw AssertionError(message())
+}
+
+/**
+ * Technology Compatibility Kit (TCK) for any SftpEngine implementation
+ * (:adapters:sftp-jsch today, :adapters:sftp-rust tomorrow).
+ */
+object SftpEngineContractSuite {
+    suspend fun verifyAll(
+        engine: SftpEngine,
+        target: ConnectionTarget,
+        validCredentials: ResolvedCredentials,
+        invalidCredentials: ResolvedCredentials,
+        writableRoot: RemotePath,
+    ) {
+        // 1. Unknown host key must fail with SftpError.HostKeyUnknown (TOFU)
+        val unknownResult = engine.connect(
+            target = target,
+            credentials = validCredentials,
+            hostKeyVerifier = HostKeyVerifier { _, _, fp -> HostKeyVerificationResult.Unknown(fp) },
+        )
+        contractCheck(unknownResult is DomainResult.Failure && unknownResult.error is SftpError.HostKeyUnknown) {
+            "Expected HostKeyUnknown on untrusted host key, got $unknownResult"
+        }
+        val capturedFingerprint = (unknownResult as DomainResult.Failure).error
+            .let { (it as SftpError.HostKeyUnknown).fingerprint }
+
+        // 2. Host key mismatch must fail with SftpError.HostKeyChanged
+        val mismatchExpected = HostKeyFingerprint("ssh-ed25519", "SHA256:definitely-not-matching")
+        val mismatchResult = engine.connect(
+            target = target,
+            credentials = validCredentials,
+            hostKeyVerifier = HostKeyVerifier { _, _, fp ->
+                HostKeyVerificationResult.Mismatch(expected = mismatchExpected, actual = fp)
+            },
+        )
+        contractCheck(mismatchResult is DomainResult.Failure && mismatchResult.error is SftpError.HostKeyChanged) {
+            "Expected HostKeyChanged on mismatched host key, got $mismatchResult"
+        }
+
+        // 3. Invalid credentials on trusted host must fail with AuthFailed
+        val trustVerifier = HostKeyVerifier { _, _, fp ->
+            if (fp == capturedFingerprint) HostKeyVerificationResult.Trusted
+            else HostKeyVerificationResult.Mismatch(capturedFingerprint, fp)
+        }
+        val badAuth = engine.connect(target, invalidCredentials, trustVerifier)
+        contractCheck(badAuth is DomainResult.Failure && badAuth.error is SftpError.AuthFailed) {
+            "Expected AuthFailed on bad credentials, got $badAuth"
+        }
+
+        // 4. Valid connection + full browser CRUD lifecycle
+        val connected = engine.connect(target, validCredentials, trustVerifier)
+        contractCheck(connected is DomainResult.Success) {
+            "Expected successful SFTP connection, got $connected"
+        }
+        val session = (connected as DomainResult.Success).value
+        try {
+            contractCheck(session.isAlive) { "Fresh session must report isAlive == true" }
+
+            val home = session.homeDirectory()
+            contractCheck(home is DomainResult.Success) { "homeDirectory failed: $home" }
+
+            val workDir = writableRoot.resolve("tck-work")
+            contractCheck(session.mkdir(workDir).isSuccess) { "mkdir($workDir) failed" }
+
+            val listedRoot = session.listDirectory(writableRoot)
+            contractCheck(listedRoot is DomainResult.Success) { "listDirectory($writableRoot) failed: $listedRoot" }
+            val names = (listedRoot as DomainResult.Success).value.map { it.name }
+            contractCheck("tck-work" in names) { "Created dir 'tck-work' not found in $names" }
+
+            val renamedDir = writableRoot.resolve("tck-renamed")
+            contractCheck(session.rename(workDir, renamedDir).isSuccess) { "rename failed" }
+
+            val chmodTarget = PosixPermissions.fromOctal("750")!!
+            contractCheck(session.chmod(renamedDir, chmodTarget).isSuccess) { "chmod failed" }
+
+            val st = session.stat(renamedDir)
+            contractCheck(st is DomainResult.Success) { "stat($renamedDir) failed: $st" }
+            contractCheck((st as DomainResult.Success).value.permissions == chmodTarget) {
+                "Expected permissions ${chmodTarget.toOctalString()}, got ${st.value.permissions.toOctalString()}"
+            }
+
+            val copiedDir = writableRoot.resolve("tck-copy")
+            contractCheck(session.copy(renamedDir, copiedDir).isSuccess) { "copy failed" }
+            contractCheck(session.stat(copiedDir).isSuccess) { "Copied dir not found" }
+
+            contractCheck(session.delete(renamedDir, recursive = true).isSuccess) { "delete renamedDir failed" }
+            contractCheck(session.delete(copiedDir, recursive = true).isSuccess) { "delete copiedDir failed" }
+            contractCheck(session.stat(renamedDir) is DomainResult.Failure) { "Deleted dir still exists" }
+        } finally {
+            session.close()
+        }
+        contractCheck(!session.isAlive) { "Closed session must report isAlive == false" }
+    }
+}
+
+object HostRepositoryContractSuite {
+    suspend fun verifyAll(
+        hostRepository: HostRepository,
+        bookmarkRepository: BookmarkRepository,
+    ) {
+        val id = HostId("host-1")
+        val profile = HostProfile(
+            id = id,
+            name = "prod-eu-01",
+            address = HostAddress("10.8.0.14", 22),
+            username = "ferox",
+            authMethod = AuthMethod.Password("secret-1"),
+            initialPath = RemotePath.of("/srv/docker"),
+        )
+        hostRepository.upsert(profile)
+        contractCheck(hostRepository.getById(id) == profile) { "getById must return saved profile" }
+
+        val bm = Bookmark("bm-1", id, "nginx", RemotePath.of("/srv/docker/nginx"))
+        bookmarkRepository.upsert(bm)
+
+        val observed = hostRepository.observeHostsWithBookmarks().first()
+        contractCheck(observed.size == 1 && observed.first().bookmarks == listOf(bm)) {
+            "observeHostsWithBookmarks mismatch: $observed"
+        }
+
+        hostRepository.updateLastConnected(id, 999_000L)
+        contractCheck(hostRepository.getById(id)?.lastConnectedAtEpochMillis == 999_000L) {
+            "updateLastConnected did not persist"
+        }
+
+        bookmarkRepository.delete("bm-1")
+        hostRepository.delete(id)
+        contractCheck(hostRepository.getById(id) == null) { "Host must be null after delete" }
+    }
+}
+
+object KnownHostRepositoryContractSuite {
+    suspend fun verifyAll(repo: KnownHostRepository) {
+        val fp1 = HostKeyFingerprint("ssh-ed25519", "SHA256:aaa111")
+        val fp2 = HostKeyFingerprint("ssh-ed25519", "SHA256:bbb222")
+        contractCheck(repo.find("10.8.0.14", 22) == null) { "Empty repo must return null" }
+
+        val kh1 = KnownHost("10.8.0.14", 22, fp1, 1000L)
+        repo.trust(kh1)
+        contractCheck(repo.find("10.8.0.14", 22) == kh1) { "find must return trusted host" }
+
+        val kh2 = KnownHost("10.8.0.14", 22, fp2, 2000L)
+        repo.trust(kh2)
+        contractCheck(repo.find("10.8.0.14", 22) == kh2) { "trust must replace existing fingerprint" }
+
+        contractCheck(repo.observeAll().first().size == 1) { "observeAll must contain 1 entry" }
+
+        repo.revoke("10.8.0.14", 22)
+        contractCheck(repo.find("10.8.0.14", 22) == null) { "revoke must delete known host" }
+    }
+}
+
+object PreferencesRepositoryContractSuite {
+    suspend fun verifyAll(repo: PreferencesRepository) {
+        val defaults = repo.observePreferences().first()
+        contractCheck(defaults == UserPreferences()) {
+            "A fresh store must expose the default preferences, got $defaults"
+        }
+        contractCheck(defaults.columns == GridColumns.DEFAULT) {
+            "Default columns must be ${GridColumns.DEFAULT.value}, got ${defaults.columns}"
+        }
+
+        val customized = UserPreferences(
+            columns = GridColumns(6),
+            showDotfiles = false,
+            foldersFirst = false,
+            sortField = SortField.SIZE,
+            sortDirection = SortDirection.DESCENDING,
+            showSize = false,
+            showPermissions = false,
+            showExtensionBadge = false,
+            cellDensity = CellDensity.COMPACT,
+            thumbnailMode = ThumbnailMode.ALWAYS,
+            themeMode = ThemeMode.SLATE,
+            accentColor = AccentColor.VIOLET,
+            inAppPreview = false,
+            maxConcurrentTransfers = ConcurrentTransfers(5),
+            autoRetryTransfers = false,
+            appLockEnabled = true,
+            appLockGrace = LockGracePeriod(300),
+        )
+        repo.update { customized }
+        val updated = repo.observePreferences().first()
+        contractCheck(updated == customized) {
+            "Updated preferences did not persist accurately: $updated"
+        }
+
+        repo.update { it.copy(themeMode = ThemeMode.OLED, accentColor = AccentColor.EMERALD) }
+        val partial = repo.observePreferences().first()
+        contractCheck(partial == customized.copy(themeMode = ThemeMode.OLED, accentColor = AccentColor.EMERALD)) {
+            "Partial update must keep every other field, got $partial"
+        }
+    }
+}
+
+object SecretVaultContractSuite {
+    suspend fun verifyAll(vault: SecretVault) {
+        val key = "host:test-1:password"
+        contractCheck(vault.retrieve(key) == null) { "Missing key must return null" }
+
+        vault.store(key, "s3cr3t-linux-pass!@#")
+        contractCheck(vault.retrieve(key) == "s3cr3t-linux-pass!@#") { "Stored secret round-trip failed" }
+
+        vault.store(key, "updated-pass-2026")
+        contractCheck(vault.retrieve(key) == "updated-pass-2026") { "Overwriting secret failed" }
+
+        vault.delete(key)
+        contractCheck(vault.retrieve(key) == null) { "Deleted secret must return null" }
+    }
+}
+
+/** Upload source over an in-memory byte array (positional reads, seekable). */
+class ByteArrayUploadSource(private val bytes: ByteArray) : UploadSource {
+    override val sizeBytes: Long = bytes.size.toLong()
+
+    override fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int {
+        if (position >= bytes.size) return -1
+        val n = minOf(length.toLong(), bytes.size - position).toInt()
+        System.arraycopy(bytes, position.toInt(), buffer, offset, n)
+        return n
+    }
+}
+
+/**
+ * TCK for the streaming capabilities of [SftpTransferOps]: uploads (fresh + resumed),
+ * byte-range reads and gap-only (resumed) random-access downloads.
+ */
+object SftpTransferOpsContractSuite {
+    suspend fun verifyAll(session: SftpSession, writableRoot: RemotePath) {
+        val ops = session.transferOps
+        contractCheck(ops != null) { "Session must expose transferOps" }
+        ops!!
+
+        val payload = ByteArray(700 * 1024 + 123) { ((it * 31 + (it ushr 7)) and 0xFF).toByte() }
+        val target = writableRoot.resolve("tck-upload.bin")
+
+        // 1. Fresh upload
+        val fresh = ops.uploadFrom(target, ByteArrayUploadSource(payload), startOffset = 0L, truncate = true)
+        contractCheck(fresh == DomainResult.ok(payload.size.toLong())) { "Fresh upload failed: $fresh" }
+        val st = session.stat(target)
+        contractCheck(st is DomainResult.Success && st.value.sizeBytes == payload.size.toLong()) {
+            "Uploaded size mismatch: $st"
+        }
+
+        // 2. Range reads: head, middle, tail beyond EOF
+        val head = ops.readRange(target, 0L, 1000)
+        contractCheck(head is DomainResult.Success && head.value.contentEquals(payload.copyOfRange(0, 1000))) {
+            "readRange(head) mismatch"
+        }
+        val middle = ops.readRange(target, 300_000L, 70_000)
+        contractCheck(middle is DomainResult.Success && middle.value.contentEquals(payload.copyOfRange(300_000, 370_000))) {
+            "readRange(middle) mismatch"
+        }
+        val tail = ops.readRange(target, payload.size - 10L, 4096)
+        contractCheck(tail is DomainResult.Success && tail.value.contentEquals(payload.copyOfRange(payload.size - 10, payload.size))) {
+            "readRange(tail) must stop at EOF"
+        }
+
+        // 3. Resumed upload: rewrite from an offset without truncating, keeping the prefix
+        val second = payload.copyOf().also { arr -> for (i in 500_000 until arr.size) arr[i] = (arr[i] + 1).toByte() }
+        val resumed = ops.uploadFrom(target, ByteArrayUploadSource(second), startOffset = 500_000L, truncate = false)
+        contractCheck(resumed == DomainResult.ok(second.size.toLong())) { "Resumed upload failed: $resumed" }
+        val whole = ops.readRange(target, 0L, second.size + 10)
+        contractCheck(whole is DomainResult.Success && whole.value.contentEquals(second)) {
+            "Resumed upload must keep the prefix and replace the rest"
+        }
+
+        // 4. Random-access download skipping already persisted spans
+        val sink = TckRandomAccessSink(second.size)
+        val skip = listOf(ByteSpan(0L, 100_000L), ByteSpan(400_000L, 450_000L))
+        for (span in skip) sink.writeAt(span.start, second, span.start.toInt(), span.length.toInt())
+        var lastDone = 0L
+        val download = ops.downloadToRandomAccess(
+            path = target,
+            destination = sink,
+            onProgress = { done, _ -> lastDone = done },
+            skip = skip,
+        )
+        contractCheck(download is DomainResult.Success) { "Gap-only download failed: $download" }
+        contractCheck(sink.bytes.contentEquals(second)) { "Gap-only download produced different bytes" }
+        contractCheck(lastDone == second.size.toLong()) { "Progress must reach the full size, got $lastDone" }
+
+        contractCheck(session.delete(target, recursive = false).isSuccess) { "Cleanup failed" }
+    }
+
+    private class TckRandomAccessSink(size: Int) : sh.portus.domain.port.outbound.RandomAccessSink {
+        val bytes = ByteArray(size)
+
+        @Synchronized
+        override fun writeAt(fileOffset: Long, data: ByteArray, dataOffset: Int, length: Int) {
+            System.arraycopy(data, dataOffset, bytes, fileOffset.toInt(), length)
+        }
+    }
+}

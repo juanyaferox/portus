@@ -1,0 +1,750 @@
+package sh.portus.domain.contract
+
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import sh.portus.domain.model.Bookmark
+import sh.portus.domain.model.ByteRangeSet
+import sh.portus.domain.model.ByteSpan
+import sh.portus.domain.model.ConnectionTarget
+import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.UserPreferences
+import sh.portus.domain.model.HostId
+import sh.portus.domain.model.HostKeyFingerprint
+import sh.portus.domain.model.HostProfile
+import sh.portus.domain.model.HostWithBookmarks
+import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.LocalFileRef
+import sh.portus.domain.model.LocalSourceInfo
+import sh.portus.domain.model.PosixPermissions
+import sh.portus.domain.model.RemoteNode
+import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.ResolvedCredentials
+import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.ThumbnailKind
+import sh.portus.domain.port.outbound.BookmarkRepository
+import sh.portus.domain.port.outbound.ClockPort
+import sh.portus.domain.port.outbound.DispatcherProvider
+import sh.portus.domain.port.outbound.HostKeyVerificationResult
+import sh.portus.domain.port.outbound.HostKeyVerifier
+import sh.portus.domain.port.outbound.HostRepository
+import sh.portus.domain.port.outbound.IdGenerator
+import sh.portus.domain.port.outbound.KnownHostRepository
+import sh.portus.domain.port.outbound.LocalFileGateway
+import sh.portus.domain.port.outbound.LocalSourceGateway
+import sh.portus.domain.port.outbound.NetworkMonitor
+import sh.portus.domain.port.outbound.NetworkStatus
+import sh.portus.domain.port.outbound.PreferencesRepository
+import sh.portus.domain.port.outbound.RandomAccessSink
+import sh.portus.domain.port.outbound.SecretVault
+import sh.portus.domain.port.outbound.SftpEngine
+import sh.portus.domain.port.outbound.SftpSession
+import sh.portus.domain.port.outbound.SftpTransferOps
+import sh.portus.domain.port.outbound.ThumbnailStore
+import sh.portus.domain.port.outbound.UploadSource
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicInteger
+
+class FakeClock(var currentMillis: Long = 1_700_000_000_000L) : ClockPort {
+    override fun nowEpochMillis(): Long = currentMillis
+}
+
+class SequentialIdGenerator(private val prefix: String = "id") : IdGenerator {
+    private val seq = AtomicInteger(1)
+    override fun nextId(): String = "$prefix-${seq.getAndIncrement()}"
+}
+
+class TestDispatcherProvider(dispatcher: CoroutineDispatcher) : DispatcherProvider {
+    override val io: CoroutineDispatcher = dispatcher
+    override val default: CoroutineDispatcher = dispatcher
+}
+
+class FakeBookmarkRepository : BookmarkRepository {
+    private val state = MutableStateFlow<Map<String, Bookmark>>(emptyMap())
+
+    override fun observeForHost(hostId: HostId): Flow<List<Bookmark>> =
+        state.map { map -> map.values.filter { it.hostId == hostId } }
+
+    fun observeAll(): Flow<List<Bookmark>> = state.map { it.values.toList() }
+
+    override suspend fun upsert(bookmark: Bookmark) {
+        state.update { it + (bookmark.id to bookmark) }
+    }
+
+    override suspend fun delete(bookmarkId: String) {
+        state.update { it - bookmarkId }
+    }
+}
+
+class FakeHostRepository(
+    private val bookmarks: FakeBookmarkRepository = FakeBookmarkRepository(),
+) : HostRepository {
+    private val hosts = MutableStateFlow<Map<HostId, HostProfile>>(emptyMap())
+
+    override fun observeHostsWithBookmarks(): Flow<List<HostWithBookmarks>> =
+        combine(hosts, bookmarks.observeAll()) { hostMap, allBookmarks ->
+            hostMap.values.map { profile ->
+                HostWithBookmarks(
+                    profile = profile,
+                    bookmarks = allBookmarks.filter { it.hostId == profile.id },
+                )
+            }
+        }
+
+    override suspend fun getById(id: HostId): HostProfile? = hosts.value[id]
+
+    override suspend fun upsert(profile: HostProfile) {
+        hosts.update { it + (profile.id to profile) }
+    }
+
+    override suspend fun updateLastConnected(id: HostId, epochMillis: Long) {
+        hosts.update { map ->
+            val current = map[id] ?: return@update map
+            map + (id to current.copy(lastConnectedAtEpochMillis = epochMillis))
+        }
+    }
+
+    override suspend fun delete(id: HostId) {
+        hosts.update { it - id }
+    }
+}
+
+class FakeKnownHostRepository : KnownHostRepository {
+    private val map = MutableStateFlow<Map<Pair<String, Int>, KnownHost>>(emptyMap())
+
+    override fun observeAll(): Flow<List<KnownHost>> = map.map { it.values.toList() }
+
+    override suspend fun find(host: String, port: Int): KnownHost? = map.value[host to port]
+
+    override suspend fun trust(knownHost: KnownHost) {
+        map.update { it + ((knownHost.host to knownHost.port) to knownHost) }
+    }
+
+    override suspend fun revoke(host: String, port: Int) {
+        map.update { it - (host to port) }
+    }
+}
+
+class FakePreferencesRepository(initial: UserPreferences = UserPreferences()) : PreferencesRepository {
+    private val state = MutableStateFlow(initial)
+    override fun observePreferences(): Flow<UserPreferences> = state
+    override suspend fun update(transform: (UserPreferences) -> UserPreferences) {
+        state.update(transform)
+    }
+}
+
+class FakeSecretVault : SecretVault {
+    private val secrets = mutableMapOf<String, String>()
+    override suspend fun store(secretId: String, secretValue: String) {
+        secrets[secretId] = secretValue
+    }
+
+    override suspend fun retrieve(secretId: String): String? = secrets[secretId]
+
+    override suspend fun delete(secretId: String) {
+        secrets.remove(secretId)
+    }
+
+    fun snapshot(): Map<String, String> = secrets.toMap()
+}
+
+class FakeLocalFileGateway(
+    override val downloadsDisplayLabel: String = "Descargas/Portus",
+    var randomAccess: Boolean = true,
+) : LocalFileGateway {
+    val cachedFiles = LinkedHashMap<String, ByteArray>()
+    val downloadedFiles = LinkedHashMap<String, ByteArray>()
+
+    /** Number of writes whose writer lambda returned a failure (partial file discarded). */
+    var discardedWrites: Int = 0
+        private set
+
+    override val supportsRandomAccessWrite: Boolean get() = randomAccess
+
+    override suspend fun writeToCache(
+        fileName: String,
+        mimeType: String,
+        chunks: Flow<ByteArray>,
+    ): DomainResult<LocalFileRef, SftpError> {
+        val bytes = collectBytes(chunks)
+        cachedFiles[fileName] = bytes
+        return DomainResult.ok(LocalFileRef("/cache/sftp_preview/$fileName", fileName, mimeType, bytes.size.toLong()))
+    }
+
+    override suspend fun writeToDownloads(
+        fileName: String,
+        mimeType: String,
+        chunks: Flow<ByteArray>,
+    ): DomainResult<LocalFileRef, SftpError> {
+        val bytes = collectBytes(chunks)
+        downloadedFiles[fileName] = bytes
+        return DomainResult.ok(LocalFileRef("/downloads/Portus/$fileName", fileName, mimeType, bytes.size.toLong()))
+    }
+
+    override suspend fun writeStreamToCache(
+        fileName: String,
+        mimeType: String,
+        writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
+    ): DomainResult<LocalFileRef, SftpError> = writeStream(cachedFiles, "/cache/sftp_preview/", fileName, mimeType, writer)
+
+    override suspend fun writeStreamToDownloads(
+        fileName: String,
+        mimeType: String,
+        writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
+    ): DomainResult<LocalFileRef, SftpError> = writeStream(downloadedFiles, "/downloads/Portus/", fileName, mimeType, writer)
+
+    override suspend fun writeRandomAccessToCache(
+        fileName: String,
+        mimeType: String,
+        writer: suspend (RandomAccessSink) -> DomainResult<Long, SftpError>,
+    ): DomainResult<LocalFileRef, SftpError> = writeRandom(cachedFiles, "/cache/sftp_preview/", fileName, mimeType, writer)
+
+    override suspend fun writeRandomAccessToDownloads(
+        fileName: String,
+        mimeType: String,
+        writer: suspend (RandomAccessSink) -> DomainResult<Long, SftpError>,
+    ): DomainResult<LocalFileRef, SftpError> = writeRandom(downloadedFiles, "/downloads/Portus/", fileName, mimeType, writer)
+
+    private suspend fun writeStream(
+        target: MutableMap<String, ByteArray>,
+        prefix: String,
+        fileName: String,
+        mimeType: String,
+        writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
+    ): DomainResult<LocalFileRef, SftpError> {
+        val out = ByteArrayOutputStream()
+        return when (val res = writer(out)) {
+            is DomainResult.Failure -> {
+                discardedWrites++
+                res
+            }
+            is DomainResult.Success -> {
+                val bytes = out.toByteArray()
+                target[fileName] = bytes
+                DomainResult.ok(LocalFileRef("$prefix$fileName", fileName, mimeType, bytes.size.toLong()))
+            }
+        }
+    }
+
+    private suspend fun writeRandom(
+        target: MutableMap<String, ByteArray>,
+        prefix: String,
+        fileName: String,
+        mimeType: String,
+        writer: suspend (RandomAccessSink) -> DomainResult<Long, SftpError>,
+    ): DomainResult<LocalFileRef, SftpError> {
+        val sink = InMemoryRandomAccessSink()
+        return when (val res = writer(sink)) {
+            is DomainResult.Failure -> {
+                discardedWrites++
+                res
+            }
+            is DomainResult.Success -> {
+                val bytes = sink.toByteArray(res.value)
+                target[fileName] = bytes
+                DomainResult.ok(LocalFileRef("$prefix$fileName", fileName, mimeType, bytes.size.toLong()))
+            }
+        }
+    }
+
+    private suspend fun collectBytes(chunks: Flow<ByteArray>): ByteArray {
+        val list = mutableListOf<ByteArray>()
+        chunks.collect { list += it }
+        val total = list.sumOf { it.size }
+        val out = ByteArray(total)
+        var offset = 0
+        for (chunk in list) {
+            chunk.copyInto(out, offset)
+            offset += chunk.size
+        }
+        return out
+    }
+}
+
+/** Thread-safe growable in-memory [RandomAccessSink]. */
+class InMemoryRandomAccessSink : RandomAccessSink {
+    private var buffer = ByteArray(0)
+    private var highWater = 0
+
+    @Synchronized
+    override fun writeAt(fileOffset: Long, data: ByteArray, dataOffset: Int, length: Int) {
+        val end = (fileOffset + length).toInt()
+        if (end > buffer.size) buffer = buffer.copyOf(maxOf(end, buffer.size * 2))
+        System.arraycopy(data, dataOffset, buffer, fileOffset.toInt(), length)
+        highWater = maxOf(highWater, end)
+    }
+
+    @Synchronized
+    fun toByteArray(size: Long = highWater.toLong()): ByteArray = buffer.copyOf(size.toInt())
+}
+
+/**
+ * Remote storage shared by every [FakeSftpSession] of one fake server, so a reconnected session
+ * sees exactly what the dropped one left behind (partial uploads included).
+ */
+class FakeRemoteFileSystem(
+    initialNodes: Map<RemotePath, RemoteNode> = emptyMap(),
+) {
+    val nodes = LinkedHashMap<RemotePath, RemoteNode>(initialNodes)
+    val contents = LinkedHashMap<RemotePath, ByteArray>()
+
+    /** Faults consumed by the next transfers: kill the session after N bytes of the attempt. */
+    val transferFaults = ArrayDeque<TransferFault>()
+
+    /** Bytes actually sent over the "wire" (resume must not re-fetch persisted spans). */
+    var bytesDownloaded: Long = 0L
+    var bytesUploaded: Long = 0L
+
+    /** Mimics servers with posix-rename@openssh.com (rename replaces an existing target). */
+    var posixRename: Boolean = false
+
+    /** Called before every chunk; tests suspend here to simulate a slow link (pause/cancel mid-transfer). */
+    var chunkGate: (suspend (path: RemotePath, bytesSentInAttempt: Long) -> Unit)? = null
+
+    data class TransferFault(
+        val afterBytes: Long,
+        val error: SftpError = SftpError.Disconnected("connection reset"),
+        val killSession: Boolean = true,
+    )
+
+    fun putFile(path: RemotePath, bytes: ByteArray, mode: PosixPermissions = PosixPermissions.DEFAULT_FILE) {
+        contents[path] = bytes
+        nodes[path] = FakeSftpSession.fileNode(path, sizeBytes = bytes.size.toLong(), mode = mode)
+    }
+}
+
+class FakeSftpSession(
+    private val homePath: RemotePath = RemotePath.of("/home/ferox"),
+    initialNodes: Map<RemotePath, RemoteNode> = emptyMap(),
+    val fs: FakeRemoteFileSystem = FakeRemoteFileSystem(initialNodes),
+) : SftpSession {
+    val nodes: LinkedHashMap<RemotePath, RemoteNode> get() = fs.nodes
+    val fileContents: LinkedHashMap<RemotePath, ByteArray> get() = fs.contents
+    var failNextWith: SftpError? = null
+
+    private var alive: Boolean = true
+    override val isAlive: Boolean get() = alive
+
+    private fun contentOf(path: RemotePath): ByteArray =
+        fileContents[path] ?: "content-of:${path.name}".encodeToByteArray()
+
+    /** Returns the fault to apply to an attempt that would cross its byte threshold, consuming it. */
+    private fun faultFor(bytesSoFarInAttempt: Long, nextChunk: Int): FakeRemoteFileSystem.TransferFault? {
+        val fault = fs.transferFaults.firstOrNull() ?: return null
+        return if (bytesSoFarInAttempt + nextChunk > fault.afterBytes) fs.transferFaults.removeFirst() else null
+    }
+
+    override val transferOps: SftpTransferOps = object : SftpTransferOps {
+        override fun readChunks(path: RemotePath, chunkSizeBytes: Int): Flow<ByteArray> = flow {
+            emit(contentOf(path))
+        }
+
+        override suspend fun writeChunks(
+            path: RemotePath,
+            chunks: Flow<ByteArray>,
+        ): DomainResult<Long, SftpError> {
+            val out = ByteArrayOutputStream()
+            chunks.collect { arr -> out.write(arr) }
+            val arr = out.toByteArray()
+            fs.putFile(path, arr)
+            return DomainResult.ok(arr.size.toLong())
+        }
+
+        override suspend fun downloadTo(
+            path: RemotePath,
+            destination: OutputStream,
+            onProgress: (bytesTransferred: Long, totalBytes: Long) -> Unit,
+            isCancelled: () -> Boolean,
+        ): DomainResult<Long, SftpError> {
+            checkFailure()?.let { return DomainResult.err(it) }
+            if (path !in nodes && path !in fileContents) return DomainResult.err(SftpError.NotFound(path))
+            if (isCancelled()) return DomainResult.err(SftpError.Cancelled)
+            val content = contentOf(path)
+            destination.write(content)
+            fs.bytesDownloaded += content.size
+            onProgress(content.size.toLong(), content.size.toLong())
+            return DomainResult.ok(content.size.toLong())
+        }
+
+        override suspend fun downloadToRandomAccess(
+            path: RemotePath,
+            destination: RandomAccessSink,
+            onProgress: (bytesTransferred: Long, totalBytes: Long) -> Unit,
+            isCancelled: () -> Boolean,
+            skip: List<ByteSpan>,
+        ): DomainResult<Long, SftpError> {
+            checkFailure()?.let { return DomainResult.err(it) }
+            if (path !in nodes && path !in fileContents) return DomainResult.err(SftpError.NotFound(path))
+            val content = contentOf(path)
+            val total = content.size.toLong()
+            val have = ByteRangeSet().apply { skip.forEach { add(it.start, it.length) } }
+            var done = have.coveredBytesWithin(total)
+            var sentThisAttempt = 0L
+            onProgress(done, total)
+            for (span in have.missingWithin(total)) {
+                var pos = span.start
+                while (pos < span.endExclusive) {
+                    fs.chunkGate?.invoke(path, sentThisAttempt)
+                    if (isCancelled()) return DomainResult.err(SftpError.Cancelled)
+                    val chunk = minOf(CHUNK_BYTES.toLong(), span.endExclusive - pos).toInt()
+                    faultFor(sentThisAttempt, chunk)?.let { fault ->
+                        if (fault.killSession) alive = false
+                        return DomainResult.err(fault.error)
+                    }
+                    destination.writeAt(pos, content, pos.toInt(), chunk)
+                    pos += chunk
+                    done += chunk
+                    sentThisAttempt += chunk
+                    fs.bytesDownloaded += chunk
+                    onProgress(done, total)
+                }
+            }
+            return DomainResult.ok(total)
+        }
+
+        override suspend fun uploadFrom(
+            destination: RemotePath,
+            source: UploadSource,
+            startOffset: Long,
+            truncate: Boolean,
+            onProgress: (bytesTransferred: Long, totalBytes: Long) -> Unit,
+            isCancelled: () -> Boolean,
+        ): DomainResult<Long, SftpError> {
+            checkFailure()?.let { return DomainResult.err(it) }
+            if (destination.parent() !in nodes) return DomainResult.err(SftpError.NotFound(destination.parent()))
+            val existing = if (truncate) ByteArray(0) else fileContents[destination] ?: ByteArray(0)
+            if (startOffset > existing.size) {
+                return DomainResult.err(SftpError.Unknown("offset $startOffset beyond remote size ${existing.size}"))
+            }
+            val out = ByteArrayOutputStream()
+            out.write(existing, 0, startOffset.toInt())
+            var pos = startOffset
+            var sentThisAttempt = 0L
+            val buffer = ByteArray(CHUNK_BYTES)
+            fun persist() = fs.putFile(destination, out.toByteArray())
+            persist()
+            while (true) {
+                fs.chunkGate?.invoke(destination, sentThisAttempt)
+                if (isCancelled()) {
+                    persist()
+                    return DomainResult.err(SftpError.Cancelled)
+                }
+                val n = source.readAt(pos, buffer, 0, buffer.size)
+                if (n <= 0) break
+                faultFor(sentThisAttempt, n)?.let { fault ->
+                    persist()
+                    if (fault.killSession) alive = false
+                    return DomainResult.err(fault.error)
+                }
+                out.write(buffer, 0, n)
+                pos += n
+                sentThisAttempt += n
+                fs.bytesUploaded += n
+                persist()
+                onProgress(pos, source.sizeBytes)
+            }
+            persist()
+            return DomainResult.ok(pos)
+        }
+
+        override suspend fun readRange(
+            path: RemotePath,
+            offset: Long,
+            maxBytes: Int,
+        ): DomainResult<ByteArray, SftpError> {
+            checkFailure()?.let { return DomainResult.err(it) }
+            if (path !in nodes && path !in fileContents) return DomainResult.err(SftpError.NotFound(path))
+            val content = contentOf(path)
+            if (offset >= content.size) return DomainResult.ok(ByteArray(0))
+            val end = minOf(content.size.toLong(), offset + maxBytes).toInt()
+            return DomainResult.ok(content.copyOfRange(offset.toInt(), end))
+        }
+    }
+
+    init {
+        if (RemotePath.ROOT !in nodes) {
+            nodes[RemotePath.ROOT] = dirNode(RemotePath.ROOT)
+        }
+        ensureAncestors(homePath)
+    }
+
+    private fun ensureAncestors(path: RemotePath) {
+        for (segment in path.segments()) {
+            if (segment.fullPath !in nodes) {
+                nodes[segment.fullPath] = dirNode(segment.fullPath)
+            }
+        }
+    }
+
+    private fun checkFailure(): SftpError? {
+        val err = failNextWith
+        if (err != null) {
+            failNextWith = null
+            if (err is SftpError.Disconnected) alive = false
+            return err
+        }
+        if (!alive) return SftpError.Disconnected("Session closed")
+        return null
+    }
+
+    override suspend fun homeDirectory(): DomainResult<RemotePath, SftpError> {
+        checkFailure()?.let { return DomainResult.err(it) }
+        return DomainResult.ok(homePath)
+    }
+
+    override suspend fun realPath(path: RemotePath): DomainResult<RemotePath, SftpError> {
+        checkFailure()?.let { return DomainResult.err(it) }
+        val node = nodes[path] ?: return DomainResult.err(SftpError.NotFound(path))
+        return if (node is RemoteNode.Symlink) {
+            DomainResult.ok(RemotePath.of(node.targetPath))
+        } else {
+            DomainResult.ok(path)
+        }
+    }
+
+    override suspend fun listDirectory(path: RemotePath): DomainResult<List<RemoteNode>, SftpError> {
+        checkFailure()?.let { return DomainResult.err(it) }
+        val target = nodes[path] ?: return DomainResult.err(SftpError.NotFound(path))
+        if (!target.isNavigableDirectory) return DomainResult.err(SftpError.InvalidPath(path.value))
+        val children = nodes.values.filter { it.path != path && it.path.parent() == path }
+        return DomainResult.ok(children)
+    }
+
+    override suspend fun stat(path: RemotePath): DomainResult<RemoteNode, SftpError> {
+        checkFailure()?.let { return DomainResult.err(it) }
+        val node = nodes[path] ?: return DomainResult.err(SftpError.NotFound(path))
+        return DomainResult.ok(node)
+    }
+
+    override suspend fun mkdir(path: RemotePath): DomainResult<Unit, SftpError> {
+        checkFailure()?.let { return DomainResult.err(it) }
+        if (path in nodes) return DomainResult.err(SftpError.AlreadyExists(path))
+        if (path.parent() !in nodes) return DomainResult.err(SftpError.NotFound(path.parent()))
+        nodes[path] = dirNode(path)
+        return DomainResult.ok(Unit)
+    }
+
+    override suspend fun rename(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> {
+        checkFailure()?.let { return DomainResult.err(it) }
+        val existing = nodes[from] ?: return DomainResult.err(SftpError.NotFound(from))
+        val target = nodes[to]
+        if (target != null) {
+            val canReplace = fs.posixRename && !target.isNavigableDirectory && !existing.isNavigableDirectory
+            if (!canReplace) return DomainResult.err(SftpError.AlreadyExists(to))
+            nodes.remove(to)
+            fileContents.remove(to)
+        }
+        val prefix = from.value + "/"
+        val descendants = nodes.entries.filter { it.key.value.startsWith(prefix) }.toList()
+        nodes.remove(from)
+        nodes[to] = renameNode(existing, to)
+        fileContents.remove(from)?.let { fileContents[to] = it }
+        for ((oldPath, node) in descendants) {
+            nodes.remove(oldPath)
+            val newPath = RemotePath.of(to.value + oldPath.value.removePrefix(from.value))
+            nodes[newPath] = renameNode(node, newPath)
+            fileContents.remove(oldPath)?.let { fileContents[newPath] = it }
+        }
+        return DomainResult.ok(Unit)
+    }
+
+    override suspend fun delete(path: RemotePath, recursive: Boolean): DomainResult<Unit, SftpError> {
+        checkFailure()?.let { return DomainResult.err(it) }
+        if (path !in nodes) return DomainResult.err(SftpError.NotFound(path))
+        val prefix = path.value + "/"
+        val toRemove = nodes.keys.filter { it == path || (recursive && it.value.startsWith(prefix)) }
+        toRemove.forEach {
+            nodes.remove(it)
+            fileContents.remove(it)
+        }
+        return DomainResult.ok(Unit)
+    }
+
+    override suspend fun chmod(path: RemotePath, permissions: PosixPermissions): DomainResult<Unit, SftpError> {
+        checkFailure()?.let { return DomainResult.err(it) }
+        val existing = nodes[path] ?: return DomainResult.err(SftpError.NotFound(path))
+        nodes[path] = when (existing) {
+            is RemoteNode.Directory -> existing.copy(permissions = permissions)
+            is RemoteNode.File -> existing.copy(permissions = permissions)
+            is RemoteNode.Symlink -> existing.copy(permissions = permissions)
+        }
+        return DomainResult.ok(Unit)
+    }
+
+    override suspend fun copy(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> {
+        checkFailure()?.let { return DomainResult.err(it) }
+        val existing = nodes[from] ?: return DomainResult.err(SftpError.NotFound(from))
+        if (to in nodes) return DomainResult.err(SftpError.AlreadyExists(to))
+        nodes[to] = renameNode(existing, to)
+        fileContents[from]?.let { fileContents[to] = it.copyOf() }
+        val prefix = from.value + "/"
+        val descendants = nodes.entries.filter { it.key.value.startsWith(prefix) }.toList()
+        for ((oldPath, node) in descendants) {
+            val newPath = RemotePath.of(to.value + oldPath.value.removePrefix(from.value))
+            nodes[newPath] = renameNode(node, newPath)
+            fileContents[oldPath]?.let { fileContents[newPath] = it.copyOf() }
+        }
+        return DomainResult.ok(Unit)
+    }
+
+    override suspend fun close() {
+        alive = false
+    }
+
+    private fun renameNode(node: RemoteNode, newPath: RemotePath): RemoteNode = when (node) {
+        is RemoteNode.Directory -> node.copy(name = newPath.name, path = newPath)
+        is RemoteNode.File -> node.copy(name = newPath.name, path = newPath)
+        is RemoteNode.Symlink -> node.copy(name = newPath.name, path = newPath)
+    }
+
+    companion object {
+        const val CHUNK_BYTES: Int = 4 * 1024
+
+        fun dirNode(path: RemotePath): RemoteNode.Directory = RemoteNode.Directory(
+            name = path.name,
+            path = path,
+            sizeBytes = 4096L,
+            permissions = PosixPermissions.DEFAULT_DIRECTORY,
+            owner = "ferox",
+            group = "ops",
+            modifiedAtEpochMillis = 1_700_000_000_000L,
+        )
+
+        fun fileNode(
+            path: RemotePath,
+            sizeBytes: Long = 1024L,
+            mode: PosixPermissions = PosixPermissions.DEFAULT_FILE,
+        ): RemoteNode.File = RemoteNode.File(
+            name = path.name,
+            path = path,
+            sizeBytes = sizeBytes,
+            permissions = mode,
+            owner = "ferox",
+            group = "ops",
+            modifiedAtEpochMillis = 1_700_000_000_000L,
+        )
+    }
+}
+
+class FakeSftpEngine(
+    var serverFingerprint: HostKeyFingerprint = HostKeyFingerprint("ssh-ed25519", "SHA256:fakeServerKey123"),
+    var expectedPassword: String = "secret",
+    private val sessionFactory: () -> FakeSftpSession = { FakeSftpSession() },
+) : SftpEngine {
+    var connectCalls: Int = 0
+    var lastSession: FakeSftpSession? = null
+
+    override suspend fun connect(
+        target: ConnectionTarget,
+        credentials: ResolvedCredentials,
+        hostKeyVerifier: HostKeyVerifier,
+    ): DomainResult<SftpSession, SftpError> {
+        connectCalls++
+        when (val verify = hostKeyVerifier.verify(target.address.normalizedHost, target.address.port, serverFingerprint)) {
+            HostKeyVerificationResult.Trusted -> Unit
+            is HostKeyVerificationResult.Unknown -> {
+                return DomainResult.err(
+                    SftpError.HostKeyUnknown(target.address.normalizedHost, target.address.port, verify.fingerprint),
+                )
+            }
+            is HostKeyVerificationResult.Mismatch -> {
+                return DomainResult.err(
+                    SftpError.HostKeyChanged(
+                        target.address.normalizedHost,
+                        target.address.port,
+                        verify.expected,
+                        verify.actual,
+                    ),
+                )
+            }
+        }
+        val passOk = when (credentials) {
+            is ResolvedCredentials.Password -> credentials.password == expectedPassword
+            is ResolvedCredentials.SshKey -> credentials.privateKeyPem.isNotBlank()
+        }
+        if (!passOk) return DomainResult.err(SftpError.AuthFailed(target.username, "Invalid password"))
+        val session = sessionFactory()
+        lastSession = session
+        return DomainResult.ok(session)
+    }
+}
+
+/** In-memory local content for upload tests. */
+class FakeLocalSourceGateway : LocalSourceGateway {
+    private val files = LinkedHashMap<String, Pair<String, ByteArray>>()
+    var openCount: Int = 0
+        private set
+    var closeCount: Int = 0
+        private set
+
+    fun add(ref: String, displayName: String, bytes: ByteArray) {
+        files[ref] = displayName to bytes
+    }
+
+    override suspend fun describe(refs: List<String>): List<LocalSourceInfo> = refs.mapNotNull { ref ->
+        files[ref]?.let { (name, bytes) -> LocalSourceInfo(ref, name, bytes.size.toLong(), null) }
+    }
+
+    override suspend fun open(ref: String): DomainResult<UploadSource, SftpError> {
+        val (_, bytes) = files[ref] ?: return DomainResult.err(SftpError.NotFound(null))
+        openCount++
+        return DomainResult.ok(
+            object : UploadSource {
+                override val sizeBytes: Long = bytes.size.toLong()
+
+                override fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (position >= bytes.size) return -1
+                    val n = minOf(length.toLong(), bytes.size - position).toInt()
+                    System.arraycopy(bytes, position.toInt(), buffer, offset, n)
+                    return n
+                }
+
+                override fun close() {
+                    closeCount++
+                }
+            },
+        )
+    }
+}
+
+class FakeNetworkMonitor(online: Boolean = true, metered: Boolean = false) : NetworkMonitor {
+    private val state = MutableStateFlow(NetworkStatus(isOnline = online, isMetered = metered))
+    override val status: StateFlow<NetworkStatus> = state.asStateFlow()
+
+    fun set(online: Boolean, metered: Boolean = state.value.isMetered) {
+        state.value = NetworkStatus(isOnline = online, isMetered = metered)
+    }
+}
+
+class FakeThumbnailStore : ThumbnailStore {
+    val stored = LinkedHashMap<String, ByteArray>()
+    val storedKinds = LinkedHashMap<String, ThumbnailKind>()
+    var storeCalls: Int = 0
+        private set
+
+    override fun lookup(key: String): String? = if (key in stored) "/thumbs/$key.webp" else null
+
+    override suspend fun store(
+        key: String,
+        kind: ThumbnailKind,
+        writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
+    ): DomainResult<String, SftpError> {
+        storeCalls++
+        val out = ByteArrayOutputStream()
+        return when (val res = writer(out)) {
+            is DomainResult.Failure -> res
+            is DomainResult.Success -> {
+                stored[key] = out.toByteArray()
+                storedKinds[key] = kind
+                DomainResult.ok("/thumbs/$key.webp")
+            }
+        }
+    }
+}
