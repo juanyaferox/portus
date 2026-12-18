@@ -135,6 +135,32 @@ class ScreensRenderTest {
     }
 
     @Test
+    fun backButtonSitsWithThePathAndGoesBack() {
+        val intents = mutableListOf<sh.portus.presentation.browser.BrowserIntent>()
+        render("browser-back") {
+            BrowserScreen(
+                state = sampleBrowser(columns = 1).copy(
+                    currentPath = "/home/ferox",
+                    canNavigateBack = true,
+                    breadcrumbs = listOf(
+                        BreadcrumbSegmentUi("/", "/", isCurrent = false),
+                        BreadcrumbSegmentUi("home", "/home", isCurrent = false),
+                        BreadcrumbSegmentUi("ferox", "/home/ferox", isCurrent = true),
+                    ),
+                ),
+                transfers = TransfersState(),
+                onIntent = { intents += it },
+                onTransfersIntent = {},
+                onGoToHosts = {},
+                onPickFilesToUpload = {},
+            )
+        }
+        compose.onNodeWithContentDescription("Ir atrás").assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        assertEquals(listOf<Any>(sh.portus.presentation.browser.BrowserIntent.NavigateBack), intents.toList())
+    }
+
+    @Test
     fun browserInstrumentListLargeFontScale() {
         render("browser-list-large-font", fontScale = 1.35f) {
             BrowserScreen(

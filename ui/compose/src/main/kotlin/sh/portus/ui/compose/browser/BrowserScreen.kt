@@ -517,26 +517,21 @@ private fun BrowserPathBreadcrumbs(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 30.dp)
+            .heightIn(min = 34.dp)
             .padding(horizontal = 20.dp),
     ) {
         if (state.canNavigateBack && !state.selectionMode) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(colors.surface)
-                    .clickable(role = Role.Button) { onIntent(BrowserIntent.NavigateBack) },
-            ) {
-                Icon(
-                    imageVector = PortusIcons.ArrowLeft,
-                    contentDescription = "Ir atrás",
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-            Spacer(Modifier.width(8.dp))
+            // Sized to sit with the path text, not over it; touch still reaches the 48 dp minimum.
+            PortusCircleButton(
+                icon = PortusIcons.ArrowLeft,
+                contentDescription = "Ir atrás",
+                onClick = { onIntent(BrowserIntent.NavigateBack) },
+                touchSize = 34.dp,
+                visualSize = 34.dp,
+                iconSize = 16.dp,
+                contentColor = colors.textMuted,
+            )
+            Spacer(Modifier.width(10.dp))
         }
 
         Row(
