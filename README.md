@@ -1,0 +1,91 @@
+# Portus (`sh.portus`)
+
+Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Compose**, **arquitectura hexagonal estricta (11 módulos)**, **Koin** y explorador en **lista por defecto o cuadrícula de 2–6 columnas (con *pinch-to-zoom*)**.
+
+## Alcance MVP (Fases 1 y 2)
+
+* **Gestión de servidores SFTP orientada a VPN:** Alta/edición de perfiles (Host/IP, Puerto, Usuario Linux y contraseña Linux — con opción plegable de clave SSH), bookmarks de rutas rápidas y cifrado silencioso en reposo mediante **Android Keystore (AES-256-GCM)**.
+* **Seguridad SSH TOFU:** Verificación de huella `SHA-256` en la primera conexión y alerta explícita si la clave del servidor cambia, con gestión/revocación en Ajustes.
+* **Explorador en lista o cuadrícula:**
+  * **Lista** por defecto, o cuadrícula de **2 a 6** columnas (desde Ajustes, barra rápida y gesto *pinch-to-zoom*).
+  * Múltiples pestañas de sesiones activas, *breadcrumbs* interactivos, filtro rápido, toggle `.dotfiles`, carpetas primero y ordenación por nombre/tamaño/fecha/extensión.
+  * Selección múltiple con barra contextual inferior: **copiar, mover, renombrar, crear carpeta, borrar y editor visual `chmod` 3×3** sincronizado con octal y `rwxr-xr-x`.
+* **Sistema de diseño propio «Instrument»:** estética de instrumento de hardware, tipografía **Doto (matriz de puntos) + Instrument Sans + JetBrains Mono** embebida e iconografía vectorial sin emojis. Ver [MASTER.md](design-system/portus/MASTER.md).
+
+## Fase 3 — Transferencias robustas
+
+* **Cola concurrente** de descargas y subidas con límite ajustable en caliente (**1–5 simultáneas**, 3 por defecto). Las vistas previas no ocupan plaza.
+* **Velocidad en tiempo real (MB/s), ETA y progreso individual** en la tira del explorador, en la hoja «Cola» y en la notificación del **ForegroundService** (`dataSync`).
+* **Pausa, reanudación, cancelación y reintento** por transferencia o de golpe («Pausar todo», «Reanudar todo», «Cancelar todo», «Limpiar»); cada fila terminada se puede quitar por separado.
+* **Reconexión automática:** ante un corte de red o de VPN se reintenta con *backoff* exponencial (hasta 8 intentos). Sin red, la transferencia espera a que vuelva (hasta 10 min) y **continúa donde se quedó**:
+  * Descargas: se recuerdan los rangos ya escritos (`ByteRangeSet`) y solo se piden los huecos.
+  * Subidas: se escriben en `.nombre.portus-part` y se reanudan desde el tamaño remoto (con margen de seguridad). Al terminar se publican con un *rename* atómico (`posix-rename@openssh.com`).
+* **Subidas desde el selector del sistema (SAF)** con el botón flotante del explorador, y **desde otras apps** con «Compartir → Subir con Portus» (uno o varios archivos). Si el nombre ya existe se puede **reemplazar, mantener ambos** (`nombre (1).ext`) u **omitir**.
+* Cerrar una sesión cancela sus transferencias tras confirmarlo. La reconexión es *single-flight*: una sola por servidor aunque varias transferencias la pidan a la vez.
+
+## Fase 4 — Pulido avanzado
+
+* **Visor integrado** de texto/código/config/logs en monoespaciada:
+  * Resaltado de sintaxis ligero (YAML, JSON, INI, XML, shell, C-like, Python, SQL, Markdown, Dockerfile, nginx y niveles de log).
+  * Búsqueda con navegación entre coincidencias, ajuste de línea, números de línea, zoom y copiar.
+  * Los archivos grandes se leen **por rangos sin descargarlos**: el primer MB, o el último en los `.log`, con cambio inicio/final.
+* **Visor de imágenes** con zoom por gesto.
+* **Visor de PDF** integrado: páginas renderizadas en el móvil (`PdfRenderer`), zoom con pellizco o doble toque e indicador de página. El resto de tipos se abre con la app externa adecuada.
+* **Miniaturas** de imágenes en la cuadrícula, con caché persistente (WebP 320 px, LRU de 64 MB). La política es configurable: **siempre / solo Wi-Fi / nunca**, para no gastar datos móviles.
+* **Varias sesiones simultáneas** como pestañas, con botón «+» para abrir otra.
+* **Bloqueo opcional** con huella/rostro/PIN del dispositivo (desactivado por defecto). Tiene periodo de gracia configurable y oculta la vista previa en Recientes (Android 13+).
+* **Personalización completa:**
+  * Paletas **Carbon, Slate, OLED, Light o Sistema** y 6 colores de acento.
+  * Lista o 2–6 columnas, densidad vertical (compacta / normal / amplia) e insignia de extensión, tamaño y permisos en la celda.
+
+## Estructura de carpetas
+
+Consulta [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) y [design-system/portus/MASTER.md](design-system/portus/MASTER.md).
+
+```text
+portus/
+├── app/                         # Composition Root (Koin DI, MainActivity, biometría, verify tests)
+├── core/
+│   ├── domain/                  # Kotlin JVM puro: modelos, puertos, motor de transferencias + TCK
+│   └── presentation/            # Kotlin JVM puro: MVI Stores headless (0 Android)
+├── adapters/
+│   ├── sftp-jsch/               # Kotlin JVM puro (mwiede/jsch · futuro sftp-rust)
+│   ├── database-room/           # Room: hosts, bookmarks, known_hosts
+│   ├── prefs-datastore/         # DataStore: preferencias de cuadrícula, tema, visor, transferencias
+│   ├── crypto-keystore/         # Android Keystore AES-256-GCM
+│   ├── local-files/             # Descargas (MediaStore), orígenes SAF, miniaturas y ForegroundService
+│   └── network-android/         # ConnectivityManager → NetworkMonitor (online / medida)
+├── ui/
+│   ├── designsystem-compose/    # Temas, tipografía, iconos vectoriales y componentes puros
+│   └── compose/                 # Pantallas Compose + shims ViewModel (no ve :core:domain)
+└── build-logic/                 # Convention plugins Gradle
+```
+
+## Comandos útiles
+
+```bash
+# Toda la suite de tests: dominio (motor de transferencias con fallos de red simulados),
+# presentación, TCK SFTP real con SSHD embebido, Room, DataStore, Keystore, orígenes de subida y
+# miniaturas, monitor de red, renderizado de pantallas, grafo Koin y límites hexagonales
+./gradlew :core:domain:test :core:presentation:test :adapters:sftp-jsch:test \
+  :adapters:database-room:testDebugUnitTest :adapters:prefs-datastore:testDebugUnitTest \
+  :adapters:crypto-keystore:testDebugUnitTest :adapters:local-files:testDebugUnitTest \
+  :adapters:network-android:testDebugUnitTest :ui:compose:testDebugUnitTest \
+  :app:testDebugUnitTest
+
+# Capturas PNG de las pantallas (Robolectric, sin emulador) → ui/compose/build/screenshots/
+./gradlew :ui:compose:testDebugUnitTest
+
+# Compilar e instalar la versión para el móvil (R8, no depurable: la debug va mucho más lenta).
+# Se firma con la clave debug local, así que se instala encima sin perder servidores ni ajustes.
+./gradlew :app:assembleRelease
+adb install -r app/build/outputs/apk/release/app-release.apk
+adb shell cmd package compile -m speed -f sh.portus   # opcional: compilación AOT completa ya
+```
+
+## Cómo migrar el motor SFTP a Rust (`russh`) más adelante
+
+1. Crear `:adapters:sftp-rust` implementando `SftpEngine` y `SftpSession` de `:core:domain`.
+2. Ejecutar `SftpEngineContractSuite.verifyAll(...)` y `SftpTransferOpsContractSuite` sobre la nueva implementación.
+3. Sustituir `sftpJschModule` por `sftpRustModule` en `app/src/main/kotlin/sh/portus/app/di/PortusModules.kt`.
+4. Cero cambios en `:core:domain`, `:core:presentation`, `:ui:*` ni el resto de adaptadores.

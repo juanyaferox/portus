@@ -1,0 +1,197 @@
+# Arquitectura Hexagonal — Portus (`sh.portus`)
+
+## Principio rector
+
+**Ningún cambio de tecnología externa —incluido reemplazar el stack de UI completo, el diseño visual, el motor SFTP, la base de datos o el cifrado— puede obligar a reescribir reglas de negocio ni flujos de UX.**
+
+Para lograrlo, el núcleo de la aplicación (**`:domain`** + **`:presentation`**) es **100 % Kotlin JVM puro**, sin dependencias de Android, Jetpack Compose, Room, DataStore, Keystore, JSch ni Koin.
+
+---
+
+## Mapa de módulos (11 módulos + `build-logic`)
+
+```mermaid
+flowchart TD
+    APP[":app<br/>(Composition Root · Koin · Activity · biometría)"]
+
+    subgraph DRIVING ["Driving Adapters (Entrada / UI)"]
+        UI[":ui-compose<br/>(Pantallas Compose + shims ViewModel)"]
+        DS[":designsystem-compose<br/>(Tokens · Temas · SVG · Componentes puros)"]
+    end
+
+    subgraph HEXAGON ["Núcleo Puro (100% Kotlin JVM — 0 Android · 0 DI)"]
+        PRES[":presentation<br/>(MVI Stores headless · Estado · Intents · Effects)"]
+        DOM[":domain<br/>(Modelos · Puertos In/Out · SessionCoordinator<br/>Motor de transferencias · Contract Tests)"]
+    end
+
+    subgraph DRIVEN ["Driven Adapters (Tecnologías intercambiables)"]
+        SFTP[":adapter-sftp-jsch<br/>(Kotlin JVM puro · mwiede/jsch)<br/>Futuro: :adapter-sftp-rust"]
+        DB[":adapter-database-room<br/>(Room: hosts · bookmarks · known_hosts)"]
+        PREFS[":adapter-prefs-datastore<br/>(DataStore: preferencias de usuario)"]
+        CRYPTO[":adapter-crypto-keystore<br/>(Android Keystore AES-GCM silencioso)"]
+        FILES[":adapter-local-files<br/>(MediaStore · SAF · miniaturas · ForegroundService)"]
+        NET[":adapter-network-android<br/>(ConnectivityManager → NetworkMonitor)"]
+    end
+
+    UI --> PRES
+    UI --> DS
+    PRES --> DOM
+
+    SFTP --> DOM
+    DB --> DOM
+    PREFS --> DOM
+    CRYPTO --> DOM
+    FILES --> DOM
+    NET --> DOM
+
+    APP --> UI
+    APP --> DS
+    APP --> PRES
+    APP --> DOM
+    APP --> SFTP
+    APP --> DB
+    APP --> PREFS
+    APP --> CRYPTO
+    APP --> FILES
+    APP --> NET
+```
+
+---
+
+## Qué aísla cada capa (y qué ocurre si la cambias entera)
+
+| Cambio radical que quieras hacer | Módulos afectados | Módulos que NO se tocan |
+|---|---|---|
+| **Cambiar el stack de UI entero** (Compose → XML Views, Compose Multiplatform, Desktop o CLI) | Reemplazas `:ui-compose` y `:designsystem-compose` | `:domain`, `:presentation`, todos los `:adapter-*` |
+| **Rediseñar completamente la estética / UX visual** (colores, tipografía, iconos, celdas) | `:designsystem-compose` (y `tokens.json`) | `:domain`, `:presentation`, `:adapter-*` |
+| **Cambiar motor SFTP** (`mwiede/jsch` → Rust `russh` + `russh-sftp` vía UniFFI) | Creas `:adapter-sftp-rust` + 1 línea en `:app` | `:domain`, `:presentation`, `:ui-compose`, `:designsystem-compose`, storage, crypto |
+| **Cambiar base de datos** (Room → SQLDelight / JSON) | Reemplazas `:adapter-database-room` + 1 línea en `:app` | Todos los demás |
+| **Cambiar preferencias** (DataStore → otro almacén) | Reemplazas `:adapter-prefs-datastore` + 1 línea en `:app` | Todos los demás |
+| **Cambiar cifrado en reposo** | Reemplazas `:adapter-crypto-keystore` + 1 línea en `:app` | Todos los demás |
+| **Cambiar el servicio en segundo plano** (ForegroundService → WorkManager u otro) | `PortusTransferService` en `:adapter-local-files` (puerto `TransferBackgroundBridge`) | `:domain` (la cola y los reintentos no cambian), `:presentation`, `:ui-*` |
+| **Cambiar la detección de red** | Reemplazas `:adapter-network-android` (puerto `NetworkMonitor`) | Todos los demás |
+| **Cambiar el método de desbloqueo** (biometría → otro) | `BiometricDeviceAuthenticator` en `:app` (interfaz `DeviceAuthenticator` de `:ui-compose`) | `:domain`, `:presentation` (`LockStore`), adaptadores |
+
+---
+
+## Reglas de blindaje (los 6 cortafuegos)
+
+### 1. `:presentation` headless (anti-acoplamiento del stack UI)
+La mayor fuga de las apps Android es meter toda la lógica de pantalla dentro de `androidx.lifecycle.ViewModel` junto a Compose y `R.string`.
+* En Portus, **`:presentation`** es **Kotlin JVM puro** y alberga las máquinas de estado MVI (`HostsStore`, `BrowserStore`, `SettingsStore`, `TransfersStore`, `ViewerStore`, `LockStore`):
+  * Gestiona pestañas activas, historial de rutas, selección múltiple, flujo de confirmación TOFU, filtros, ordenación, vista lista/cuadrícula (`1..6`, base `1` = lista) y edición de máscara `chmod`.
+  * También gestiona la proyección de la cola de transferencias (velocidad, ETA, resumen), los conflictos de subida y el visor de texto: ventanas HEAD/TAIL, búsqueda y resaltado con `SyntaxHighlighter`, que es Kotlin puro y por tanto testeable sin UI.
+  * Emite estados inmutables (`StateFlow<State>`) y efectos puntuales (`SharedFlow<Effect>`) con claves semánticas (`UiMessage`, `FileKind`, `ThemeMode`), **nunca** `R.string`, `Color` ni `Context`.
+* **`:ui-compose`** es un adaptador tonto: depende **únicamente de `:presentation` y `:designsystem-compose`** (ni siquiera importa `:domain`, así que ningún Composable ni `ViewModel` puede saltarse el flujo llamando a un repositorio). Sus `ViewModel` son *shims* de 5 líneas cuya única función es retener el `Store` ante rotaciones y cancelar su `CoroutineScope` en `onCleared()`.
+* Lo que la UI necesita de la plataforma (abrir/compartir archivos, portapapeles, autenticación del dispositivo, ocultar Recientes) entra por las interfaces `PlatformActions` y `DeviceAuthenticator`, implementadas en `:app`. Un test de arquitectura impide que `:ui:compose` mencione `androidx.biometric`.
+
+### 2. `:adapter-sftp-jsch` en Kotlin JVM puro (sin Android)
+`mwiede/jsch` no necesita Android. Mantener `:adapter-sftp-jsch` como módulo **JVM puro** permite:
+* Ejecutar tests de integración SFTP reales en segundos (sin emulador) usando un servidor SFTP embebido en tests.
+* Garantizar que el adaptador SFTP nunca toca `Context` ni APIs de Android.
+* Mantener `SessionCoordinator` (pool multi-pestaña, reconexión *single-flight*, TOFU) dentro de **`:domain`**, dejando el adaptador SFTP reducido a protocolo puro + mapeo a `SftpError`.
+* Descargas y subidas usan *framing* SFTP v3 propio sobre `ChannelSubsystem` (`FastSftpDownloader` / `FastSftpUploader`):
+  * Las peticiones van encadenadas (hasta 48 en vuelo) y las descargas reparten trabajo entre sesiones paralelas.
+  * Las lecturas por rango (`readRange`) sirven al visor.
+
+### 3. Separación estricta de Driven Adapters
+Cada tecnología externa vive en su propio módulo implementando **solo sus puertos**:
+* `:adapter-sftp-jsch` → `SftpEngine` (`SftpBrowserOps` + `SftpTransferOps`)
+* `:adapter-database-room` → `HostRepository`, `BookmarkRepository`, `KnownHostRepository`
+* `:adapter-prefs-datastore` → `PreferencesRepository`
+* `:adapter-crypto-keystore` → `SecretVault`
+* `:adapter-local-files` → `LocalFileGateway`, `LocalSourceGateway` (SAF / compartir), `ThumbnailStore`, `TransferBackgroundBridge`
+* `:adapter-network-android` → `NetworkMonitor`
+
+Ningún adaptador conoce a otro adaptador. Gradle impide los imports cruzados en tiempo de compilación.
+
+Cada adaptador Android declara **sus propios permisos** en su `AndroidManifest.xml`; el manifiesto fusionado los reúne y el de `:app` solo pide `INTERNET`:
+* `FOREGROUND_SERVICE*` y `POST_NOTIFICATIONS` los declara `local-files`.
+* `ACCESS_NETWORK_STATE` lo declara `network-android`.
+
+### 4. `:domain` blindado (sin excepciones filtradas ni dependencias implícitas)
+* Todo fallo cruza fronteras como `DomainResult<T, SftpError>` sellado (`Unreachable`, `AuthFailed`, `HostKeyUnknown`, `HostKeyChanged`, `PermissionDenied`, `NotFound`, `AlreadyExists`, `Disconnected`, `Unknown`). Nunca sube una `JSchException` ni `SQLiteException` a presentación o UI.
+* Value Objects con invariantes: `RemotePath` (POSIX normalizado), `PosixPermissions` (`0..0777`), `HostAddress` (host + puerto `1..65535`), `GridColumns` (`1..6`, por defecto `1` = lista), `ConcurrentTransfers` (`1..5`), `LockGracePeriod`.
+* Puertos auxiliares deterministas: `ClockPort`, `IdGenerator`, `DispatcherProvider`.
+* Segregación de interfaces (ISP): `SftpBrowserOps` (navegación) separado de `SftpTransferOps` (streaming, rangos, subidas reanudables).
+* `AuthMethod` sellado desde día 1: `AuthMethod.Password` (flujo principal VPN + contraseña Linux) y `AuthMethod.SshKey` (opcional, sin tocar esquema ni dominio).
+
+### 5. Contract Tests (TCK) en `:domain` (`testFixtures`)
+`:domain` expone suites de tests abstractas para cada puerto de salida:
+* `SftpEngineContractSuite`
+* `SftpTransferOpsContractSuite`: subida nueva, lectura por rangos, subida reanudada y descarga solo de huecos.
+* `HostRepositoryContractSuite`
+* `KnownHostRepositoryContractSuite`
+* `PreferencesRepositoryContractSuite`
+* `SecretVaultContractSuite`
+
+Cualquier adaptador nuevo (por ejemplo `:adapter-sftp-rust`) hereda el mismo Contract Test: si pasa en verde, cumple exactamente el contrato esperado por toda la app. Los dobles en memoria incluyen:
+* `FakeRemoteFileSystem`, que inyecta cortes de red a mitad de transferencia y bloquea fragmentos a voluntad.
+* `FakeNetworkMonitor` y `FakeLocalSourceGateway`.
+
+Con ellos el motor de transferencias se prueba sin Android ni red real.
+
+### 6. Inyección de dependencias en `:app` (Koin + verificación automática)
+* Koin vive **solo en `:app`** (y `koinViewModel()` en el borde de `:ui-compose`). `:domain` y `:presentation` tienen **0 anotaciones DI**.
+* Un test unitario `KoinGraphVerificationTest` en `:app` ejecuta `appModules.verify(...)` en cada build para detectar cualquier dependencia faltante sin esperar a runtime.
+* `HexagonalArchitectureBoundaryTest` comprueba las dependencias permitidas entre módulos y que **todo módulo incluido** en `settings.gradle.kts` esté cubierto por las reglas.
+* `build-logic/` centraliza convenciones Gradle (`portus.kotlin.jvm`, `portus.android.library`, `portus.android.compose`) para que actualizar Kotlin/AGP no toque cada módulo a mano.
+
+---
+
+## Motor de transferencias (Fase 3)
+
+`TransferRemoteFileService` (`:domain`) es la única fuente de verdad de la cola (`StateFlow<List<TransferTask>>`):
+
+| Pieza | Qué hace |
+|---|---|
+| `AdjustablePermits` | Semáforo FIFO cuyo límite (1–5) cambia en caliente desde Ajustes; las vistas previas no consumen plaza. |
+| `RetryPolicy` | Solo reintenta `Disconnected` / `Unreachable`: *backoff* 1 s → 30 s, 8 intentos. Sin red espera al `NetworkMonitor` (máx. 10 min) sin gastar intentos. |
+| `ByteRangeSet` + `TrackingRandomAccessSink` | Registran los rangos ya persistidos; al reanudar solo se piden los huecos (`skip`). Si el archivo remoto cambió de tamaño, se empieza de cero. |
+| Subidas | Escritura en `.nombre.portus-part`, reanudación desde `stat` − 256 KB, publicación con `posix-rename` (o borrar + renombrar), nombres únicos `nombre (1).ext` y limpieza del temporal al cancelar. |
+| `SessionCoordinator` | Reconexión *single-flight* por servidor. `withConnectedSession` nunca reconecta (para miniaturas y limpieza). Un `disconnect` explícito cancela las transferencias de ese servidor. |
+| `TransferBackgroundBridge` | `PortusTransferService` (`:adapter-local-files`) mantiene vivo el proceso con notificación de progreso, velocidad y estado de espera/reintento. |
+
+Los estados (`Queued`, `Running`, `Retrying`, `Paused`, `Completed`, `Failed`, `Cancelled`) se proyectan en `TransfersStore`. La UI solo pinta textos ya calculados: «38 MB/s», «~18 s», «reintento 2/8».
+
+## Vista previa, miniaturas y bloqueo (Fase 4)
+
+* `PreviewRemoteFileService` lee como máximo 1 MB por rango (HEAD, o TAIL para logs) sin descargar el archivo.
+  * Detecta binarios y decodifica UTF-8, recortando secuencias y líneas partidas en los bordes; si no es UTF-8 válido usa Latin-1.
+  * `PreviewClassifier` decide entre visor de texto, visor de imagen, visor de PDF o app externa.
+  * Imágenes y PDF se descargan a la caché de vista previa por la cola (con progreso) y la UI los muestra.
+    Los PDF se renderizan con `PdfRenderer` en `:ui:compose`, que es el adaptador Android: el dominio no sabe nada de PDF.
+  * Las expresiones regulares del visor se comprueban en `IcuRegexCompatibilityTest`: Android compila
+    `java.util.regex` con ICU, más estricto que la JVM de los tests (llaves literales sin escapar = crash).
+* `ThumbnailService` genera miniaturas según la política configurada (siempre / solo Wi-Fi / nunca):
+  * Clave de caché = SHA-1 de host + ruta + tamaño + fecha de modificación, así una imagen cambiada se regenera.
+  * Las descargas se cancelan al cerrar la sesión.
+  * `AndroidThumbnailStore` decodifica con `ImageDecoder` / EXIF y guarda WebP con poda LRU.
+* `LockStore` (`:presentation`) gestiona el bloqueo opcional, apagado por defecto:
+  * Bloquea en arranque en frío y al volver tras el periodo de gracia.
+  * Ignora las actividades externas que la propia app lanza (prompt del sistema, abrir con…).
+
+---
+
+## Estructura de carpetas y módulos Gradle (`sh.portus`)
+
+```text
+/home/ferox/portus/
+├── app/                         # :app (sh.portus.app · Koin, MainActivity, biometría, verify tests)
+├── core/                        # Núcleo 100 % Kotlin JVM (sin Android, sin DI)
+│   ├── domain/                  # :core:domain (sh.portus.domain + testFixtures TCK)
+│   └── presentation/            # :core:presentation (sh.portus.presentation · Stores MVI)
+├── adapters/                    # Driven Adapters (1 por tecnología)
+│   ├── sftp-jsch/               # :adapters:sftp-jsch (Kotlin JVM puro · swap → sftp-rust)
+│   ├── database-room/           # :adapters:database-room (Room: hosts, bookmarks, known_hosts)
+│   ├── prefs-datastore/         # :adapters:prefs-datastore (DataStore: UserPreferences)
+│   ├── crypto-keystore/         # :adapters:crypto-keystore (Android Keystore AES-GCM)
+│   ├── local-files/             # :adapters:local-files (MediaStore, SAF, miniaturas, servicio)
+│   └── network-android/         # :adapters:network-android (NetworkMonitor)
+├── ui/                          # Driving Adapters (stack visual reemplazable)
+│   ├── designsystem-compose/    # :ui:designsystem-compose (Tokens, Doto + Instrument Sans + JB Mono, SVG)
+│   └── compose/                 # :ui:compose (Pantallas + shims ViewModel · NO ve :core:domain)
+├── build-logic/                 # Convention plugins Gradle
+├── design-system/portus/        # MASTER.md + tokens.json (fuente de verdad visual)
+└── docs/ARCHITECTURE.md         # Este documento
+```
