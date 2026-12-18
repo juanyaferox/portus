@@ -1,0 +1,950 @@
+package sh.portus.presentation.browser
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FileKindClassifier
+import sh.portus.domain.model.GridColumns
+import sh.portus.domain.model.HostId
+import sh.portus.domain.model.HostWithBookmarks
+import sh.portus.domain.model.PermissionBit
+import sh.portus.domain.model.PermissionScope
+import sh.portus.domain.model.PosixPermissions
+import sh.portus.domain.model.PreviewClassifier
+import sh.portus.domain.model.PreviewKind
+import sh.portus.domain.model.RemoteNode
+import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.SessionStatus
+import sh.portus.domain.model.ThumbnailMode
+import sh.portus.domain.model.TransferId
+import sh.portus.domain.model.TransferOutcome
+import sh.portus.domain.model.TransferPurpose
+import sh.portus.domain.model.TransferState
+import sh.portus.domain.model.TransferTask
+import sh.portus.domain.model.UserPreferences
+import sh.portus.domain.port.inbound.BrowseRemoteUseCase
+import sh.portus.domain.port.inbound.ManageHostsUseCase
+import sh.portus.domain.port.inbound.ManagePreferencesUseCase
+import sh.portus.domain.port.inbound.ManageSessionsUseCase
+import sh.portus.domain.port.inbound.MutateRemoteNodeUseCase
+import sh.portus.domain.port.inbound.ThumbnailUseCase
+import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
+import sh.portus.domain.service.ByteSizeFormatter
+import sh.portus.domain.service.NameTruncator
+import sh.portus.domain.service.NodeSorter
+import sh.portus.presentation.common.UiMessage
+import sh.portus.presentation.common.toDomain
+import sh.portus.presentation.common.toSortLabel
+import sh.portus.presentation.common.toUi
+import sh.portus.presentation.common.toUiMessage
+import java.util.concurrent.ConcurrentHashMap
+
+fun interface BrowserStoreFactory {
+    fun create(scope: CoroutineScope): BrowserStore
+}
+
+class BrowserStore(
+    private val manageSessions: ManageSessionsUseCase,
+    private val manageHosts: ManageHostsUseCase,
+    private val browseRemote: BrowseRemoteUseCase,
+    private val mutateRemote: MutateRemoteNodeUseCase,
+    private val transferRemoteFile: TransferRemoteFileUseCase,
+    private val managePreferences: ManagePreferencesUseCase,
+    private val scope: CoroutineScope,
+    private val thumbnails: ThumbnailUseCase? = null,
+) {
+    private val _state = MutableStateFlow(BrowserState())
+    val state: StateFlow<BrowserState> = _state.asStateFlow()
+
+    private val _effects = MutableSharedFlow<BrowserEffect>(extraBufferCapacity = 16)
+    val effects: SharedFlow<BrowserEffect> = _effects.asSharedFlow()
+
+    private var rawNodes: List<RemoteNode> = emptyList()
+    private var currentPrefs: UserPreferences = UserPreferences()
+    private var hostsById: Map<String, HostWithBookmarks> = emptyMap()
+    private var thumbnailPaths: Map<String, String> = emptyMap()
+    private var loadJob: Job? = null
+    private var lastLoadedSessionKey: Pair<String, Boolean>? = null
+    private val historyByHost = mutableMapOf<String, ArrayDeque<RemotePath>>()
+
+    /** OPEN_PREVIEW transfers this store started for an external app (the viewer tracks its own). */
+    private val externalOpenRequests = ConcurrentHashMap.newKeySet<TransferId>()
+    private val seenUploadCompletions = HashSet<TransferId>()
+
+    // Re-projection caches (main thread only, like the rest of the store's mutable state).
+    private var sortedSource: List<RemoteNode>? = null
+    private var sortedPrefs: UserPreferences? = null
+    private var sortedQuery: String? = null
+    private var sortedNodes: List<RemoteNode> = emptyList()
+    private var lastItemsByPath: Map<String, FileItemUi> = emptyMap()
+
+    init {
+        scope.launch {
+            managePreferences.observePreferences().collect { prefs ->
+                val thumbnailsTurnedOn =
+                    currentPrefs.thumbnailMode == ThumbnailMode.NEVER && prefs.thumbnailMode != ThumbnailMode.NEVER
+                currentPrefs = prefs
+                reprojectState()
+                if (thumbnailsTurnedOn) requestThumbnails()
+            }
+        }
+        scope.launch {
+            transferRemoteFile.tasks.collect { tasks -> onTransfersChanged(tasks) }
+        }
+        scope.launch {
+            transferRemoteFile.openReadyEvents.collect { event ->
+                if (!externalOpenRequests.remove(event.transferId)) return@collect
+                _effects.emit(
+                    BrowserEffect.OpenLocalFile(
+                        absolutePath = event.localFile.absolutePath,
+                        fileName = event.localFile.fileName,
+                        mimeType = event.localFile.mimeType,
+                    ),
+                )
+            }
+        }
+        scope.launch {
+            manageHosts.observeHosts().collect { hosts ->
+                hostsById = hosts.associateBy { it.profile.id.value }
+                _state.update { current ->
+                    current.copy(
+                        tabs = current.tabs.map { tab ->
+                            tab.copy(accentKey = hostsById[tab.hostId]?.profile?.accentColorKey ?: tab.accentKey)
+                        },
+                        hostPicker = current.hostPicker?.let { buildHostPicker() },
+                        bookmarksSheet = current.bookmarksSheet?.let {
+                            buildBookmarksSheet(current.activeHostId, current.currentPath)
+                        },
+                    )
+                }
+            }
+        }
+        thumbnails?.let { thumbs ->
+            scope.launch {
+                thumbs.thumbnails.collect { map ->
+                    thumbnailPaths = map
+                    reprojectState()
+                    // StateFlow keeps only the newest map while we wait, so a burst of finished
+                    // thumbnails lands in one re-projection instead of one grid update per image.
+                    delay(THUMBNAIL_BATCH_MS)
+                }
+            }
+        }
+        scope.launch {
+            manageSessions.observeSessions().collect { sessions ->
+                val connectedIds = sessions.values
+                    .filter { it.status is SessionStatus.Connected }
+                    .map { it.hostId.value }
+
+                val previousActive = _state.value.activeHostId
+                val nextActive = when {
+                    previousActive != null && sessions.containsKey(HostId(previousActive)) -> previousActive
+                    connectedIds.isNotEmpty() -> connectedIds.first()
+                    sessions.isNotEmpty() -> sessions.keys.first().value
+                    else -> null
+                }
+
+                val tabs = sessions.values.map { info ->
+                    SessionTabUi(
+                        hostId = info.hostId.value,
+                        hostName = info.hostName,
+                        isConnected = info.status is SessionStatus.Connected,
+                        isActive = info.hostId.value == nextActive,
+                        accentKey = hostsById[info.hostId.value]?.profile?.accentColorKey ?: "emerald",
+                    )
+                }
+
+                val activeInfo = nextActive?.let { sessions[HostId(it)] }
+                val isNowConnected = activeInfo?.status is SessionStatus.Connected
+                val currentKey = nextActive?.let { it to isNowConnected }
+                val shouldLoad = nextActive != null && isNowConnected && currentKey != lastLoadedSessionKey
+                val openIds = sessions.keys.map { it.value }.toSet()
+
+                _state.update {
+                    val path = activeInfo?.currentPath?.value ?: it.currentPath
+                    val defPath = activeInfo?.defaultPath?.value ?: it.defaultPath
+                    it.copy(
+                        tabs = tabs,
+                        activeHostId = nextActive,
+                        currentPath = path,
+                        defaultPath = defPath,
+                        canNavigateBack = computeCanNavigateBack(nextActive, path),
+                        hostPicker = it.hostPicker?.let { buildHostPicker(openIds) },
+                    )
+                }
+
+                if (nextActive == null) {
+                    lastLoadedSessionKey = null
+                    historyByHost.clear()
+                    rawNodes = emptyList()
+                    thumbnails?.cancelPending()
+                    _state.update {
+                        it.copy(
+                            items = emptyList(),
+                            breadcrumbs = emptyList(),
+                            totalCount = 0,
+                            hiddenCount = 0,
+                            canNavigateBack = false,
+                            selectionMode = false,
+                            selectedPaths = emptySet(),
+                            bookmarksSheet = null,
+                        )
+                    }
+                } else if (shouldLoad) {
+                    lastLoadedSessionKey = currentKey
+                    loadDirectory(HostId(nextActive), activeInfo.currentPath, isRefresh = false)
+                } else {
+                    lastLoadedSessionKey = currentKey
+                }
+            }
+        }
+    }
+
+    fun dispatch(intent: BrowserIntent) {
+        when (intent) {
+            is BrowserIntent.ActivateHost -> activateHost(intent.hostId)
+            is BrowserIntent.CloseSessionTab -> closeSessionTab(intent.hostId)
+            is BrowserIntent.NavigateToPath -> navigateTo(RemotePath.of(intent.path), pushHistory = true)
+            BrowserIntent.NavigateBack -> navigateBack()
+            BrowserIntent.NavigateUp -> navigateUp()
+            BrowserIntent.NavigateToDefaultPath -> navigateToDefaultPath()
+            BrowserIntent.Refresh -> refresh(isPullRefresh = true)
+
+            is BrowserIntent.ClickItem -> onClickItem(intent.path)
+            is BrowserIntent.LongPressItem -> onLongPressItem(intent.path)
+            is BrowserIntent.DownloadPaths -> downloadPaths(intent.paths)
+            is BrowserIntent.OpenWithExternalApp -> rawNodes.find { it.path.value == intent.path }?.let { node ->
+                clearSelectionState()
+                openExternally(node)
+            }
+
+            BrowserIntent.ToggleSearch -> {
+                val willOpen = !_state.value.searchOpen
+                _state.update {
+                    it.copy(
+                        searchOpen = willOpen,
+                        searchQuery = if (willOpen) it.searchQuery else "",
+                    )
+                }
+                reprojectState()
+            }
+            is BrowserIntent.UpdateSearchQuery -> {
+                _state.update { it.copy(searchQuery = intent.query) }
+                reprojectState()
+            }
+            BrowserIntent.ClearSearch -> {
+                _state.update { it.copy(searchOpen = false, searchQuery = "") }
+                reprojectState()
+            }
+
+            BrowserIntent.ToggleDotfiles -> scope.launch {
+                managePreferences.setShowDotfiles(!currentPrefs.showDotfiles)
+            }
+            BrowserIntent.CycleSort -> scope.launch {
+                managePreferences.cycleSort()
+            }
+            is BrowserIntent.SelectSort -> scope.launch {
+                val (field, direction) = intent.sort.toDomain()
+                managePreferences.setSort(field, direction)
+            }
+            is BrowserIntent.SetGridColumns -> scope.launch {
+                managePreferences.setColumns(GridColumns.of(intent.columns))
+            }
+            BrowserIntent.CycleGridColumns -> scope.launch {
+                val next = if (currentPrefs.columns.value >= GridColumns.MAX) {
+                    GridColumns.MIN
+                } else {
+                    currentPrefs.columns.value + 1
+                }
+                managePreferences.setColumns(GridColumns.of(next))
+            }
+            BrowserIntent.PinchZoomIn -> scope.launch {
+                managePreferences.setColumns(currentPrefs.columns.stepIn())
+            }
+            BrowserIntent.PinchZoomOut -> scope.launch {
+                managePreferences.setColumns(currentPrefs.columns.stepOut())
+            }
+
+            BrowserIntent.ToggleSelectionMode -> {
+                val enable = !_state.value.selectionMode
+                _state.update {
+                    it.copy(
+                        selectionMode = enable,
+                        selectedPaths = if (enable) it.selectedPaths else emptySet(),
+                    )
+                }
+                reprojectState()
+            }
+            BrowserIntent.SelectAll -> {
+                val all = _state.value.items.map { it.path }.toSet()
+                _state.update { it.copy(selectionMode = true, selectedPaths = all) }
+                reprojectState()
+            }
+            BrowserIntent.ClearSelection -> clearSelectionState()
+
+            BrowserIntent.OpenCreateFolder -> _state.update {
+                it.copy(dialog = BrowserDialogUi.CreateFolder())
+            }
+            BrowserIntent.OpenEditPath -> _state.update {
+                it.copy(dialog = BrowserDialogUi.EditPath(it.currentPath))
+            }
+            BrowserIntent.OpenAddBookmark -> {
+                val path = RemotePath.of(_state.value.currentPath)
+                _state.update {
+                    it.copy(
+                        bookmarksSheet = null,
+                        dialog = BrowserDialogUi.AddBookmark(path.value, path.name),
+                    )
+                }
+            }
+            is BrowserIntent.OpenRename -> {
+                val item = rawNodes.find { it.path.value == intent.path } ?: return
+                _state.update {
+                    it.copy(
+                        inspector = null,
+                        dialog = BrowserDialogUi.Rename(item.path.value, item.name, item.name),
+                    )
+                }
+            }
+            is BrowserIntent.OpenDeleteConfirm -> {
+                if (intent.paths.isEmpty()) return
+                val names = intent.paths.map { p -> RemotePath.of(p).name }
+                _state.update {
+                    it.copy(
+                        inspector = null,
+                        dialog = BrowserDialogUi.DeleteConfirm(intent.paths, names),
+                    )
+                }
+            }
+            is BrowserIntent.OpenChmodBatch -> openChmodForPaths(intent.paths)
+            is BrowserIntent.UpdateDialogInput -> updateDialogInput(intent.value)
+            BrowserIntent.ConfirmDialog -> confirmDialog()
+            BrowserIntent.DismissDialog -> _state.update { it.copy(dialog = null) }
+
+            is BrowserIntent.ToggleChmodBit -> toggleChmodBit(intent.scopeRow, intent.permCol)
+            BrowserIntent.ApplyChmod -> applyChmod()
+            BrowserIntent.DismissInspector -> _state.update { it.copy(inspector = null) }
+            is BrowserIntent.CopyPath -> scope.launch {
+                _effects.emit(BrowserEffect.CopyToClipboard("Ruta", intent.path))
+                _effects.emit(BrowserEffect.ShowMessage(UiMessage.CopiedToClipboard("Ruta")))
+            }
+
+            is BrowserIntent.StageClipboard -> stageClipboard(intent.paths, intent.mode)
+            BrowserIntent.PasteClipboard -> pasteClipboard()
+            BrowserIntent.CancelClipboard -> _state.update { it.copy(clipboard = null) }
+
+            BrowserIntent.OpenHostPicker -> _state.update { it.copy(hostPicker = buildHostPicker()) }
+            BrowserIntent.DismissHostPicker -> _state.update { it.copy(hostPicker = null) }
+            is BrowserIntent.PickHost -> pickHost(intent.hostId)
+
+            BrowserIntent.OpenBookmarks -> _state.update {
+                it.copy(bookmarksSheet = buildBookmarksSheet(it.activeHostId, it.currentPath))
+            }
+            BrowserIntent.DismissBookmarks -> _state.update { it.copy(bookmarksSheet = null) }
+            is BrowserIntent.OpenBookmark -> {
+                _state.update { it.copy(bookmarksSheet = null) }
+                navigateTo(RemotePath.of(intent.path), pushHistory = true)
+            }
+            is BrowserIntent.RemoveBookmark -> scope.launch {
+                val label = hostsById.values.flatMap { it.bookmarks }.firstOrNull { it.id == intent.bookmarkId }?.label
+                manageHosts.removeBookmark(intent.bookmarkId)
+                if (label != null) _effects.emit(BrowserEffect.ShowMessage(UiMessage.BookmarkRemoved(label)))
+            }
+
+            is BrowserIntent.LocalFileOpened -> transferRemoteFile.notifyLocalFileOpened(intent.absolutePath)
+        }
+    }
+
+    private fun activateHost(hostId: String) {
+        val sessions = manageSessions.observeSessions().value
+        val target = sessions[HostId(hostId)] ?: return
+        _state.update { current ->
+            current.copy(
+                activeHostId = hostId,
+                defaultPath = target.defaultPath.value,
+                tabs = current.tabs.map { it.copy(isActive = it.hostId == hostId) },
+                canNavigateBack = computeCanNavigateBack(hostId, target.currentPath.value),
+                selectionMode = false,
+                selectedPaths = emptySet(),
+                inspector = null,
+                dialog = null,
+                hostPicker = null,
+                bookmarksSheet = null,
+            )
+        }
+        loadDirectory(HostId(hostId), target.currentPath, isRefresh = false)
+    }
+
+    private fun closeSessionTab(hostId: String) {
+        val running = transferRemoteFile.tasks.value.count { it.hostId.value == hostId && it.isUnfinished }
+        if (running > 0) {
+            val hostName = _state.value.tabs.find { it.hostId == hostId }?.hostName ?: hostId
+            _state.update { it.copy(dialog = BrowserDialogUi.ConfirmDisconnect(hostId, hostName, running)) }
+            return
+        }
+        disconnectNow(hostId)
+    }
+
+    private fun disconnectNow(hostId: String) {
+        scope.launch {
+            val hostName = _state.value.tabs.find { it.hostId == hostId }?.hostName ?: hostId
+            historyByHost.remove(hostId)
+            manageSessions.disconnect(HostId(hostId))
+            _effects.emit(BrowserEffect.ShowMessage(UiMessage.Disconnected(hostName)))
+            if (manageSessions.observeSessions().value.isEmpty()) {
+                _effects.emit(BrowserEffect.NavigateToHosts)
+            }
+        }
+    }
+
+    private fun pickHost(hostId: String) {
+        _state.update { it.copy(hostPicker = null) }
+        val connected = manageSessions.observeSessions().value[HostId(hostId)]?.status is SessionStatus.Connected
+        if (connected) {
+            activateHost(hostId)
+        } else {
+            scope.launch { _effects.emit(BrowserEffect.ConnectHost(hostId)) }
+        }
+    }
+
+    private fun buildHostPicker(
+        openSessionIds: Set<String> = manageSessions.observeSessions().value.keys.map { it.value }.toSet(),
+    ): List<HostPickUi> = hostsById.values.map { item ->
+        val profile = item.profile
+        HostPickUi(
+            hostId = profile.id.value,
+            name = profile.name,
+            addressDisplay = "${profile.username}@${profile.address.display()}",
+            accentKey = profile.accentColorKey,
+            isConnected = profile.id.value in openSessionIds,
+        )
+    }.sortedWith(compareBy<HostPickUi> { it.isConnected }.thenBy { it.name.lowercase() })
+
+    private fun buildBookmarksSheet(hostId: String?, currentPath: String): BookmarksSheetUi? {
+        val host = hostId?.let { hostsById[it] } ?: return null
+        val bookmarks = host.bookmarks.sortedBy { it.label.lowercase() }.map { bm ->
+            BookmarkItemUi(id = bm.id, label = bm.label, path = bm.path.value, isCurrent = bm.path.value == currentPath)
+        }
+        return BookmarksSheetUi(
+            hostName = host.profile.name,
+            bookmarks = bookmarks,
+            currentPath = currentPath,
+            currentIsBookmarked = bookmarks.any { it.isCurrent },
+        )
+    }
+
+    private fun navigateTo(path: RemotePath, pushHistory: Boolean) {
+        val hostId = _state.value.activeHostId ?: return
+        val current = RemotePath.of(_state.value.currentPath)
+        if (pushHistory && current != path) {
+            val stack = historyByHost.getOrPut(hostId) { ArrayDeque() }
+            if (stack.lastOrNull() != current) {
+                stack.addLast(current)
+                if (stack.size > 50) stack.removeFirst()
+            }
+        }
+        _state.update {
+            it.copy(
+                selectionMode = false,
+                selectedPaths = emptySet(),
+                inspector = null,
+                canNavigateBack = computeCanNavigateBack(hostId, path.value),
+            )
+        }
+        loadDirectory(HostId(hostId), path, isRefresh = false)
+    }
+
+    private fun navigateBack() {
+        val hostId = _state.value.activeHostId ?: return
+        val stack = historyByHost[hostId]
+        val previous = stack?.removeLastOrNull()
+        if (previous != null) {
+            navigateTo(previous, pushHistory = false)
+        } else {
+            val current = RemotePath.of(_state.value.currentPath)
+            if (!current.isRoot) {
+                navigateTo(current.parent(), pushHistory = false)
+            }
+        }
+    }
+
+    private fun navigateUp() {
+        val current = RemotePath.of(_state.value.currentPath)
+        if (!current.isRoot) {
+            navigateTo(current.parent(), pushHistory = true)
+        }
+    }
+
+    private fun navigateToDefaultPath() {
+        val defPath = RemotePath.of(_state.value.defaultPath)
+        if (RemotePath.of(_state.value.currentPath) != defPath) {
+            navigateTo(defPath, pushHistory = true)
+        }
+    }
+
+    private fun computeCanNavigateBack(hostId: String?, path: String): Boolean {
+        if (hostId == null) return false
+        val hasHistory = historyByHost[hostId]?.isNotEmpty() == true
+        return hasHistory || path != "/"
+    }
+
+    private fun refresh(isPullRefresh: Boolean) {
+        val hostId = _state.value.activeHostId ?: return
+        val path = RemotePath.of(_state.value.currentPath)
+        loadDirectory(HostId(hostId), path, isRefresh = isPullRefresh)
+    }
+
+    private fun loadDirectory(hostId: HostId, path: RemotePath, isRefresh: Boolean) {
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            _state.update {
+                it.copy(
+                    isLoading = !isRefresh,
+                    isRefreshing = isRefresh,
+                    errorMessage = null,
+                )
+            }
+            when (val res = browseRemote.listDirectory(hostId, path)) {
+                is DomainResult.Success -> {
+                    rawNodes = res.value.nodes
+                    val resolved = res.value.resolvedPath
+                    val segments = resolved.segments()
+                    _state.update {
+                        it.copy(
+                            currentPath = resolved.value,
+                            canNavigateBack = computeCanNavigateBack(hostId.value, resolved.value),
+                            breadcrumbs = segments.mapIndexed { idx, seg ->
+                                BreadcrumbSegmentUi(
+                                    label = seg.label,
+                                    fullPath = seg.fullPath.value,
+                                    isCurrent = idx == segments.lastIndex,
+                                )
+                            },
+                            isLoading = false,
+                            isRefreshing = false,
+                            errorMessage = null,
+                        )
+                    }
+                    reprojectState()
+                    requestThumbnails()
+                }
+                is DomainResult.Failure -> {
+                    val msg = res.error.toUiMessage()
+                    _state.update {
+                        it.copy(
+                            isLoading = false,
+                            isRefreshing = false,
+                            errorMessage = msg,
+                        )
+                    }
+                    _effects.emit(BrowserEffect.ShowMessage(msg))
+                }
+            }
+        }
+    }
+
+    private fun requestThumbnails() {
+        val thumbs = thumbnails ?: return
+        val hostId = _state.value.activeHostId ?: return
+        if (currentPrefs.thumbnailMode == ThumbnailMode.NEVER) {
+            thumbs.cancelPending()
+            return
+        }
+        thumbs.request(HostId(hostId), NodeSorter.filterAndSort(rawNodes, currentPrefs))
+    }
+
+    private fun onClickItem(path: String) {
+        if (_state.value.selectionMode) {
+            toggleSelectedPath(path)
+            return
+        }
+        val node = rawNodes.find { it.path.value == path } ?: return
+        if (node.isNavigableDirectory) {
+            navigateTo(node.path, pushHistory = true)
+            return
+        }
+        val hostId = _state.value.activeHostId ?: return
+        val kind = if (currentPrefs.inAppPreview) PreviewClassifier.previewKindOf(node) else PreviewKind.EXTERNAL
+        when (kind) {
+            PreviewKind.TEXT -> scope.launch {
+                _effects.emit(BrowserEffect.OpenViewer(ViewerRequest.Text(hostId, node.path.value, node.name, node.sizeBytes)))
+            }
+            PreviewKind.IMAGE -> scope.launch {
+                _effects.emit(BrowserEffect.OpenViewer(ViewerRequest.Image(hostId, node.path.value, node.name, node.sizeBytes)))
+            }
+            PreviewKind.PDF -> scope.launch {
+                _effects.emit(BrowserEffect.OpenViewer(ViewerRequest.Pdf(hostId, node.path.value, node.name, node.sizeBytes)))
+            }
+            PreviewKind.EXTERNAL -> openExternally(node)
+        }
+    }
+
+    private fun openExternally(node: RemoteNode) {
+        val hostId = _state.value.activeHostId ?: return
+        scope.launch {
+            when (val res = transferRemoteFile.enqueueOpenFile(HostId(hostId), node.path, node.sizeBytes)) {
+                is DomainResult.Success -> externalOpenRequests += res.value
+                is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
+            }
+        }
+    }
+
+    private fun downloadPaths(paths: List<String>) {
+        val hostId = _state.value.activeHostId ?: return
+        if (paths.isEmpty()) return
+        clearSelectionState()
+        scope.launch {
+            val remotePaths = paths.map { RemotePath.of(it) }
+            when (val res = transferRemoteFile.enqueueDownloads(HostId(hostId), remotePaths)) {
+                is DomainResult.Success -> {
+                    if (res.value > 0) {
+                        _effects.emit(
+                            BrowserEffect.ShowMessage(
+                                UiMessage.TransfersQueued(res.value, transferRemoteFile.downloadsDisplayLabel),
+                            ),
+                        )
+                    }
+                }
+                is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
+            }
+        }
+    }
+
+    /** Refreshes the listing when an upload into the visible directory finishes. */
+    private fun onTransfersChanged(tasks: List<TransferTask>) {
+        val state = _state.value
+        var refreshNeeded = false
+        for (task in tasks) {
+            if (task.purpose != TransferPurpose.UPLOAD) continue
+            val completed = task.state as? TransferState.Completed ?: continue
+            if (!seenUploadCompletions.add(task.id)) continue
+            val uploaded = (completed.outcome as? TransferOutcome.Uploaded)?.remotePath ?: continue
+            if (task.hostId.value == state.activeHostId && uploaded.parent().value == state.currentPath) {
+                refreshNeeded = true
+            }
+        }
+        if (refreshNeeded) refresh(isPullRefresh = false)
+    }
+
+    private fun onLongPressItem(path: String) {
+        if (!_state.value.selectionMode) {
+            _state.update { it.copy(selectionMode = true, selectedPaths = setOf(path)) }
+            reprojectState()
+        } else {
+            toggleSelectedPath(path)
+        }
+    }
+
+    private fun clearSelectionState() {
+        _state.update { it.copy(selectionMode = false, selectedPaths = emptySet()) }
+        reprojectState()
+    }
+
+    private fun toggleSelectedPath(path: String) {
+        _state.update { current ->
+            val updated = if (path in current.selectedPaths) {
+                current.selectedPaths - path
+            } else {
+                current.selectedPaths + path
+            }
+            current.copy(
+                selectedPaths = updated,
+                selectionMode = updated.isNotEmpty() || current.selectionMode,
+            )
+        }
+        reprojectState()
+    }
+
+    private fun openSingleInspector(node: RemoteNode) {
+        val perms = node.permissions
+        _state.update {
+            it.copy(
+                inspector = ChmodEditorUi(
+                    targetPaths = listOf(node.path.value),
+                    title = node.name,
+                    pathSubtitle = node.path.value,
+                    sizeFormatted = if (node.isNavigableDirectory) "DIR" else ByteSizeFormatter.format(node.sizeBytes),
+                    ownerDisplay = "${node.owner}:${node.group}",
+                    modifiedAtEpochMillis = node.modifiedAtEpochMillis,
+                    modeBits = perms.mode,
+                    octalDisplay = perms.toOctalString(),
+                    rwxDisplay = perms.toRwxString(),
+                    isSingleItem = true,
+                    symlinkTarget = (node as? RemoteNode.Symlink)?.targetPath,
+                ),
+            )
+        }
+    }
+
+    private fun openChmodForPaths(paths: List<String>) {
+        if (paths.isEmpty()) return
+        val firstNode = rawNodes.find { it.path.value == paths.first() }
+        if (paths.size == 1 && firstNode != null) {
+            openSingleInspector(firstNode)
+            return
+        }
+        val basePerms = firstNode?.permissions ?: PosixPermissions.DEFAULT_FILE
+        _state.update {
+            it.copy(
+                inspector = ChmodEditorUi(
+                    targetPaths = paths,
+                    title = "${paths.size} elementos",
+                    pathSubtitle = it.currentPath,
+                    sizeFormatted = null,
+                    ownerDisplay = null,
+                    modifiedAtEpochMillis = null,
+                    modeBits = basePerms.mode,
+                    octalDisplay = basePerms.toOctalString(),
+                    rwxDisplay = basePerms.toRwxString(),
+                    isSingleItem = false,
+                ),
+            )
+        }
+    }
+
+    private fun toggleChmodBit(scopeRow: Int, permCol: Int) {
+        val scopeEnum = PermissionScope.entries.getOrNull(scopeRow) ?: return
+        val bitEnum = PermissionBit.entries.getOrNull(permCol) ?: return
+        _state.update { current ->
+            val insp = current.inspector ?: return@update current
+            val updated = PosixPermissions(insp.modeBits).toggle(scopeEnum, bitEnum)
+            current.copy(
+                inspector = insp.copy(
+                    modeBits = updated.mode,
+                    octalDisplay = updated.toOctalString(),
+                    rwxDisplay = updated.toRwxString(),
+                ),
+            )
+        }
+    }
+
+    private fun applyChmod() {
+        val hostId = _state.value.activeHostId ?: return
+        val insp = _state.value.inspector ?: return
+        val perms = PosixPermissions(insp.modeBits)
+        _state.update { it.copy(inspector = insp.copy(isApplying = true)) }
+        scope.launch {
+            val remotePaths = insp.targetPaths.map { RemotePath.of(it) }
+            when (val res = mutateRemote.chmodAll(HostId(hostId), remotePaths, perms)) {
+                is DomainResult.Success -> {
+                    _state.update {
+                        it.copy(
+                            inspector = null,
+                            selectionMode = false,
+                            selectedPaths = emptySet(),
+                        )
+                    }
+                    _effects.emit(BrowserEffect.ShowMessage(UiMessage.ChmodApplied(res.value, perms.toCompactOctal())))
+                    refresh(isPullRefresh = false)
+                }
+                is DomainResult.Failure -> {
+                    _state.update { it.copy(inspector = insp.copy(isApplying = false)) }
+                    _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
+                }
+            }
+        }
+    }
+
+    private fun updateDialogInput(value: String) {
+        _state.update { current ->
+            val updated = when (val d = current.dialog) {
+                is BrowserDialogUi.CreateFolder -> d.copy(name = value)
+                is BrowserDialogUi.Rename -> d.copy(newName = value)
+                is BrowserDialogUi.EditPath -> d.copy(rawPath = value)
+                is BrowserDialogUi.AddBookmark -> d.copy(label = value)
+                else -> d
+            }
+            current.copy(dialog = updated)
+        }
+    }
+
+    private fun confirmDialog() {
+        val dialog = _state.value.dialog ?: return
+        if (dialog is BrowserDialogUi.ConfirmDisconnect) {
+            _state.update { it.copy(dialog = null) }
+            // The explicit disconnect also cancels that host's transfers in the domain.
+            disconnectNow(dialog.hostId)
+            return
+        }
+        val hostId = _state.value.activeHostId ?: return
+        _state.update { it.copy(dialog = null) }
+
+        when (dialog) {
+            is BrowserDialogUi.CreateFolder -> scope.launch {
+                val parent = RemotePath.of(_state.value.currentPath)
+                when (val res = mutateRemote.createDirectory(HostId(hostId), parent, dialog.name)) {
+                    is DomainResult.Success -> {
+                        _effects.emit(BrowserEffect.ShowMessage(UiMessage.FolderCreated(res.value.name)))
+                        refresh(isPullRefresh = false)
+                    }
+                    is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
+                }
+            }
+            is BrowserDialogUi.Rename -> scope.launch {
+                when (val res = mutateRemote.rename(HostId(hostId), RemotePath.of(dialog.targetPath), dialog.newName)) {
+                    is DomainResult.Success -> {
+                        _state.update { it.copy(selectionMode = false, selectedPaths = emptySet()) }
+                        _effects.emit(BrowserEffect.ShowMessage(UiMessage.Renamed(dialog.currentName, res.value.name)))
+                        refresh(isPullRefresh = false)
+                    }
+                    is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
+                }
+            }
+            is BrowserDialogUi.DeleteConfirm -> scope.launch {
+                val targets = dialog.paths.map { RemotePath.of(it) }
+                when (val res = mutateRemote.deleteAll(HostId(hostId), targets)) {
+                    is DomainResult.Success -> {
+                        _state.update { it.copy(selectionMode = false, selectedPaths = emptySet()) }
+                        _effects.emit(BrowserEffect.ShowMessage(UiMessage.Deleted(res.value)))
+                        refresh(isPullRefresh = false)
+                    }
+                    is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
+                }
+            }
+            is BrowserDialogUi.EditPath -> {
+                when (val parsed = RemotePath.parseOrError(dialog.rawPath)) {
+                    is DomainResult.Success -> navigateTo(parsed.value, pushHistory = true)
+                    is DomainResult.Failure -> scope.launch {
+                        _effects.emit(BrowserEffect.ShowMessage(parsed.error.toUiMessage()))
+                    }
+                }
+            }
+            is BrowserDialogUi.AddBookmark -> scope.launch {
+                val bm = manageHosts.addBookmark(HostId(hostId), dialog.label, RemotePath.of(dialog.path))
+                _effects.emit(BrowserEffect.ShowMessage(UiMessage.BookmarkAdded(bm.label)))
+            }
+            is BrowserDialogUi.ConfirmDisconnect -> Unit
+        }
+    }
+
+    private fun stageClipboard(paths: List<String>, mode: ClipboardMode) {
+        val hostId = _state.value.activeHostId ?: return
+        if (paths.isEmpty()) return
+        _state.update {
+            it.copy(
+                clipboard = ClipboardUi(hostId, paths, mode),
+                selectionMode = false,
+                selectedPaths = emptySet(),
+                inspector = null,
+            )
+        }
+        reprojectState()
+        scope.launch {
+            _effects.emit(BrowserEffect.ShowMessage(UiMessage.ClipboardReady(paths.size, mode == ClipboardMode.MOVE)))
+        }
+    }
+
+    private fun pasteClipboard() {
+        val hostId = _state.value.activeHostId ?: return
+        val clip = _state.value.clipboard ?: return
+        if (clip.sourceHostId != hostId) return
+        val destDir = RemotePath.of(_state.value.currentPath)
+        val sources = clip.paths.map { RemotePath.of(it) }
+
+        _state.update { it.copy(isMutating = true) }
+        scope.launch {
+            val res = when (clip.mode) {
+                ClipboardMode.COPY -> mutateRemote.copyAll(HostId(hostId), sources, destDir)
+                ClipboardMode.MOVE -> mutateRemote.moveAll(HostId(hostId), sources, destDir)
+            }
+            _state.update { it.copy(isMutating = false) }
+            when (res) {
+                is DomainResult.Success -> {
+                    _state.update { it.copy(clipboard = null) }
+                    val msg = if (clip.mode == ClipboardMode.MOVE) {
+                        UiMessage.Moved(res.value)
+                    } else {
+                        UiMessage.Copied(res.value)
+                    }
+                    _effects.emit(BrowserEffect.ShowMessage(msg))
+                    refresh(isPullRefresh = false)
+                }
+                is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
+            }
+        }
+    }
+
+    /** Sorting is the expensive part of a re-projection; thumbnails and selection don't change it. */
+    private fun sortedView(query: String): List<RemoteNode> {
+        if (sortedSource !== rawNodes || sortedPrefs != currentPrefs || sortedQuery != query) {
+            sortedNodes = NodeSorter.filterAndSort(rawNodes, currentPrefs, query)
+            sortedSource = rawNodes
+            sortedPrefs = currentPrefs
+            sortedQuery = query
+        }
+        return sortedNodes
+    }
+
+    private fun reprojectState() {
+        val current = _state.value
+        val sorted = sortedView(current.searchQuery)
+        val hiddenTotal = rawNodes.count { it.isHidden }
+        val cols = currentPrefs.columns
+        val thumbsOn = thumbnails != null && currentPrefs.thumbnailMode != ThumbnailMode.NEVER
+        val activeHost = current.activeHostId
+        val previousItems = lastItemsByPath
+        val uiItems = sorted.map { node ->
+            val symlinkTarget = (node as? RemoteNode.Symlink)?.targetPath
+            val item = FileItemUi(
+                path = node.path.value,
+                fullName = node.name,
+                displayName = NameTruncator.truncate(node.name, cols),
+                kind = FileKindClassifier.classify(node).toUi(),
+                extensionBadge = FileKindClassifier.badgeOf(node),
+                isDirectory = node.isNavigableDirectory,
+                isSymlink = node is RemoteNode.Symlink,
+                symlinkTarget = symlinkTarget,
+                isHidden = node.isHidden,
+                sizeFormatted = when {
+                    symlinkTarget != null -> "→ $symlinkTarget"
+                    node.isNavigableDirectory -> "DIR"
+                    else -> ByteSizeFormatter.format(node.sizeBytes)
+                },
+                sizeBytes = node.sizeBytes,
+                octalPermissions = node.permissions.toCompactOctal(),
+                rwxPermissions = node.permissions.toRwxString(),
+                modeBits = node.permissions.mode,
+                owner = node.owner,
+                group = node.group,
+                modifiedAtEpochMillis = node.modifiedAtEpochMillis,
+                isSelected = node.path.value in current.selectedPaths,
+                thumbnailPath = if (thumbsOn && activeHost != null) {
+                    thumbnailPaths[ThumbnailUseCase.keyOf(HostId(activeHost), node.path)]
+                } else {
+                    null
+                },
+            )
+            // Same instance for an unchanged file: Compose then skips its tile entirely.
+            previousItems[item.path]?.takeIf { it == item } ?: item
+        }
+        lastItemsByPath = uiItems.associateBy { it.path }
+        _state.update {
+            it.copy(
+                items = uiItems,
+                totalCount = uiItems.size,
+                hiddenCount = if (currentPrefs.showDotfiles) 0 else hiddenTotal,
+                gridColumns = cols.value,
+                showDotfiles = currentPrefs.showDotfiles,
+                showSize = currentPrefs.showSize,
+                showPermissions = currentPrefs.showPermissions,
+                showExtensionBadge = currentPrefs.showExtensionBadge,
+                density = currentPrefs.cellDensity.toUi(),
+                thumbnailsEnabled = thumbsOn,
+                sortLabel = currentPrefs.toSortLabel(),
+            )
+        }
+    }
+
+    private companion object {
+        const val THUMBNAIL_BATCH_MS = 120L
+    }
+}

@@ -1,0 +1,261 @@
+package sh.portus.presentation.browser
+
+import sh.portus.presentation.common.DensityVariant
+import sh.portus.presentation.common.FileVisualKind
+import sh.portus.presentation.common.SortLabel
+import sh.portus.presentation.common.UiMessage
+
+data class SessionTabUi(
+    val hostId: String,
+    val hostName: String,
+    val isConnected: Boolean,
+    val isActive: Boolean,
+    val accentKey: String = "emerald",
+)
+
+data class BreadcrumbSegmentUi(
+    val label: String,
+    val fullPath: String,
+    val isCurrent: Boolean,
+)
+
+data class FileItemUi(
+    val path: String,
+    val fullName: String,
+    val displayName: String,
+    val kind: FileVisualKind,
+    val extensionBadge: String?,
+    val isDirectory: Boolean,
+    val isSymlink: Boolean,
+    val symlinkTarget: String?,
+    val isHidden: Boolean,
+    val sizeFormatted: String,
+    val sizeBytes: Long,
+    val octalPermissions: String,
+    val rwxPermissions: String,
+    val modeBits: Int,
+    val owner: String,
+    val group: String,
+    val modifiedAtEpochMillis: Long,
+    val isSelected: Boolean,
+    /** Local path of a cached thumbnail (images and PDFs), when thumbnails are enabled. */
+    val thumbnailPath: String? = null,
+)
+
+data class ChmodEditorUi(
+    val targetPaths: List<String>,
+    val title: String,
+    val pathSubtitle: String,
+    val sizeFormatted: String?,
+    val ownerDisplay: String?,
+    val modifiedAtEpochMillis: Long?,
+    val modeBits: Int,
+    val octalDisplay: String,
+    val rwxDisplay: String,
+    val isSingleItem: Boolean,
+    val isApplying: Boolean = false,
+    val symlinkTarget: String? = null,
+) {
+    fun hasBit(scopeRow: Int, permCol: Int): Boolean {
+        val shift = when (scopeRow) {
+            0 -> 6 // owner
+            1 -> 3 // group
+            else -> 0 // others
+        }
+        val mask = when (permCol) {
+            0 -> 4 // read
+            1 -> 2 // write
+            else -> 1 // exec
+        }
+        return (modeBits and (mask shl shift)) != 0
+    }
+}
+
+enum class ClipboardMode {
+    COPY,
+    MOVE,
+}
+
+data class ClipboardUi(
+    val sourceHostId: String,
+    val paths: List<String>,
+    val mode: ClipboardMode,
+)
+
+/** A saved host offered by the "+" chip to open another simultaneous session. */
+data class HostPickUi(
+    val hostId: String,
+    val name: String,
+    val addressDisplay: String,
+    val accentKey: String,
+    val isConnected: Boolean,
+)
+
+data class BookmarkItemUi(
+    val id: String,
+    val label: String,
+    val path: String,
+    val isCurrent: Boolean,
+)
+
+data class BookmarksSheetUi(
+    val hostName: String,
+    val bookmarks: List<BookmarkItemUi>,
+    val currentPath: String,
+    val currentIsBookmarked: Boolean,
+)
+
+sealed interface BrowserDialogUi {
+    data class CreateFolder(val name: String = "") : BrowserDialogUi
+    data class Rename(val targetPath: String, val currentName: String, val newName: String) : BrowserDialogUi
+    data class DeleteConfirm(val paths: List<String>, val displayNames: List<String>) : BrowserDialogUi
+    data class EditPath(val rawPath: String) : BrowserDialogUi
+    data class AddBookmark(val path: String, val label: String) : BrowserDialogUi
+
+    /** Closing a session would cancel its running transfers. */
+    data class ConfirmDisconnect(val hostId: String, val hostName: String, val activeTransfers: Int) : BrowserDialogUi
+}
+
+data class BrowserState(
+    val tabs: List<SessionTabUi> = emptyList(),
+    val activeHostId: String? = null,
+    val currentPath: String = "/",
+    val defaultPath: String = "/",
+    val canNavigateBack: Boolean = false,
+    val breadcrumbs: List<BreadcrumbSegmentUi> = emptyList(),
+    val items: List<FileItemUi> = emptyList(),
+    val totalCount: Int = 0,
+    val hiddenCount: Int = 0,
+    val gridColumns: Int = 1,
+    val showDotfiles: Boolean = true,
+    val showSize: Boolean = true,
+    val showPermissions: Boolean = true,
+    val showExtensionBadge: Boolean = true,
+    val density: DensityVariant = DensityVariant.COMFORTABLE,
+    val thumbnailsEnabled: Boolean = true,
+    val sortLabel: SortLabel = SortLabel.NAME_ASC,
+    val searchOpen: Boolean = false,
+    val searchQuery: String = "",
+    val selectionMode: Boolean = false,
+    val selectedPaths: Set<String> = emptySet(),
+    val clipboard: ClipboardUi? = null,
+    val inspector: ChmodEditorUi? = null,
+    val dialog: BrowserDialogUi? = null,
+    val hostPicker: List<HostPickUi>? = null,
+    val bookmarksSheet: BookmarksSheetUi? = null,
+    val isLoading: Boolean = false,
+    val isRefreshing: Boolean = false,
+    val isMutating: Boolean = false,
+    val errorMessage: UiMessage? = null,
+) {
+    val hasActiveSession: Boolean get() = activeHostId != null
+    val selectedCount: Int get() = selectedPaths.size
+    val canPasteHere: Boolean get() = clipboard != null && clipboard.sourceHostId == activeHostId
+    val isAtDefaultPath: Boolean get() = currentPath == defaultPath
+    val activeHostName: String? get() = tabs.firstOrNull { it.hostId == activeHostId }?.hostName
+}
+
+/** What the integrated viewer should open (presentation-level, no Android types). */
+sealed interface ViewerRequest {
+    val hostId: String
+    val remotePath: String
+    val fileName: String
+    val sizeBytes: Long
+
+    data class Text(
+        override val hostId: String,
+        override val remotePath: String,
+        override val fileName: String,
+        override val sizeBytes: Long,
+    ) : ViewerRequest
+
+    data class Image(
+        override val hostId: String,
+        override val remotePath: String,
+        override val fileName: String,
+        override val sizeBytes: Long,
+    ) : ViewerRequest
+
+    data class Pdf(
+        override val hostId: String,
+        override val remotePath: String,
+        override val fileName: String,
+        override val sizeBytes: Long,
+    ) : ViewerRequest
+}
+
+sealed interface BrowserIntent {
+    data class ActivateHost(val hostId: String) : BrowserIntent
+    data class CloseSessionTab(val hostId: String) : BrowserIntent
+    data class NavigateToPath(val path: String) : BrowserIntent
+    data object NavigateBack : BrowserIntent
+    data object NavigateUp : BrowserIntent
+    data object NavigateToDefaultPath : BrowserIntent
+    data object Refresh : BrowserIntent
+
+    data class ClickItem(val path: String) : BrowserIntent
+    data class LongPressItem(val path: String) : BrowserIntent
+    data class DownloadPaths(val paths: List<String>) : BrowserIntent
+    data class OpenWithExternalApp(val path: String) : BrowserIntent
+
+    data object ToggleSearch : BrowserIntent
+    data class UpdateSearchQuery(val query: String) : BrowserIntent
+    data object ClearSearch : BrowserIntent
+
+    data object ToggleDotfiles : BrowserIntent
+    data object CycleSort : BrowserIntent
+    data class SelectSort(val sort: SortLabel) : BrowserIntent
+    data class SetGridColumns(val columns: Int) : BrowserIntent
+    data object CycleGridColumns : BrowserIntent
+    data object PinchZoomIn : BrowserIntent
+    data object PinchZoomOut : BrowserIntent
+
+    data object ToggleSelectionMode : BrowserIntent
+    data object SelectAll : BrowserIntent
+    data object ClearSelection : BrowserIntent
+
+    data object OpenCreateFolder : BrowserIntent
+    data object OpenEditPath : BrowserIntent
+    data object OpenAddBookmark : BrowserIntent
+    data class OpenRename(val path: String) : BrowserIntent
+    data class OpenDeleteConfirm(val paths: List<String>) : BrowserIntent
+    data class OpenChmodBatch(val paths: List<String>) : BrowserIntent
+    data class UpdateDialogInput(val value: String) : BrowserIntent
+    data object ConfirmDialog : BrowserIntent
+    data object DismissDialog : BrowserIntent
+
+    data class ToggleChmodBit(val scopeRow: Int, val permCol: Int) : BrowserIntent
+    data object ApplyChmod : BrowserIntent
+    data object DismissInspector : BrowserIntent
+    data class CopyPath(val path: String) : BrowserIntent
+
+    data class StageClipboard(val paths: List<String>, val mode: ClipboardMode) : BrowserIntent
+    data object PasteClipboard : BrowserIntent
+    data object CancelClipboard : BrowserIntent
+
+    data object OpenHostPicker : BrowserIntent
+    data object DismissHostPicker : BrowserIntent
+    data class PickHost(val hostId: String) : BrowserIntent
+
+    data object OpenBookmarks : BrowserIntent
+    data object DismissBookmarks : BrowserIntent
+    data class OpenBookmark(val path: String) : BrowserIntent
+    data class RemoveBookmark(val bookmarkId: String) : BrowserIntent
+
+    data class LocalFileOpened(val absolutePath: String) : BrowserIntent
+}
+
+sealed interface BrowserEffect {
+    data class ShowMessage(val message: UiMessage) : BrowserEffect
+    data class OpenLocalFile(
+        val absolutePath: String,
+        val fileName: String,
+        val mimeType: String,
+    ) : BrowserEffect
+    data class OpenViewer(val request: ViewerRequest) : BrowserEffect
+
+    /** Connect (through the hosts flow, so TOFU prompts keep working) and activate the tab. */
+    data class ConnectHost(val hostId: String) : BrowserEffect
+    data class CopyToClipboard(val label: String, val text: String) : BrowserEffect
+    data object NavigateToHosts : BrowserEffect
+}
