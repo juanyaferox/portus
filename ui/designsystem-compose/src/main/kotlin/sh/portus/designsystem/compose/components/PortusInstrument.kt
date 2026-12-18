@@ -1,5 +1,7 @@
 package sh.portus.designsystem.compose.components
 
+import androidx.compose.runtime.remember
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.composed
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -192,18 +194,20 @@ fun PortusCircleButton(
     contentColor: Color = PortusThemeTokens.colors.textPrimary,
     enabled: Boolean = true,
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(touchSize)
             .alpha(if (enabled) 1f else 0.38f)
             .clip(CircleShape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(visualSize)
+                .portusPressFeedback(interaction, CircleShape)
                 .background(containerColor, CircleShape),
         ) {
             Icon(
@@ -396,12 +400,9 @@ fun PortusFileRow(
                     vertical = if (isSelected) 2.dp else 0.dp,
                 )
                 .heightIn(min = minRowHeight)
+                .portusPressable(RoundedCornerShape(16.dp), onClick = onClick, onLongClick = onLongClick, pressedScale = 0.98f)
                 .clip(rowShape)
                 .background(if (isSelected) colors.accent else Color.Transparent)
-                .combinedClickable(
-                    onClick = onClick,
-                    onLongClick = onLongClick,
-                )
                 .padding(horizontal = if (isSelected) 10.dp else 20.dp, vertical = 10.dp),
         ) {
             Box(

@@ -79,10 +79,10 @@ fun PortusDockKey(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(DockKeySize)
+            .portusPressable(CircleShape, onClick = onClick, role = role)
             .clip(CircleShape)
             .background(fill)
-            .semantics { this.selected = selected }
-            .clickable(role = role, onClick = onClick),
+            .semantics { this.selected = selected },
     ) {
         Icon(imageVector = icon, contentDescription = contentDescription, tint = ink, modifier = Modifier.size(21.dp))
         if (badge != null) {
@@ -118,9 +118,9 @@ fun PortusDockAction(
         modifier = modifier
             .height(DockKeySize)
             .alpha(if (enabled) 1f else 0.35f)
+            .portusPressable(CircleShape, onClick = onClick, enabled = enabled)
             .clip(CircleShape)
-            .background(if (danger) colors.dangerSoft else Color.Transparent)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .background(if (danger) colors.dangerSoft else Color.Transparent),
     ) {
         Icon(imageVector = icon, contentDescription = null, tint = ink, modifier = Modifier.size(19.dp))
         Spacer(Modifier.height(3.dp))

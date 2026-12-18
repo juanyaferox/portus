@@ -106,9 +106,9 @@ fun PortusFileTile(
         modifier = modifier
             .fillMaxWidth()
             .alpha(if (isHidden && !isSelected) 0.62f else 1f)
+            .portusPressable(RoundedCornerShape(scale.corner), onClick = onClick, onLongClick = onLongClick)
             .clip(RoundedCornerShape(scale.corner))
             .background(if (isSelected) colors.accent else colors.surface)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(scale.padding),
     ) {
         // Selection changes colour, never size: the check takes the index's slot (or, with no
