@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Doto:wght@500;700;900&family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  .pt{
+    --bg:#0B0B0A; --raise:#161614; --raise2:#1F1F1C; --ink:#EDEDE6; --mu:#A09F97; --dim:#7B7A73;
+    --sig:#D4FF3A; --on-sig:#0B0B0A; --red:#FF4B3E;
+    font-family:'Instrument Sans', system-ui, sans-serif;
+    display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px 16px;
+  }
+  @media (max-width:600px){ .pt{ grid-template-columns:1fr; } }
+  .pt *{ box-sizing:border-box; margin:0; padding:0; }
+  .cell{ display:flex; flex-direction:column; gap:10px; }
+  .cap{ font-size:13px; color:var(--muted-foreground,#9a9aa3); padding-left:4px; }
+  .cap b{ color:var(--foreground,#eee); font-weight:600; }
+  .phone{ position:relative; height:740px; border-radius:36px; overflow:hidden; background:var(--bg); color:var(--ink);
+    box-shadow:0 0 0 1px rgba(255,255,255,.07), 0 24px 60px -20px rgba(0,0,0,.6); }
+  .sb{ height:36px; display:flex; align-items:center; justify-content:space-between; padding:0 24px; font-size:13px; font-weight:600; }
+  .sb i{ display:inline-block; width:22px; height:11px; border-radius:3px; border:1.5px solid var(--ink); opacity:.85; position:relative; }
+  .sb i::after{ content:''; position:absolute; inset:1.5px 6px 1.5px 1.5px; background:var(--ink); border-radius:1px; }
+  svg{ width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; flex:none; }
+  .pad{ padding:0 20px; }
+  .dot-font{ font-family:'Doto', monospace; }
+  .mono{ font-family:'JetBrains Mono', monospace; }
+  .micro{ font-family:'JetBrains Mono', monospace; font-size:10px; letter-spacing:.14em; text-transform:uppercase; color:var(--dim); }
+  .circ{ width:44px; height:44px; border-radius:50%; background:var(--raise); display:grid; place-items:center; color:var(--ink); flex:none; }
+  .dline{ height:2px; background-image:radial-gradient(circle, #3A3A35 0.9px, transparent 1.1px); background-size:5px 2px; background-repeat:repeat-x; }
+  .dgrid{ background-image:radial-gradient(circle, rgba(237,237,230,.07) 1px, transparent 1.2px); background-size:10px 10px; }
+  .sdot{ width:8px; height:8px; border-radius:50%; background:var(--sig); box-shadow:0 0 10px rgba(212,255,58,.6); flex:none; }
+  .sdot.off{ background:var(--dim); box-shadow:none; }
+
+  /* header */
+  .brand{ display:flex; justify-content:space-between; align-items:center; padding:10px 20px 0; }
+  .brand .w{ font-family:'Doto',monospace; font-weight:900; font-size:18px; letter-spacing:.18em; }
+
+  /* stats */
+  .stats{ display:flex; gap:28px; padding:22px 20px 6px; }
+  .stat .n{ font-family:'Doto',monospace; font-weight:900; font-size:72px; line-height:.85; letter-spacing:-.02em; }
+  .stat .n.off{ color:#3A3A35; }
+  .stat .micro{ margin-top:8px; }
+
+  /* host widget */
+  .widget{ margin:18px 14px 0; background:var(--raise); border-radius:30px; padding:18px 18px 0; position:relative; overflow:hidden; }
+  .w-top{ display:flex; justify-content:space-between; align-items:flex-start; }
+  .w-name{ font-size:42px; font-weight:600; letter-spacing:-.03em; line-height:1; margin-top:10px; }
+  .w-addr{ font-size:11.5px; color:var(--mu); margin-top:8px; }
+  .knob{ width:86px; height:86px; border-radius:50%; background:var(--sig); color:var(--on-sig); display:grid; place-items:center;
+    box-shadow:0 0 0 6px rgba(212,255,58,.10), 0 12px 30px -10px rgba(212,255,58,.55); }
+  .knob svg{ width:30px; height:30px; stroke-width:2.4; }
+  .knob-l{ text-align:center; margin-top:10px; color:var(--sig); }
+  .cells{ display:flex; margin:18px -18px 0; }
+  .cells > div{ flex:1; padding:12px 14px 16px 18px; }
+  .cells > div + div{ background-image:radial-gradient(circle, #3A3A35 0.9px, transparent 1.1px); background-size:2px 5px; background-repeat:repeat-y; }
+  .cells .v{ font-size:14px; font-weight:500; margin-top:5px; }
+
+  .seclab{ display:flex; justify-content:space-between; padding:24px 20px 10px; }
+  .rowx{ display:flex; align-items:center; gap:12px; height:46px; padding:0 20px; }
+  .rowx .p{ font-size:13.5px; }
+  .rowx .ar{ margin-left:auto; color:var(--dim); }
+
+  /* dock */
+  .dock{ position:absolute; left:16px; right:16px; bottom:18px; display:flex; justify-content:space-between; align-items:center; }
+  .nav{ display:flex; gap:6px; background:var(--raise); padding:6px; border-radius:999px; box-shadow:0 10px 30px rgba(0,0,0,.6); }
+  .nav .circ{ width:52px; height:52px; background:transparent; color:var(--mu); }
+  .nav .circ.on{ background:var(--ink); color:var(--bg); }
+  .go{ width:64px; height:64px; border-radius:50%; background:var(--sig); color:var(--on-sig); display:grid; place-items:center; box-shadow:0 12px 30px -8px rgba(212,255,58,.55); }
+  .go svg{ width:24px; height:24px; stroke-width:2.3; }
+  .fade{ position:absolute; left:0; right:0; bottom:0; height:130px; background:linear-gradient(transparent, var(--bg) 62%); pointer-events:none; }
+
+  /* browser */
+  .tb{ display:flex; justify-content:space-between; align-items:center; padding:8px 16px 0 20px; }
+  .hostchip{ display:flex; align-items:center; gap:9px; font-size:16px; font-weight:600; }
+  .hostchip .mono{ font-size:11.5px; color:var(--dim); font-weight:400; }
+  .path{ font-size:12.5px; color:var(--dim); margin-top:18px; }
+  .path b{ color:var(--mu); font-weight:400; }
+  .title{ font-family:'Doto',monospace; font-weight:900; font-size:60px; line-height:.95; letter-spacing:-.02em; margin-top:2px; }
+  .strip{ display:flex; align-items:center; margin:14px 0 0; padding:0 20px; height:42px; position:relative; }
+  .strip::before,.strip::after{ content:''; position:absolute; left:20px; right:20px; height:2px;
+    background-image:radial-gradient(circle, #3A3A35 0.9px, transparent 1.1px); background-size:5px 2px; }
+  .strip::before{ top:0 } .strip::after{ bottom:0 }
+  .strip .s{ font-family:'JetBrains Mono',monospace; font-size:10.5px; letter-spacing:.12em; text-transform:uppercase; color:var(--mu); display:flex; align-items:center; gap:5px; }
+  .strip .s + .s{ margin-left:18px; }
+  .strip .s.on{ color:var(--ink); }
+  .strip .s svg{ width:12px; height:12px; stroke-width:2.4; }
+  .strip .cnt{ margin-left:auto; font-family:'Doto',monospace; font-weight:900; font-size:20px; }
+  .ls{ padding:4px 0 0; }
+  .r{ display:flex; align-items:center; height:47px; padding:0 20px; position:relative; }
+  .r + .r::before{ content:''; position:absolute; top:0; left:52px; right:20px; height:2px;
+    background-image:radial-gradient(circle, #2C2C28 0.9px, transparent 1.1px); background-size:5px 2px; }
+  .r .ix{ width:32px; font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--dim); }
+  .r .nm{ font-size:16.5px; font-weight:500; letter-spacing:-.01em; }
+  .r .sl{ color:var(--sig); font-weight:600; margin-left:1px; }
+  .r .ext{ color:var(--dim); }
+  .r .mt{ margin-left:auto; font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--dim); }
+  .r.sel{ background:var(--sig); color:var(--on-sig); border-radius:16px; margin:2px 10px; padding:0 10px; }
+  .r.sel::before, .r.sel + .r::before{ display:none; }
+  .r.sel .ix, .r.sel .mt, .r.sel .sl, .r.sel .ext{ color:var(--on-sig); opacity:.65; }
+  .r.sel .ix svg{ width:16px; height:16px; stroke-width:3; opacity:1; }
+
+  /* selection */
+  .selh{ display:flex; align-items:flex-end; justify-content:space-between; padding:14px 16px 0 20px; }
+  .selh .n{ font-family:'Doto',monospace; font-weight:900; font-size:60px; line-height:.85; color:var(--sig); }
+  .acts{ position:absolute; left:10px; right:10px; bottom:18px; display:flex; justify-content:space-between; }
+  .a{ display:flex; flex-direction:column; align-items:center; gap:7px; width:62px; }
+  .a .circ{ width:56px; height:56px; background:var(--raise2); }
+  .a .micro{ font-size:9px; letter-spacing:.1em; color:var(--mu); }
+  .a.del .circ{ background:rgba(255,75,62,.14); color:var(--red); }
+  .a.del .micro{ color:var(--red); }
+
+  /* transfer */
+  .big{ font-family:'Doto',monospace; font-weight:900; font-size:132px; line-height:.8; letter-spacing:-.04em; color:var(--sig); }
+  .big span{ font-size:56px; color:var(--ink); }
+  .segs{ display:flex; gap:4px; margin-top:22px; }
+  .segs i{ flex:1; height:22px; border-radius:4px; background:var(--raise2); }
+  .segs i.on{ background:var(--sig); }
+  .segs i.half{ background:linear-gradient(90deg,var(--sig) 50%, var(--raise2) 50%); }
+  .grid2{ display:grid; grid-template-columns:1fr 1fr; margin-top:20px; }
+  .grid2 > div{ padding:12px 0 12px; }
+  .grid2 > div:nth-child(even){ padding-left:16px; background-image:radial-gradient(circle, #3A3A35 0.9px, transparent 1.1px); background-size:2px 5px; background-repeat:repeat-y; }
+  .grid2 .v{ font-size:20px; font-weight:600; letter-spacing:-.01em; margin-top:4px; }
+  .grid2 .v small{ font-size:12px; color:var(--mu); font-weight:500; }
+  .q{ display:flex; align-items:center; gap:12px; height:44px; }
+  .q .nm{ font-size:14.5px; font-weight:500; }
+  .q .st{ margin-left:auto; font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--mu); }
+  .bar{ height:3px; border-radius:2px; background:var(--raise2); width:64px; overflow:hidden; }
+  .bar i{ display:block; height:100%; background:var(--sig); }
+  .pill2{ height:52px; border-radius:999px; display:flex; align-items:center; justify-content:center; gap:8px; font-weight:600; font-size:15px; flex:1; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="ne" viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></symbol>
+    <symbol id="more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.4" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="server" viewBox="0 0 24 24"><rect x="4" y="4.5" width="16" height="6.5" rx="3.2"/><rect x="4" y="13" width="16" height="6.5" rx="3.2"/><path d="M8 7.75h.01M8 16.25h.01" stroke-width="2.6"/></symbol>
+    <symbol id="files" viewBox="0 0 24 24"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h3l2 2h6A2.5 2.5 0 0 1 20 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/></symbol>
+    <symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.8"/><circle cx="12" cy="12" r="7.5"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2"/></symbol>
+    <symbol id="upload" viewBox="0 0 24 24"><path d="M12 18V6M6.5 11.5L12 6l5.5 5.5"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 5v12M6.5 11.5L12 17l5.5-5.5"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="3"/><path d="M15.5 8.5V7a2.5 2.5 0 0 0-2.5-2.5H7A2.5 2.5 0 0 0 4.5 7v6A2.5 2.5 0 0 0 7 15.5h1.5"/></symbol>
+    <symbol id="trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V5.2c0-.7.5-1.2 1.2-1.2h2.6c.7 0 1.2.5 1.2 1.2V7M6.5 7l.8 11.2A2 2 0 0 0 9.3 20h5.4a2 2 0 0 0 2-1.8L17.5 7"/></symbol>
+    <symbol id="x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="M5.5 12.5l4.2 4.2L18.5 8"/></symbol>
+    <symbol id="sortup" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12" stroke-width="2.4"/></symbol>
+  </defs>
+</svg>
+
+<div class="pt">
+
+  <!-- 1. HOSTS -->
+  <div class="cell">
+    <div class="phone">
+      <div class="sb"><span>21:49</span><i></i></div>
+      <div class="brand"><div class="w">PORTUS</div><div class="circ"><svg><use href="#plus"/></svg></div></div>
+
+      <div class="stats dgrid" style="margin-top:8px">
+        <div class="stat"><div class="n">01</div><div class="micro">servidor</div></div>
+        <div class="stat"><div class="n off">00</div><div class="micro">sesiones activas</div></div>
+      </div>
+
+      <div class="widget">
+        <div class="w-top">
+          <div>
+            <div class="micro" style="display:flex;align-items:center;gap:8px"><span class="sdot off"></span>sin conexión</div>
+            <div class="w-name">PC</div>
+            <div class="w-addr mono">ferox@feroxmain<br>.duckdns.org:2222</div>
+          </div>
+          <div>
+            <div class="knob"><svg><use href="#arrow"/></svg></div>
+            <div class="micro knob-l">conectar</div>
+          </div>
+        </div>
+        <div class="cells">
+          <div><div class="micro">acceso</div><div class="v">Contraseña</div></div>
+          <div><div class="micro">sistema</div><div class="v">Linux</div></div>
+          <div><div class="micro">última</div><div class="v">hace 2 h</div></div>
+        </div>
+      </div>
+
+      <div class="seclab"><span class="micro">accesos rápidos</span><span class="micro" style="color:var(--mu)">03</span></div>
+      <div class="dline" style="margin:0 20px"></div>
+      <div class="rowx"><span class="p mono">~/portus</span><svg class="ar"><use href="#ne"/></svg></div>
+      <div class="dline" style="margin:0 20px"></div>
+      <div class="rowx"><span class="p mono">~/dev</span><svg class="ar"><use href="#ne"/></svg></div>
+
+      <div class="fade"></div>
+      <div class="dock">
+        <div class="nav">
+          <div class="circ on"><svg><use href="#server"/></svg></div>
+          <div class="circ"><svg><use href="#files"/></svg></div>
+          <div class="circ"><svg><use href="#gear"/></svg></div>
+        </div>
+      </div>
+    </div>
+    <div class="cap"><b>Servidores</b>: cada servidor es un «módulo» con un botón grande de conectar, como un aparato</div>
+  </div>
+
+  <!-- 2. BROWSER -->
+  <div class="cell">
+    <div class="phone">
+      <div class="sb"><span>21:49</span><i></i></div>
+      <div class="tb">
+        <div class="hostchip"><span class="sdot"></span>PC <span class="mono">12 ms</span></div>
+        <div style="display:flex;gap:8px"><div class="circ"><svg><use href="#search"/></svg></div><div class="circ"><svg><use href="#more"/></svg></div></div>
+      </div>
+      <div class="pad">
+        <div class="path mono">/ <b>home</b> /</div>
+        <div class="title">ferox</div>
+      </div>
+      <div class="strip">
+        <span class="s on">nombre <svg><use href="#sortup"/></svg></span>
+        <span class="s">ocultos·52</span>
+        <span class="s">lista</span>
+        <span class="cnt">18</span>
+      </div>
+      <div class="ls">
+        <div class="r"><span class="ix">01</span><span class="nm">Android<span class="sl">/</span></span><span class="mt">6 · 03.12</span></div>
+        <div class="r"><span class="ix">02</span><span class="nm">android-studio<span class="sl">/</span></span><span class="mt">14 · 28.11</span></div>
+        <div class="r"><span class="ix">03</span><span class="nm">auth-service<span class="sl">/</span></span><span class="mt">22 · ayer</span></div>
+        <div class="r"><span class="ix">04</span><span class="nm">designs<span class="sl">/</span></span><span class="mt">5 · 10.12</span></div>
+        <div class="r"><span class="ix">05</span><span class="nm">FarmasTerrae<span class="sl">/</span></span><span class="mt">9 · 12.12</span></div>
+        <div class="r"><span class="ix">06</span><span class="nm">InmobiGestor<span class="sl">/</span></span><span class="mt">31 · 15.12</span></div>
+        <div class="r"><span class="ix">07</span><span class="nm">portus<span class="sl">/</span></span><span class="mt">17 · hoy</span></div>
+        <div class="r"><span class="ix">08</span><span class="nm">resto<span class="ext">.tsv</span></span><span class="mt">0 B · 21:30</span></div>
+        <div class="r"><span class="ix">09</span><span class="nm">notas<span class="ext">.md</span></span><span class="mt">4 KB · lun</span></div>
+      </div>
+      <div class="fade"></div>
+      <div class="dock">
+        <div class="nav">
+          <div class="circ"><svg><use href="#server"/></svg></div>
+          <div class="circ on"><svg><use href="#files"/></svg></div>
+          <div class="circ"><svg><use href="#gear"/></svg></div>
+        </div>
+        <div class="go"><svg><use href="#upload"/></svg></div>
+      </div>
+    </div>
+    <div class="cap"><b>Explorador</b>: lista tipográfica; la «/» verde marca carpetas y los datos van alineados en columna</div>
+  </div>
+
+  <!-- 3. SELECTION -->
+  <div class="cell">
+    <div class="phone">
+      <div class="sb"><span>21:49</span><i></i></div>
+      <div class="selh">
+        <div><div class="n">02</div><div class="micro" style="margin-top:8px">seleccionados</div></div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <span class="micro" style="color:var(--ink);padding:0 10px">todo</span>
+          <div class="circ"><svg><use href="#x"/></svg></div>
+        </div>
+      </div>
+      <div class="pad"><div class="path mono" style="margin-top:22px">/ <b>home</b> / ferox</div></div>
+      <div class="strip" style="margin-top:10px"><span class="s">toca para añadir · mantén para rango</span></div>
+      <div class="ls">
+        <div class="r"><span class="ix">01</span><span class="nm">Android<span class="sl">/</span></span><span class="mt">6 · 03.12</span></div>
+        <div class="r"><span class="ix">02</span><span class="nm">android-studio<span class="sl">/</span></span><span class="mt">14 · 28.11</span></div>
+        <div class="r"><span class="ix">03</span><span class="nm">auth-service<span class="sl">/</span></span><span class="mt">22 · ayer</span></div>
+        <div class="r"><span class="ix">04</span><span class="nm">designs<span class="sl">/</span></span><span class="mt">5 · 10.12</span></div>
+        <div class="r"><span class="ix">05</span><span class="nm">FarmasTerrae<span class="sl">/</span></span><span class="mt">9 · 12.12</span></div>
+        <div class="r"><span class="ix">06</span><span class="nm">InmobiGestor<span class="sl">/</span></span><span class="mt">31 · 15.12</span></div>
+        <div class="r sel"><span class="ix"><svg><use href="#check"/></svg></span><span class="nm">portus<span class="sl">/</span></span><span class="mt">17 · hoy</span></div>
+        <div class="r sel"><span class="ix"><svg><use href="#check"/></svg></span><span class="nm">resto<span class="ext">.tsv</span></span><span class="mt">0 B · 21:30</span></div>
+      </div>
+      <div class="fade" style="height:160px"></div>
+      <div class="acts">
+        <div class="a"><div class="circ"><svg><use href="#download"/></svg></div><span class="micro">bajar</span></div>
+        <div class="a"><div class="circ"><svg><use href="#copy"/></svg></div><span class="micro">copiar</span></div>
+        <div class="a"><div class="circ"><svg><use href="#arrow"/></svg></div><span class="micro">mover</span></div>
+        <div class="a"><div class="circ"><svg><use href="#more"/></svg></div><span class="micro">más</span></div>
+        <div class="a del"><div class="circ"><svg><use href="#trash"/></svg></div><span class="micro">borrar</span></div>
+      </div>
+    </div>
+    <div class="cap"><b>Selección</b>: las filas elegidas se invierten en verde; el contador manda en la cabecera</div>
+  </div>
+
+  <!-- 4. TRANSFER -->
+  <div class="cell">
+    <div class="phone">
+      <div class="sb"><span>21:49</span><i></i></div>
+      <div class="tb">
+        <div class="hostchip"><span class="sdot"></span>Subiendo a PC</div>
+        <div class="circ"><svg><use href="#x"/></svg></div>
+      </div>
+      <div class="pad dgrid" style="padding-top:26px;padding-bottom:4px">
+        <div class="big">64<span>%</span></div>
+      </div>
+      <div class="pad">
+        <div class="segs"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="half"></i><i></i><i></i><i></i><i></i></div>
+        <div class="grid2">
+          <div><div class="micro">velocidad</div><div class="v">12.4 <small>MB/s</small></div></div>
+          <div><div class="micro">restante</div><div class="v">00:42</div></div>
+          <div><div class="micro">enviado</div><div class="v">412 <small>/ 640 MB</small></div></div>
+          <div><div class="micro">destino</div><div class="v mono" style="font-size:15px;font-weight:500">~/portus</div></div>
+        </div>
+        <div class="dline" style="margin:6px 0 4px"></div>
+        <div class="micro" style="padding:12px 0 2px">cola · 3</div>
+        <div class="q"><span class="nm">grabacion<span style="color:var(--dim)">.mp4</span></span><div class="bar" style="margin-left:auto"><i style="width:58%"></i></div><span class="st" style="margin-left:10px">58%</span></div>
+        <div class="q"><span class="nm">notas<span style="color:var(--dim)">.md</span></span><span class="st" style="color:var(--sig)">✓ hecho</span></div>
+        <div class="q"><span class="nm">build<span style="color:var(--dim)">.zip</span></span><span class="st">en espera</span></div>
+      </div>
+      <div style="position:absolute;left:20px;right:20px;bottom:22px;display:flex;gap:10px">
+        <div class="pill2" style="background:var(--raise2)"><svg><use href="#pause"/></svg>Pausar</div>
+        <div class="pill2" style="background:transparent;color:var(--red);box-shadow:inset 0 0 0 1.5px rgba(255,75,62,.45)">Cancelar</div>
+      </div>
+    </div>
+    <div class="cap"><b>Transferencia</b>: cifras grandes en matriz de puntos, legibles de un vistazo</div>
+  </div>
+
+</div>
+</body>
+</html>
