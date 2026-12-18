@@ -40,7 +40,7 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * Los archivos grandes se leen **por rangos sin descargarlos**: el primer MB, o el último en los `.log`, con cambio inicio/final.
 * **Visor de imágenes** con zoom por gesto.
 * **Visor de PDF** integrado: páginas renderizadas en el móvil (`PdfRenderer`), zoom con pellizco o doble toque e indicador de página. El resto de tipos se abre con la app externa adecuada.
-* **Miniaturas** de imágenes en la cuadrícula, con caché persistente (WebP 320 px, LRU de 64 MB). La política es configurable: **siempre / solo Wi-Fi / nunca**, para no gastar datos móviles.
+* **Miniaturas** de imágenes y de la primera página de los PDF, en la cuadrícula y en la lista, con caché persistente (WebP de 512 px por el lado corto, LRU de 64 MB). Se descargan **siempre / solo con Wi-Fi / nunca**, para no gastar datos móviles. Se pueden apagar solo para imágenes o solo para PDF, y quitar la de archivos concretos desde «más» en la selección.
 * **Varias sesiones simultáneas** como pestañas, con botón «+» para abrir otra.
 * **Bloqueo opcional** con huella/rostro/PIN del dispositivo (desactivado por defecto). Tiene periodo de gracia configurable y oculta la vista previa en Recientes (Android 13+).
 * **Personalización completa:**
