@@ -1,0 +1,553 @@
+package sh.portus.presentation
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Assertions.assertArrayEquals
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import sh.portus.domain.contract.FakeBookmarkRepository
+import sh.portus.domain.contract.FakeClock
+import sh.portus.domain.contract.FakeHostRepository
+import sh.portus.domain.contract.FakeKnownHostRepository
+import sh.portus.domain.contract.FakeLocalFileGateway
+import sh.portus.domain.contract.FakeLocalSourceGateway
+import sh.portus.domain.contract.FakePreferencesRepository
+import sh.portus.domain.contract.FakeRemoteFileSystem
+import sh.portus.domain.contract.FakeSecretVault
+import sh.portus.domain.contract.FakeSftpEngine
+import sh.portus.domain.contract.FakeSftpSession
+import sh.portus.domain.contract.FakeThumbnailStore
+import sh.portus.domain.contract.SequentialIdGenerator
+import sh.portus.domain.contract.TestDispatcherProvider
+import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.LockGracePeriod
+import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.ThumbnailMode
+import sh.portus.domain.port.inbound.AuthInput
+import sh.portus.domain.port.inbound.SaveHostRequest
+import sh.portus.domain.port.outbound.AlwaysOnlineNetworkMonitor
+import sh.portus.domain.service.BrowseRemoteService
+import sh.portus.domain.service.ManageHostsService
+import sh.portus.domain.service.ManagePreferencesService
+import sh.portus.domain.service.ManageSessionsService
+import sh.portus.domain.service.MutateRemoteNodeService
+import sh.portus.domain.service.PreviewRemoteFileService
+import sh.portus.domain.service.SessionCoordinator
+import sh.portus.domain.service.ThumbnailService
+import sh.portus.domain.service.TransferRemoteFileService
+import sh.portus.presentation.browser.BrowserDialogUi
+import sh.portus.presentation.browser.BrowserEffect
+import sh.portus.presentation.browser.BrowserIntent
+import sh.portus.presentation.browser.BrowserStore
+import sh.portus.presentation.browser.ViewerRequest
+import sh.portus.presentation.common.AccentVariant
+import sh.portus.presentation.common.DensityVariant
+import sh.portus.presentation.common.ThemeVariant
+import sh.portus.presentation.common.ThumbnailPolicy
+import sh.portus.presentation.common.UiMessage
+import sh.portus.presentation.lock.LockIntent
+import sh.portus.presentation.lock.LockStore
+import sh.portus.presentation.settings.SettingsIntent
+import sh.portus.presentation.settings.SettingsStore
+import sh.portus.presentation.transfers.ConflictChoice
+import sh.portus.presentation.transfers.TransferStatusUi
+import sh.portus.presentation.transfers.TransfersEffect
+import sh.portus.presentation.transfers.TransfersIntent
+import sh.portus.presentation.transfers.TransfersStore
+import sh.portus.presentation.viewer.MediaKind
+import sh.portus.presentation.viewer.SyntaxHighlighter
+import sh.portus.presentation.viewer.SyntaxLanguage
+import sh.portus.presentation.viewer.TokenKind
+import sh.portus.presentation.viewer.ViewerContentUi
+import sh.portus.presentation.viewer.ViewerEffect
+import sh.portus.presentation.viewer.ViewerIntent
+import sh.portus.presentation.viewer.ViewerStore
+import sh.portus.presentation.viewer.ViewerWindow
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PhaseThreeFourStoresTest {
+
+    private class Harness(testScope: TestScope) {
+        val dispatcher = StandardTestDispatcher(testScope.testScheduler)
+        val scope = TestScope(dispatcher)
+        val fs = FakeRemoteFileSystem()
+        val bookmarks = FakeBookmarkRepository()
+        val hosts = FakeHostRepository(bookmarks)
+        val knownHosts = FakeKnownHostRepository()
+        val prefs = FakePreferencesRepository()
+        val vault = FakeSecretVault()
+        val localFiles = FakeLocalFileGateway()
+        val sources = FakeLocalSourceGateway()
+        val clock = FakeClock(1_000_000L)
+        val engine = FakeSftpEngine(
+            expectedPassword = "pw",
+            sessionFactory = { FakeSftpSession(homePath = RemotePath.of("/srv"), fs = fs) },
+        )
+        val coordinator = SessionCoordinator(engine, hosts, knownHosts, vault, clock, TestDispatcherProvider(dispatcher))
+        val manageHosts = ManageHostsService(hosts, bookmarks, vault, coordinator, SequentialIdGenerator())
+        val manageSessions = ManageSessionsService(coordinator)
+        val transfers = TransferRemoteFileService(
+            coordinator = coordinator,
+            localFileGateway = localFiles,
+            clock = clock,
+            idGenerator = SequentialIdGenerator("tx"),
+            dispatchers = TestDispatcherProvider(dispatcher),
+            managerScope = scope,
+            localSourceGateway = sources,
+            preferences = prefs,
+        )
+        val managePrefs = ManagePreferencesService(prefs, knownHosts)
+        val thumbStore = FakeThumbnailStore()
+        val thumbnails = ThumbnailService(
+            coordinator = coordinator,
+            store = thumbStore,
+            networkMonitor = AlwaysOnlineNetworkMonitor,
+            preferences = prefs,
+            dispatchers = TestDispatcherProvider(dispatcher),
+            scope = scope,
+        )
+        val browser = BrowserStore(
+            manageSessions, manageHosts, BrowseRemoteService(coordinator), MutateRemoteNodeService(coordinator),
+            transfers, managePrefs, scope, thumbnails,
+        )
+        val transfersStore = TransfersStore(transfers, managePrefs, scope)
+        val viewer = ViewerStore(PreviewRemoteFileService(coordinator), transfers, scope)
+        val lock = LockStore(managePrefs, clock, scope)
+        val settings = SettingsStore(managePrefs, scope)
+
+        val browserEffects = mutableListOf<BrowserEffect>()
+        val transferEffects = mutableListOf<TransfersEffect>()
+        val viewerEffects = mutableListOf<ViewerEffect>()
+
+        init {
+            fs.nodes[RemotePath.of("/srv/conf.d")] = FakeSftpSession.dirNode(RemotePath.of("/srv/conf.d"))
+            fs.putFile(RemotePath.of("/srv/nginx.conf"), "server {\n  listen 80;\n}\n".toByteArray())
+            fs.putFile(RemotePath.of("/srv/photo.png"), ByteArray(4096) { 7 })
+            fs.putFile(RemotePath.of("/srv/report.pdf"), ByteArray(2048) { 1 })
+            fs.putFile(RemotePath.of("/srv/backup.tar.gz"), ByteArray(1024) { 3 })
+            scope.launch { browser.effects.collect { browserEffects += it } }
+            scope.launch { transfersStore.effects.collect { transferEffects += it } }
+            scope.launch { viewer.effects.collect { viewerEffects += it } }
+        }
+
+        suspend fun connect(name: String = "nas", ip: String = "10.8.0.5"): String {
+            val saved = manageHosts.saveHost(
+                SaveHostRequest(name = name, host = ip, username = "ferox", auth = AuthInput.Password("pw"), initialPath = "/srv"),
+            )
+            val id = (saved as DomainResult.Success).value.id
+            knownHosts.trust(KnownHost(ip, 22, engine.serverFingerprint, 1L))
+            manageSessions.connect(id)
+            scope.advanceUntilIdle()
+            return id.value
+        }
+
+        fun close() = scope.cancel()
+    }
+
+    @Test
+    fun `text viewer streams the tail of big logs, switches to the head and searches`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            val log = (1..40_000).joinToString("\n", postfix = "\n") { "2026-12-15 INFO request $it" }
+            h.fs.putFile(RemotePath.of("/srv/app.log"), log.toByteArray())
+
+            h.viewer.dispatch(ViewerIntent.OpenText(hostId, "/srv/app.log", "app.log", log.length.toLong()))
+            h.scope.advanceUntilIdle()
+            var text = h.viewer.state.value.content as ViewerContentUi.Text
+            assertFalse(text.isLoading)
+            assertEquals(ViewerWindow.TAIL, text.window)
+            assertTrue(text.canSwitchWindow)
+            assertTrue(text.windowLabel!!.startsWith("Últimos"))
+            assertEquals("2026-12-15 INFO request 40000", text.lines.last().text)
+            assertEquals(SyntaxLanguage.LOG, text.language)
+            assertTrue(h.viewerEffects.any { it is ViewerEffect.ScrollToLine }, "tail opens scrolled to the end")
+
+            h.viewer.dispatch(ViewerIntent.UpdateSearch("request 39999"))
+            h.scope.advanceUntilIdle()
+            text = h.viewer.state.value.content as ViewerContentUi.Text
+            assertEquals(1, text.matches.size)
+            assertEquals("1/1", text.matchLabel)
+
+            h.viewer.dispatch(ViewerIntent.SwitchWindow(ViewerWindow.HEAD))
+            h.scope.advanceUntilIdle()
+            text = h.viewer.state.value.content as ViewerContentUi.Text
+            assertEquals("2026-12-15 INFO request 1", text.lines.first().text)
+            assertTrue(text.windowLabel!!.startsWith("Primeros"))
+            assertTrue(text.matches.isEmpty(), "line 39999 is not in the first megabyte")
+
+            h.viewer.dispatch(ViewerIntent.ZoomIn)
+            h.viewer.dispatch(ViewerIntent.ToggleWrap)
+            text = h.viewer.state.value.content as ViewerContentUi.Text
+            assertTrue(text.fontScale > 1f)
+            assertFalse(text.wrapLines)
+
+            h.viewer.dispatch(ViewerIntent.CopyPath)
+            h.scope.advanceUntilIdle()
+            assertTrue(h.viewerEffects.any { it is ViewerEffect.CopyToClipboard && it.text == "/srv/app.log" })
+
+            h.viewer.dispatch(ViewerIntent.Close)
+            assertNull(h.viewer.state.value.content)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `image viewer downloads through the queue, shows the cached file and keeps the queue clean`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.viewer.dispatch(ViewerIntent.OpenImage(hostId, "/srv/photo.png", "photo.png", 4096))
+            h.scope.advanceUntilIdle()
+
+            val image = h.viewer.state.value.content as ViewerContentUi.Media
+            assertEquals(MediaKind.IMAGE, image.kind)
+            assertTrue(image.isReady, "image must be ready: $image")
+            assertEquals("/cache/sftp_preview/photo.png", image.localPath)
+            assertEquals("image/png", image.mimeType)
+            assertTrue(h.transfers.tasks.value.isEmpty(), "previews shown in-app are dismissed from the queue")
+
+            h.viewer.dispatch(ViewerIntent.Share)
+            h.scope.advanceUntilIdle()
+            assertTrue(h.viewerEffects.any { it is ViewerEffect.ShareLocalFile && it.absolutePath == image.localPath })
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `pdf viewer caches the file through the queue and hands the local copy to the renderer`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.viewer.dispatch(ViewerIntent.OpenPdf(hostId, "/srv/report.pdf", "report.pdf", 2048))
+            h.scope.advanceUntilIdle()
+
+            val pdf = h.viewer.state.value.content as ViewerContentUi.Media
+            assertEquals(MediaKind.PDF, pdf.kind)
+            assertTrue(pdf.isReady, "pdf must be ready: $pdf")
+            assertEquals("/cache/sftp_preview/report.pdf", pdf.localPath)
+            assertEquals("application/pdf", pdf.mimeType)
+            assertTrue(h.transfers.tasks.value.isEmpty(), "previews shown in-app are dismissed from the queue")
+
+            h.viewer.dispatch(ViewerIntent.OpenExternally)
+            h.scope.advanceUntilIdle()
+            assertTrue(h.viewerEffects.any { it is ViewerEffect.OpenLocalFile && it.absolutePath == pdf.localPath })
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `taps route text, images and pdfs to the viewer and everything else to external apps`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            h.browser.dispatch(BrowserIntent.ClickItem("/srv/photo.png"))
+            h.browser.dispatch(BrowserIntent.ClickItem("/srv/report.pdf"))
+            h.browser.dispatch(BrowserIntent.ClickItem("/srv/backup.tar.gz"))
+            h.scope.advanceUntilIdle()
+
+            assertTrue(h.browserEffects.any { it is BrowserEffect.OpenViewer && it.request is ViewerRequest.Image })
+            assertTrue(h.browserEffects.any { it is BrowserEffect.OpenViewer && it.request is ViewerRequest.Pdf })
+            val external = h.browserEffects.filterIsInstance<BrowserEffect.OpenLocalFile>().single()
+            assertEquals("backup.tar.gz", external.fileName)
+
+            // With the integrated viewer disabled, even text files go to another app.
+            h.settings.dispatch(SettingsIntent.SetInAppPreview(false))
+            h.scope.advanceUntilIdle()
+            h.browserEffects.clear()
+            h.browser.dispatch(BrowserIntent.ClickItem("/srv/nginx.conf"))
+            h.scope.advanceUntilIdle()
+            assertEquals("text/plain", h.browserEffects.filterIsInstance<BrowserEffect.OpenLocalFile>().single().mimeType)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `uploads ask before replacing existing files and refresh the visible folder`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.sources.add("content://picked/1", "nginx.conf", "server { listen 443; }".toByteArray())
+            h.sources.add("content://picked/2", "new.txt", "hello".toByteArray())
+
+            h.transfersStore.dispatch(TransfersIntent.UploadFiles(hostId, "/srv", listOf("content://picked/1", "content://picked/2")))
+            h.scope.advanceUntilIdle()
+            val conflict = h.transfersStore.state.value.uploadConflict
+            assertNotNull(conflict)
+            assertEquals(listOf("nginx.conf"), conflict!!.conflictingNames)
+            assertEquals(2, conflict.totalCount)
+            assertTrue(h.fs.contents[RemotePath.of("/srv/new.txt")] == null, "nothing is uploaded before the user decides")
+
+            h.transfersStore.dispatch(TransfersIntent.ResolveConflicts(ConflictChoice.REPLACE))
+            h.scope.advanceUntilIdle()
+
+            assertNull(h.transfersStore.state.value.uploadConflict)
+            assertArrayEquals("server { listen 443; }".toByteArray(), h.fs.contents[RemotePath.of("/srv/nginx.conf")])
+            assertArrayEquals("hello".toByteArray(), h.fs.contents[RemotePath.of("/srv/new.txt")])
+            assertTrue(h.browser.state.value.items.any { it.fullName == "new.txt" }, "listing refreshes after uploads")
+            assertTrue(h.transferEffects.any { (it as? TransfersEffect.ShowMessage)?.message == UiMessage.UploadsQueued(2, "/srv") })
+            assertEquals(2, h.transfersStore.state.value.items.count { it.status == TransferStatusUi.COMPLETED && it.isUpload })
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `files shared from other apps wait until the user picks a destination folder`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.sources.add("content://shared/9", "IMG_2026.jpg", ByteArray(1500) { 3 })
+
+            h.transfersStore.dispatch(TransfersIntent.StageSharedFiles(listOf("content://shared/9")))
+            h.scope.advanceUntilIdle()
+            val pending = h.transfersStore.state.value.pendingShare
+            assertNotNull(pending)
+            assertEquals(listOf("IMG_2026.jpg"), pending!!.fileNames)
+
+            h.transfersStore.dispatch(TransfersIntent.UploadStagedHere(hostId, "/srv/conf.d"))
+            h.scope.advanceUntilIdle()
+            assertNull(h.transfersStore.state.value.pendingShare)
+            assertEquals(1500, h.fs.contents[RemotePath.of("/srv/conf.d/IMG_2026.jpg")]?.size)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `queue items can be paused and resumed, and closing a busy tab asks first`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.fs.putFile(RemotePath.of("/srv/big.iso"), ByteArray(64 * 1024) { 5 })
+            val gate = Channel<Unit>(Channel.UNLIMITED)
+            h.fs.chunkGate = { path, _ -> if (path.name == "big.iso") gate.receive() }
+
+            h.browser.dispatch(BrowserIntent.DownloadPaths(listOf("/srv/big.iso")))
+            gate.send(Unit)
+            h.scope.advanceUntilIdle()
+            val running = h.transfersStore.state.value.items.single()
+            assertEquals(TransferStatusUi.RUNNING, running.status)
+            assertTrue(running.canPause)
+            // Progress emissions are throttled (150 ms wall clock), so only the prefix is deterministic here.
+            assertTrue(h.transfersStore.state.value.summary!!.startsWith("Descargando big.iso"))
+            assertEquals("Descargando de nas", h.transfersStore.state.value.heroTitle)
+            assertEquals("Descargas/Portus", h.transfersStore.state.value.destinationLabel)
+            assertNotNull(h.transfersStore.state.value.transferredLabel)
+
+            h.transfersStore.dispatch(TransfersIntent.Pause(running.id))
+            gate.send(Unit)
+            h.scope.advanceUntilIdle()
+            val paused = h.transfersStore.state.value.items.single()
+            assertEquals(TransferStatusUi.PAUSED, paused.status)
+            assertTrue(paused.canResume)
+            assertTrue(paused.detailText.startsWith("En pausa"))
+
+            h.transfersStore.dispatch(TransfersIntent.Resume(paused.id))
+            gate.send(Unit)
+            h.scope.advanceUntilIdle()
+            assertEquals(TransferStatusUi.RUNNING, h.transfersStore.state.value.items.single().status)
+
+            // Closing the session tab while it transfers asks for confirmation first.
+            h.browser.dispatch(BrowserIntent.CloseSessionTab(hostId))
+            val dialog = h.browser.state.value.dialog
+            assertTrue(dialog is BrowserDialogUi.ConfirmDisconnect && dialog.activeTransfers == 1, "dialog=$dialog")
+            h.browser.dispatch(BrowserIntent.ConfirmDialog)
+            h.scope.advanceUntilIdle()
+            assertEquals(TransferStatusUi.CANCELLED, h.transfersStore.state.value.items.single().status)
+            assertTrue(h.browser.state.value.tabs.isEmpty())
+            assertTrue(h.browserEffects.contains(BrowserEffect.NavigateToHosts))
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `image and pdf cells show cached thumbnails unless thumbnails are disabled`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val photo = h.browser.state.value.items.first { it.fullName == "photo.png" }
+            val pdf = h.browser.state.value.items.first { it.fullName == "report.pdf" }
+            assertNotNull(photo.thumbnailPath, "image thumbnail must be projected into the grid")
+            assertNotNull(pdf.thumbnailPath, "pdf thumbnail must be projected into the grid")
+            assertNull(h.browser.state.value.items.first { it.fullName == "nginx.conf" }.thumbnailPath)
+            assertEquals(2, h.thumbStore.storeCalls)
+
+            h.prefs.update { it.copy(thumbnailMode = ThumbnailMode.NEVER) }
+            h.scope.advanceUntilIdle()
+            assertFalse(h.browser.state.value.thumbnailsEnabled)
+            assertNull(h.browser.state.value.items.first { it.fullName == "photo.png" }.thumbnailPath)
+            assertNull(h.browser.state.value.items.first { it.fullName == "report.pdf" }.thumbnailPath)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `optional lock engages on cold start and only after the grace period`() = runTest {
+        val h = Harness(this)
+        try {
+            h.scope.advanceUntilIdle()
+            assertFalse(h.lock.state.value.isLocked, "the lock is off by default")
+
+            h.prefs.update { it.copy(appLockEnabled = true, appLockGrace = LockGracePeriod(30)) }
+            h.scope.advanceUntilIdle()
+            assertFalse(h.lock.state.value.isLocked, "enabling while in use does not lock immediately")
+
+            // Cold start with the lock on.
+            val coldStart = LockStore(h.managePrefs, h.clock, h.scope)
+            h.scope.advanceUntilIdle()
+            assertTrue(coldStart.state.value.isLocked)
+            coldStart.dispatch(LockIntent.AuthenticationSucceeded)
+            assertFalse(coldStart.state.value.isLocked)
+
+            coldStart.dispatch(LockIntent.AppBackgrounded)
+            h.clock.currentMillis += 10_000
+            coldStart.dispatch(LockIntent.AppForegrounded)
+            assertFalse(coldStart.state.value.isLocked, "within the grace period")
+
+            coldStart.dispatch(LockIntent.AppBackgrounded)
+            h.clock.currentMillis += 31_000
+            coldStart.dispatch(LockIntent.AppForegrounded)
+            assertTrue(coldStart.state.value.isLocked, "after the grace period")
+            coldStart.dispatch(LockIntent.AuthenticationSucceeded)
+
+            // Portus' own file picker does not trigger the lock.
+            coldStart.dispatch(LockIntent.ExpectExternalActivity)
+            coldStart.dispatch(LockIntent.AppBackgrounded)
+            h.clock.currentMillis += 120_000
+            coldStart.dispatch(LockIntent.AppForegrounded)
+            assertFalse(coldStart.state.value.isLocked)
+
+            h.prefs.update { it.copy(appLockEnabled = false) }
+            h.scope.advanceUntilIdle()
+            assertFalse(coldStart.state.value.lockEnabled)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `settings expose every phase 4 personalization option`() = runTest {
+        val h = Harness(this)
+        try {
+            listOf(
+                SettingsIntent.SetThemeVariant(ThemeVariant.SLATE),
+                SettingsIntent.SetAccent(AccentVariant.VIOLET),
+                SettingsIntent.SetDensity(DensityVariant.COMPACT),
+                SettingsIntent.SetThumbnailPolicy(ThumbnailPolicy.ALWAYS),
+                SettingsIntent.SetShowExtensionBadge(false),
+                SettingsIntent.SetShowPermissions(false),
+                SettingsIntent.SetMaxConcurrentTransfers(9),
+                SettingsIntent.SetAutoRetryTransfers(false),
+                SettingsIntent.SetAppLock(true),
+                SettingsIntent.SetAppLockGrace(61),
+            ).forEach(h.settings::dispatch)
+            h.scope.advanceUntilIdle()
+
+            val s = h.settings.state.value
+            assertEquals(ThemeVariant.SLATE, s.themeVariant)
+            assertEquals(AccentVariant.VIOLET, s.accent)
+            assertEquals(DensityVariant.COMPACT, s.density)
+            assertEquals(ThumbnailPolicy.ALWAYS, s.thumbnailPolicy)
+            assertFalse(s.showExtensionBadge)
+            assertFalse(s.showPermissions)
+            assertEquals(5, s.maxConcurrentTransfers, "clamped to the supported maximum")
+            assertFalse(s.autoRetryTransfers)
+            assertTrue(s.appLockEnabled)
+            assertEquals(60, s.appLockGraceSeconds, "snapped to the nearest allowed grace period")
+            assertEquals(5, h.transfersStore.state.value.maxConcurrent)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `host picker opens new sessions and the bookmarks sheet manages favorites`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect(name = "nas", ip = "10.8.0.5")
+            val second = (h.manageHosts.saveHost(
+                SaveHostRequest(name = "vps", host = "10.8.0.9", username = "root", auth = AuthInput.Password("pw")),
+            ) as DomainResult.Success).value.id.value
+            h.scope.advanceUntilIdle()
+
+            h.browser.dispatch(BrowserIntent.OpenHostPicker)
+            val picker = h.browser.state.value.hostPicker!!
+            assertEquals(listOf("vps", "nas"), picker.map { it.name }, "hosts without a session first")
+            assertEquals(listOf(false, true), picker.map { it.isConnected })
+            h.browser.dispatch(BrowserIntent.PickHost(second))
+            h.scope.advanceUntilIdle()
+            assertNull(h.browser.state.value.hostPicker)
+            assertTrue(h.browserEffects.contains(BrowserEffect.ConnectHost(second)))
+
+            h.browser.dispatch(BrowserIntent.NavigateToPath("/srv/conf.d"))
+            h.scope.advanceUntilIdle()
+            h.browser.dispatch(BrowserIntent.OpenAddBookmark)
+            h.browser.dispatch(BrowserIntent.UpdateDialogInput("conf"))
+            h.browser.dispatch(BrowserIntent.ConfirmDialog)
+            h.scope.advanceUntilIdle()
+
+            h.browser.dispatch(BrowserIntent.OpenBookmarks)
+            h.scope.advanceUntilIdle()
+            val sheet = h.browser.state.value.bookmarksSheet!!
+            assertTrue(sheet.currentIsBookmarked)
+            val bookmark = sheet.bookmarks.single()
+            assertEquals("conf", bookmark.label)
+
+            h.browser.dispatch(BrowserIntent.RemoveBookmark(bookmark.id))
+            h.scope.advanceUntilIdle()
+            assertTrue(h.browser.state.value.bookmarksSheet!!.bookmarks.isEmpty())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `syntax highlighter colors configs, scripts and logs without false positives`() {
+        fun kindsOf(line: String, lang: SyntaxLanguage): Map<String, TokenKind> =
+            SyntaxHighlighter.highlight(line, lang).associate { line.substring(it.start, it.end) to it.kind }
+
+        val yaml = kindsOf("  image: \"nginx:1.27\"  # pinned", SyntaxLanguage.YAML)
+        assertEquals(TokenKind.KEY, yaml["image"])
+        assertEquals(TokenKind.STRING, yaml["\"nginx:1.27\""])
+        assertEquals(TokenKind.COMMENT, yaml["# pinned"])
+
+        val shell = kindsOf("export PATH=\$HOME/bin:\$PATH # comment", SyntaxLanguage.SHELL)
+        assertEquals(TokenKind.KEYWORD, shell["export"])
+        assertEquals(TokenKind.VARIABLE, shell["\$HOME"])
+        assertEquals(TokenKind.COMMENT, shell["# comment"])
+        assertTrue(SyntaxHighlighter.highlight("echo \$# args", SyntaxLanguage.SHELL).none { it.kind == TokenKind.COMMENT })
+
+        val log = kindsOf("2026-12-15 10:00:01 ERROR db timeout after 30s", SyntaxLanguage.LOG)
+        assertEquals(TokenKind.TIMESTAMP, log["2026-12-15 10:00:01"])
+        assertEquals(TokenKind.LOG_ERROR, log["ERROR"])
+
+        val json = kindsOf("{\"port\": 8080, \"tls\": true}", SyntaxLanguage.JSON)
+        assertEquals(TokenKind.KEY, json["\"port\""])
+        assertEquals(TokenKind.NUMBER, json["8080"])
+        assertEquals(TokenKind.LITERAL, json["true"])
+
+        assertEquals(TokenKind.SECTION, kindsOf("[Unit]", SyntaxLanguage.INI)["[Unit]"])
+        assertEquals(TokenKind.KEY, kindsOf("ExecStart=/usr/bin/app", SyntaxLanguage.INI)["ExecStart"])
+        assertEquals(TokenKind.KEYWORD, kindsOf("    listen 443 ssl;", SyntaxLanguage.NGINX)["listen"])
+        assertTrue(SyntaxHighlighter.highlight("it's fine", SyntaxLanguage.YAML).none { it.kind == TokenKind.STRING })
+        assertTrue(SyntaxHighlighter.highlight("anything", SyntaxLanguage.PLAIN).isEmpty())
+    }
+}

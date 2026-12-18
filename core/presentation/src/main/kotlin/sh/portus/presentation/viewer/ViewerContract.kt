@@ -1,0 +1,123 @@
+package sh.portus.presentation.viewer
+
+import sh.portus.presentation.common.UiMessage
+
+enum class ViewerWindow {
+    HEAD,
+    TAIL,
+}
+
+/** One display line. Very long lines are split; continuation chunks have no line number. */
+data class TextLineUi(
+    val number: Int?,
+    val text: String,
+)
+
+data class TextMatchUi(
+    val line: Int,
+    val start: Int,
+    val end: Int,
+)
+
+sealed interface ViewerContentUi {
+    val hostId: String
+    val remotePath: String
+    val fileName: String
+
+    data class Text(
+        override val hostId: String,
+        override val remotePath: String,
+        override val fileName: String,
+        val isLoading: Boolean = true,
+        val lines: List<TextLineUi> = emptyList(),
+        val language: SyntaxLanguage = SyntaxLanguage.PLAIN,
+        val sizeLabel: String = "",
+        /** "Últimos 1 MB de 230 MB" when only a slice of the file is shown. */
+        val windowLabel: String? = null,
+        val window: ViewerWindow = ViewerWindow.HEAD,
+        val canSwitchWindow: Boolean = false,
+        val isBinary: Boolean = false,
+        val charset: String = "UTF-8",
+        val wrapLines: Boolean = true,
+        val showLineNumbers: Boolean = true,
+        val fontScale: Float = 1f,
+        val searchOpen: Boolean = false,
+        val searchQuery: String = "",
+        val matches: List<TextMatchUi> = emptyList(),
+        val currentMatch: Int = -1,
+        val error: UiMessage? = null,
+    ) : ViewerContentUi {
+        val matchLabel: String
+            get() = when {
+                searchQuery.isBlank() -> ""
+                matches.isEmpty() -> "0/0"
+                else -> "${currentMatch + 1}/${matches.size}${if (matches.size >= MAX_MATCHES) "+" else ""}"
+            }
+
+        companion object {
+            const val MAX_MATCHES = 5_000
+        }
+    }
+
+    /**
+     * A file shown from the preview cache once it is downloaded through the transfer queue (with
+     * live progress): images are decoded and PDFs rendered page by page on the device.
+     */
+    data class Media(
+        override val hostId: String,
+        override val remotePath: String,
+        override val fileName: String,
+        val kind: MediaKind,
+        val sizeLabel: String,
+        val mimeType: String,
+        val localPath: String? = null,
+        val progress: Float? = null,
+        val progressLabel: String? = null,
+        val error: UiMessage? = null,
+    ) : ViewerContentUi {
+        val isReady: Boolean get() = localPath != null
+    }
+}
+
+enum class MediaKind {
+    IMAGE,
+    PDF,
+}
+
+data class ViewerState(
+    val content: ViewerContentUi? = null,
+) {
+    val isOpen: Boolean get() = content != null
+}
+
+sealed interface ViewerIntent {
+    data class OpenText(val hostId: String, val remotePath: String, val fileName: String, val sizeBytes: Long) : ViewerIntent
+    data class OpenImage(val hostId: String, val remotePath: String, val fileName: String, val sizeBytes: Long) : ViewerIntent
+    data class OpenPdf(val hostId: String, val remotePath: String, val fileName: String, val sizeBytes: Long) : ViewerIntent
+    data object Close : ViewerIntent
+
+    data object ToggleWrap : ViewerIntent
+    data object ToggleLineNumbers : ViewerIntent
+    data object ZoomIn : ViewerIntent
+    data object ZoomOut : ViewerIntent
+    data object ToggleSearch : ViewerIntent
+    data class UpdateSearch(val query: String) : ViewerIntent
+    data object NextMatch : ViewerIntent
+    data object PreviousMatch : ViewerIntent
+    data class SwitchWindow(val window: ViewerWindow) : ViewerIntent
+    data object Reload : ViewerIntent
+
+    data object OpenExternally : ViewerIntent
+    data object Download : ViewerIntent
+    data object Share : ViewerIntent
+    data object CopyPath : ViewerIntent
+    data object CopyContent : ViewerIntent
+}
+
+sealed interface ViewerEffect {
+    data class OpenLocalFile(val absolutePath: String, val fileName: String, val mimeType: String) : ViewerEffect
+    data class ShareLocalFile(val absolutePath: String, val fileName: String, val mimeType: String) : ViewerEffect
+    data class CopyToClipboard(val label: String, val text: String) : ViewerEffect
+    data class ScrollToLine(val line: Int) : ViewerEffect
+    data class ShowMessage(val message: UiMessage) : ViewerEffect
+}
