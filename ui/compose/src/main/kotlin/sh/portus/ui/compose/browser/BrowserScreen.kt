@@ -537,12 +537,15 @@ private fun BrowserPathBreadcrumbs(
             .heightIn(min = 34.dp)
             .padding(horizontal = 20.dp),
     ) {
-        if (state.canNavigateBack && !state.selectionMode) {
+        if (!state.selectionMode) {
+            // Up to the parent folder, never back through history (that is the system back). It
+            // stays in place at the root, faded and inert, so the path never shifts under it.
             // Sized to sit with the path text, not over it; touch still reaches the 48 dp minimum.
             PortusCircleButton(
                 icon = PortusIcons.ArrowLeft,
-                contentDescription = "Ir atrás",
-                onClick = { onIntent(BrowserIntent.NavigateBack) },
+                contentDescription = "Carpeta superior",
+                onClick = { onIntent(BrowserIntent.NavigateUp) },
+                enabled = state.canNavigateUp,
                 touchSize = 34.dp,
                 visualSize = 34.dp,
                 iconSize = 16.dp,
