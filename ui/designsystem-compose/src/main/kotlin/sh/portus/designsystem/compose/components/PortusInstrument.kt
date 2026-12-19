@@ -13,6 +13,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -51,11 +52,14 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -375,8 +379,12 @@ fun PortusBottomFade(
  * Option B signature typographic browser row:
  * - Zero-padded mono index (`01`) — or crisp 26dp rounded thumbnail if cached for media.
  * - Filename in Instrument Sans Medium (`16.5sp`) with signal-colored `/` for directories and dimmed `.ext` for files.
- * - Right-aligned mono metadata column.
+ * - Right-aligned mono metadata column: the first of [meta] that fits, within half the room
+ *   after the left column, so the name always keeps at least as much.
  * - Inverted solid signal pill when selected (`RoundedCornerShape(16.dp)`).
+ *
+ * [gutterWidth] is the left column's width: wide enough for the longest number or type of the
+ * list (see [rememberRowGutterWidth]), the same in every row so names line up.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -387,7 +395,8 @@ fun PortusFileRow(
     isDirectory: Boolean,
     isSymlink: Boolean,
     isHidden: Boolean,
-    metaText: String?,
+    /** What the row says at its right, most complete first ("2.1 KB · 03.12", "2.1 KB"). */
+    meta: List<String>,
     isSelected: Boolean,
     showTopDivider: Boolean,
     /** False while the row above is selected: the divider keeps its slot but is not drawn. */
@@ -397,6 +406,9 @@ fun PortusFileRow(
     modifier: Modifier = Modifier,
     thumbnail: ImageBitmap? = null,
     density: TileDensity = TileDensity.COMFORTABLE,
+    gutterWidth: Dp = MinRowGutter,
+    /** How [meta] is shortened when no form of it fits: a link's target keeps its start and end. */
+    metaOverflow: TextOverflow = TextOverflow.Ellipsis,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
@@ -426,7 +438,7 @@ fun PortusFileRow(
         if (showTopDivider) {
             PortusDottedDivider(
                 color = colors.borderSubtle.copy(alpha = colors.borderSubtle.alpha * if (dividerVisible) 1f - selection else 0f),
-                modifier = Modifier.padding(start = 52.dp, end = 20.dp),
+                modifier = Modifier.padding(start = RowInset + gutterWidth, end = 20.dp),
             )
         }
 
@@ -462,7 +474,7 @@ fun PortusFileRow(
         ) {
             Box(
                 contentAlignment = Alignment.CenterStart,
-                modifier = Modifier.width(32.dp),
+                modifier = Modifier.width(gutterWidth),
             ) {
                 when {
                     isSelected -> Icon(
@@ -507,16 +519,70 @@ fun PortusFileRow(
                     .padding(end = 10.dp),
             )
 
-            if (!metaText.isNullOrBlank()) {
-                Text(
-                    text = metaText,
+            if (meta.isNotEmpty()) {
+                PortusFittedLine(
+                    choices = meta,
                     style = mono.meta,
                     color = mutedInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    overflow = metaOverflow,
+                    // At most half of what the left column leaves: the name keeps the other half.
+                    modifier = Modifier.layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints.copy(maxWidth = constraints.maxWidth / 2))
+                        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                    },
                 )
             }
         }
+    }
+}
+
+/** A list row's left column is at least this wide... */
+private val MinRowGutter = 32.dp
+
+/** ...and keeps this much clear before the name. */
+private val RowGutterGap = 4.dp
+
+/** From the row's edge to its left column: the pill's inset plus the content's padding. */
+private val RowInset = 20.dp
+
+/**
+ * The left column of a list's rows: wide enough for the longest number of [itemCount] items when
+ * [numbered], else for a four-letter type, at the current font size.
+ */
+@Composable
+fun rememberRowGutterWidth(itemCount: Int, numbered: Boolean): Dp {
+    val style = PortusThemeTokens.mono.index
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    // Mono digits and letters share one width; a type label has at most four letters.
+    val widest = if (numbered) "0".repeat(maxOf(2, itemCount.toString().length)) else "0000"
+    return remember(widest, style, density) {
+        with(density) { maxOf(MinRowGutter, measurer.measure(widest, style, maxLines = 1, softWrap = false).size.width.toDp() + RowGutterGap) }
+    }
+}
+
+/**
+ * One line of mono metadata that never cuts a value in two: of [choices] (most complete first,
+ * such as "2.1 KB · 03.12" then "2.1 KB") it shows the first that fits whole, so a cell drops the
+ * date rather than half of it. Only when none fits is the last one shortened with [overflow].
+ * Always one line tall, even when empty.
+ */
+@Composable
+fun PortusFittedLine(
+    choices: List<String>,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+    overflow: TextOverflow = TextOverflow.Ellipsis,
+) {
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier) {
+        val width = constraints.maxWidth
+        val text = remember(choices, style, width) {
+            choices.firstOrNull { measurer.measure(it, style, maxLines = 1, softWrap = false).size.width <= width }
+                ?: choices.lastOrNull().orEmpty()
+        }
+        Text(text = text, style = style, color = color, minLines = 1, maxLines = 1, softWrap = false, overflow = overflow)
     }
 }
 
