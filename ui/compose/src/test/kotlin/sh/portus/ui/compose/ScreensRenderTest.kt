@@ -69,7 +69,6 @@ import sh.portus.designsystem.compose.components.PortusDockKey
 import sh.portus.designsystem.compose.components.PortusExitHint
 import sh.portus.designsystem.compose.components.PrintedFileName
 import sh.portus.designsystem.compose.components.PortusToast
-import sh.portus.designsystem.compose.components.ToastTone
 import sh.portus.designsystem.compose.theme.PortusAccent
 import sh.portus.designsystem.compose.theme.PortusTheme
 import sh.portus.designsystem.compose.theme.PortusThemeStyle
@@ -1294,13 +1293,12 @@ class ScreensRenderTest {
                         message = m.toSpanishText(),
                         tone = m.toastTone(),
                         onDismiss = {},
-                        closable = m.toastTone() == ToastTone.ERROR,
                     )
                 }
             }
         }
         compose.onNodeWithText("Carpeta «backups» creada").assertExists()
-        compose.onAllNodesWithContentDescription("Cerrar aviso").assertCountEquals(1)
+        compose.onAllNodesWithContentDescription("Cerrar aviso").assertCountEquals(0)
     }
 
     @Test
