@@ -202,10 +202,11 @@ class TransfersStore(
             }
             active.size == 1 -> {
                 val single = active.first()
-                val verb = when (single.purpose) {
-                    TransferPurpose.OPEN_PREVIEW -> "Abriendo"
-                    TransferPurpose.UPLOAD -> "Subiendo"
-                    TransferPurpose.DOWNLOAD -> "Descargando"
+                val verb = when {
+                    single.state is TransferState.Preparing -> "Preparando"
+                    single.purpose == TransferPurpose.OPEN_PREVIEW -> "Abriendo"
+                    single.purpose == TransferPurpose.UPLOAD -> "Subiendo"
+                    else -> "Descargando"
                 }
                 val retrying = (single.state as? TransferState.Retrying)?.let { " · reintentando" } ?: ""
                 "$verb ${single.fileName}$pctText$speedText$retrying"
@@ -319,6 +320,7 @@ class TransfersStore(
         }
         val status = when (state) {
             TransferState.Queued -> TransferStatusUi.QUEUED
+            is TransferState.Preparing -> TransferStatusUi.PREPARING
             is TransferState.Running -> TransferStatusUi.RUNNING
             is TransferState.Retrying -> TransferStatusUi.RETRYING
             is TransferState.Paused -> TransferStatusUi.PAUSED
@@ -333,6 +335,7 @@ class TransfersStore(
         }
         val detail = when (val s = state) {
             TransferState.Queued -> "En cola…"
+            is TransferState.Preparing -> preparingText(s)
             is TransferState.Running -> progressText(s.bytesTransferred, s.totalBytes, s.bytesPerSecond)
             is TransferState.Retrying -> {
                 val reason = when (s.reason) {
@@ -360,8 +363,8 @@ class TransfersStore(
             is TransferState.Failed -> s.error.toShortSpanish()
             TransferState.Cancelled -> "Cancelado"
         }
-        val activeOrPaused = status == TransferStatusUi.QUEUED || status == TransferStatusUi.RUNNING ||
-            status == TransferStatusUi.RETRYING || status == TransferStatusUi.PAUSED
+        val activeOrPaused = status == TransferStatusUi.QUEUED || status == TransferStatusUi.PREPARING ||
+            status == TransferStatusUi.RUNNING || status == TransferStatusUi.RETRYING || status == TransferStatusUi.PAUSED
         return TransferItemUi(
             id = id.value,
             fileName = fileName,
@@ -371,6 +374,7 @@ class TransfersStore(
             status = status,
             progressFraction = progressFraction,
             detailText = detail,
+            skippedNote = skippedNote(),
             canPause = purpose != TransferPurpose.OPEN_PREVIEW &&
                 (status == TransferStatusUi.QUEUED || status == TransferStatusUi.RUNNING || status == TransferStatusUi.RETRYING),
             canResume = status == TransferStatusUi.PAUSED,
@@ -378,6 +382,22 @@ class TransfersStore(
             canCancel = activeOrPaused,
         )
     }
+
+    /** Under a finished archive that had to leave unreadable files or folders out. */
+    private fun TransferTask.skippedNote(): String? {
+        val outcome = (state as? TransferState.Completed)?.outcome as? TransferOutcome.SavedLocally ?: return null
+        val skipped = outcome.skippedEntries.takeIf { it > 0 } ?: return null
+        return "${countLabel(skipped, "elemento omitido", "elementos omitidos")}: sin permiso o ya no está"
+    }
+
+    /** «Preparando .zip · 1240 archivos · 3,1 GB» while a folder is being listed. */
+    private fun preparingText(state: TransferState.Preparing): String =
+        if (state.itemsFound == 0) {
+            "Preparando .zip…"
+        } else {
+            "Preparando .zip · ${countLabel(state.itemsFound, "archivo", "archivos")} · " +
+                ByteSizeFormatter.format(state.bytesFound)
+        }
 
     private fun progressText(done: Long, total: Long, speed: Long): String {
         val speedText = if (speed > 0L) " · ${formatSpeed(speed)}" else ""

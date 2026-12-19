@@ -628,4 +628,25 @@ class PresentationStoresTest {
             h.close()
         }
     }
+
+    @Test
+    fun `Downloading a folder queues one zip and warns that preparing it can take a while`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            val effects = mutableListOf<BrowserEffect>()
+            val job = h.storeScope.launch { h.browserStore.effects.collect { effects += it } }
+            h.go(BrowserIntent.DownloadPaths(listOf("/srv/conf.d", "/srv/nginx.conf")))
+
+            assertEquals(
+                BrowserEffect.ShowMessage(UiMessage.ArchivesQueued(listOf("conf.d.zip"), 1, "Descargas/Portus")),
+                effects.last(),
+            )
+            val names = h.transfersStore.state.value.items.map { it.fileName }
+            assertEquals(setOf("conf.d.zip", "nginx.conf"), names.toSet())
+            assertTrue(h.localFiles.downloadedFiles.containsKey("conf.d.zip"), "the archive lands in Downloads")
+            job.cancel()
+        } finally {
+            h.close()
+        }
+    }
 }

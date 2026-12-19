@@ -41,6 +41,7 @@ import sh.portus.domain.port.inbound.MutateRemoteNodeUseCase
 import sh.portus.domain.port.inbound.ThumbnailUseCase
 import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
 import sh.portus.domain.service.ByteSizeFormatter
+import sh.portus.domain.service.FolderArchive
 import sh.portus.domain.service.NameTruncator
 import sh.portus.domain.service.NodeSorter
 import sh.portus.presentation.common.UiMessage
@@ -604,21 +605,27 @@ class BrowserStore(
         }
     }
 
+    /** Files download as they are; each folder becomes one `.zip` (see [FolderArchive]). */
     private fun downloadPaths(paths: List<String>) {
         val hostId = _state.value.activeHostId ?: return
         if (paths.isEmpty()) return
+        val folders = paths.filter { path -> rawNodes.find { it.path.value == path }?.isNavigableDirectory == true }
         clearSelectionState()
         scope.launch {
             val remotePaths = paths.map { RemotePath.of(it) }
             when (val res = transferRemoteFile.enqueueDownloads(HostId(hostId), remotePaths)) {
                 is DomainResult.Success -> {
-                    if (res.value > 0) {
-                        _effects.emit(
-                            BrowserEffect.ShowMessage(
-                                UiMessage.TransfersQueued(res.value, transferRemoteFile.downloadsDisplayLabel),
-                            ),
+                    val destination = transferRemoteFile.downloadsDisplayLabel
+                    val message = when {
+                        res.value <= 0 -> null
+                        folders.isEmpty() -> UiMessage.TransfersQueued(res.value, destination)
+                        else -> UiMessage.ArchivesQueued(
+                            archiveNames = folders.map { FolderArchive.fileNameFor(RemotePath.of(it)) },
+                            otherDownloads = (res.value - folders.size).coerceAtLeast(0),
+                            destination = destination,
                         )
                     }
+                    message?.let { _effects.emit(BrowserEffect.ShowMessage(it)) }
                 }
                 is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
             }

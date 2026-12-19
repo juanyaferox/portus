@@ -152,6 +152,12 @@ fun UiMessage.toSpanishText(): String = when (this) {
     } else {
         "$count descargas iniciadas → $destination"
     }
+    is UiMessage.ArchivesQueued -> {
+        val what = archiveNames.singleOrNull() ?: "${archiveNames.size} carpetas en .zip"
+        val more = if (otherDownloads > 0) " y ${countLabel(otherDownloads, "archivo", "archivos")}" else ""
+        val wait = if (archiveNames.size == 1) "Si la carpeta es grande" else "Si son grandes"
+        "Preparando $what$more → $destination. $wait, tardará un poco en empezar"
+    }
     is UiMessage.UploadsQueued -> if (count == 1) {
         "Subida iniciada → $destination"
     } else {

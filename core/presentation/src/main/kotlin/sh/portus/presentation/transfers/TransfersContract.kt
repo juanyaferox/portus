@@ -10,6 +10,9 @@ enum class TransferDirectionUi {
 
 enum class TransferStatusUi {
     QUEUED,
+
+    /** A folder's archive is still listing what it will hold. */
+    PREPARING,
     RUNNING,
     RETRYING,
     PAUSED,
@@ -28,13 +31,16 @@ data class TransferItemUi(
     val status: TransferStatusUi,
     val progressFraction: Float?,
     val detailText: String,
+    /** Finished archive that left unreadable items out: «2 elementos omitidos: …». */
+    val skippedNote: String? = null,
     val canPause: Boolean,
     val canResume: Boolean,
     val canRetry: Boolean,
     val canCancel: Boolean,
 ) {
     val isActive: Boolean
-        get() = status == TransferStatusUi.QUEUED || status == TransferStatusUi.RUNNING || status == TransferStatusUi.RETRYING
+        get() = status == TransferStatusUi.QUEUED || status == TransferStatusUi.PREPARING ||
+            status == TransferStatusUi.RUNNING || status == TransferStatusUi.RETRYING
     val isFinished: Boolean
         get() = status == TransferStatusUi.COMPLETED || status == TransferStatusUi.FAILED || status == TransferStatusUi.CANCELLED
     val isPreview: Boolean get() = direction == TransferDirectionUi.PREVIEW

@@ -82,6 +82,7 @@ fun UiMessage.toastTone(): ToastTone = when (this) {
     UiMessage.DeviceAuthUnavailable,
     -> ToastTone.WARNING
     is UiMessage.TransfersQueued,
+    is UiMessage.ArchivesQueued,
     is UiMessage.UploadsQueued,
     is UiMessage.SharedFilesReady,
     is UiMessage.ClipboardReady,

@@ -214,7 +214,8 @@ class ViewerStore(
             transfers.tasks.collect { tasks ->
                 val task = tasks.firstOrNull { it.id == id } ?: return@collect
                 when (val s = task.state) {
-                    TransferState.Queued -> updateMedia { copy(progressLabel = "En cola…") }
+                    // Previews are single files: only folder archives prepare.
+                    TransferState.Queued, is TransferState.Preparing -> updateMedia { copy(progressLabel = "En cola…") }
                     is TransferState.Running -> updateMedia {
                         val speed = if (s.bytesPerSecond > 0L) " · ${formatSpeed(s.bytesPerSecond)}" else ""
                         copy(

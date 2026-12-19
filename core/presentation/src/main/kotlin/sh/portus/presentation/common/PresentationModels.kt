@@ -95,6 +95,16 @@ sealed interface UiMessage {
     data class Copied(val count: Int) : UiMessage
     data class Moved(val count: Int) : UiMessage
     data class TransfersQueued(val count: Int, val destination: String) : UiMessage
+
+    /**
+     * Folders queued as archives ([archiveNames], e.g. `fotos.zip`) with [otherDownloads] plain
+     * files: listing a big folder takes a while before the bytes start to move.
+     */
+    data class ArchivesQueued(
+        val archiveNames: List<String>,
+        val otherDownloads: Int,
+        val destination: String,
+    ) : UiMessage
     data class UploadsQueued(val count: Int, val destination: String) : UiMessage
     data class UploadsSkipped(val count: Int) : UiMessage
     data class SharedFilesReady(val count: Int) : UiMessage
