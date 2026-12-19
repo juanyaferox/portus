@@ -46,6 +46,7 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
 * **Personalización completa:**
   * Paletas **Carbon, Slate, OLED, Light o Sistema** y 6 colores de acento.
   * Lista o 2–6 columnas, densidad vertical (compacta / normal / amplia) e insignia de extensión, tamaño y permisos en la celda.
+  * Ninguna combinación de esos ajustes (con selección y con el texto más grande del sistema) hace que dos elementos se pisen, se salgan de su fila o celda o se corte un dato: lo que competiría por el mismo hueco lo comparte. La marca de selección ocupa el sitio del número o del tipo. Si el tamaño y la fecha no caben juntos, se quita la fecha entera. La columna del número se ensancha para «1000» o «html».
 
 ## Estructura de carpetas
 

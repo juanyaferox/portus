@@ -78,6 +78,7 @@ import sh.portus.designsystem.compose.components.PortusDottedDivider
 import sh.portus.designsystem.compose.components.PortusFileRow
 import sh.portus.designsystem.compose.components.PortusDockAction
 import sh.portus.designsystem.compose.components.PortusFileTile
+import sh.portus.designsystem.compose.components.rememberRowGutterWidth
 import sh.portus.designsystem.compose.components.PortusIconButton
 import sh.portus.designsystem.compose.components.PortusMicroLabel
 import sh.portus.designsystem.compose.components.PortusMiniPill
@@ -814,6 +815,8 @@ private fun sortControlParts(sort: SortLabel): Pair<String, Boolean> = when (sor
 private fun InstrumentFileList(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
     val tileDensity = state.density.toTileDensity()
     val listState = rememberLazyListState()
+    // One width for every row, so names line up: room for the longest number or type.
+    val gutterWidth = rememberRowGutterWidth(itemCount = state.items.size, numbered = state.showItemIndex)
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(top = 4.dp, bottom = DockClearance + 4.dp),
@@ -825,7 +828,6 @@ private fun InstrumentFileList(state: BrowserState, onIntent: (BrowserIntent) ->
         lazyListItemsIndexed(state.items, key = { _, item -> item.path }) { idx, item ->
             val thumbnail by rememberThumbnail(item.thumbnailPath)
             val prevSelected = idx > 0 && state.items[idx - 1].isSelected
-            val metaText = fileMetaText(item, state, withDate = true)
 
             PortusFileRow(
                 gutterLabel = if (state.showItemIndex) (idx + 1).toString().padStart(2, '0') else item.extensionBadge?.lowercase(),
@@ -833,7 +835,9 @@ private fun InstrumentFileList(state: BrowserState, onIntent: (BrowserIntent) ->
                 isDirectory = item.isDirectory,
                 isSymlink = item.isSymlink,
                 isHidden = item.isHidden,
-                metaText = metaText,
+                meta = fileMeta(item, state, withDate = true),
+                metaOverflow = item.metaOverflow,
+                gutterWidth = gutterWidth,
                 isSelected = item.isSelected,
                 showTopDivider = idx > 0,
                 dividerVisible = !prevSelected,
@@ -876,7 +880,8 @@ private fun FileGrid(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
                 typeLabel = item.extensionBadge.takeIf {
                     state.showExtensionBadge && (thumbnail == null || keepLabelOverThumbnail)
                 },
-                metaText = fileMetaText(item, state, withDate = state.gridColumns <= 3),
+                meta = fileMeta(item, state, withDate = state.gridColumns <= 3),
+                metaOverflow = item.metaOverflow,
                 columns = state.gridColumns,
                 isSelected = item.isSelected,
                 onClick = { onIntent(BrowserIntent.ClickItem(item.path)) },
@@ -884,27 +889,32 @@ private fun FileGrid(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
                 thumbnail = thumbnail,
                 thumbnailFromTop = item.kind == FileVisualKind.DOCUMENT,
                 header = if (state.showItemIndex) CellHeader.INDEX else CellHeader.DETAIL,
-                // Without numbers the top line says what matters at a glance: a file's size, a folder's date.
-                detailText = if (item.isDirectory) {
-                    formatCompactDate(item.modifiedAtEpochMillis)
-                } else {
-                    item.sizeFormatted.takeIf { state.showSize }
-                },
+                // Without numbers the bottom line moves to the top: a folder's mode, a file's size,
+                // then the date when it fits (only the date when the other is turned off).
+                detail = fileMeta(item, state, withDate = true),
                 modifier = Modifier.animateItem(),
             )
         }
     }
 }
 
-/** Folders show their mode, files their size; then the date when there is room. */
-private fun fileMetaText(item: FileItemUi, state: BrowserState, withDate: Boolean): String? = buildList {
-    if (item.isDirectory) {
-        if (state.showPermissions && item.octalPermissions.isNotBlank()) add(item.octalPermissions)
-    } else if (state.showSize && item.sizeFormatted.isNotBlank()) {
-        add(item.sizeFormatted)
-    }
-    if (withDate) formatCompactDate(item.modifiedAtEpochMillis).takeIf { it.isNotBlank() }?.let(::add)
-}.joinToString(" · ").ifBlank { null }
+/**
+ * Folders show their mode, files their size (a link its target), then the date: as one line,
+ * most complete first, so a narrow row or cell drops the date instead of cutting either.
+ */
+private fun fileMeta(item: FileItemUi, state: BrowserState, withDate: Boolean): List<String> {
+    val value = if (item.isDirectory) {
+        item.octalPermissions.takeIf { state.showPermissions }
+    } else {
+        item.sizeFormatted.takeIf { state.showSize }
+    }?.takeIf { it.isNotBlank() }
+    val date = formatCompactDate(item.modifiedAtEpochMillis).takeIf { withDate && it.isNotBlank() }
+    return listOfNotNull(listOfNotNull(value, date).joinToString(" · ").ifBlank { null }, value).distinct()
+}
+
+/** A link's target ("→ /var/log/app.log") has no bound: when it cannot fit, it keeps its start and end. */
+private val FileItemUi.metaOverflow: TextOverflow
+    get() = if (symlinkTarget != null && !isDirectory) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis
 
 @Composable
 private fun EmptyFolder(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {

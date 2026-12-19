@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,7 +68,8 @@ enum class TileDensity {
 
 /**
  * What a grid cell's top line carries: its [INDEX], or a [DETAIL] (size, or a folder's date) that
- * replaces the bottom metadata line, with the selection check at the right of the same line.
+ * replaces the bottom metadata line. The selection check takes the index's place; with a detail it
+ * takes the type's place in the glyph instead, so neither shares its spot with anything.
  */
 enum class CellHeader { INDEX, DETAIL }
 
@@ -99,6 +101,14 @@ private fun cellScaleFor(columns: Int): CellScale = when {
  *
  * [typeLabel] is drawn as the glyph when there is no thumbnail, and as a small tag over the
  * thumbnail when there is one; pass null to show neither.
+ *
+ * Each slot holds one thing, whatever the settings, the column count or the font size:
+ * - The check takes the number's place; without a number (a [CellHeader.DETAIL] line, or 5-6
+ *   columns) it sits in the glyph's corner and the type label or tag gives way to it.
+ * - [meta] and [detail] list a line's forms, most complete first; the first that fits is shown
+ *   whole (the date goes before the size is cut). Only a link's target, which has no bound, is
+ *   shortened, with [metaOverflow].
+ * - The glyph is a picture in a box of fixed size, so it does not grow with the font size.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -109,7 +119,8 @@ fun PortusFileTile(
     isSymlink: Boolean,
     isHidden: Boolean,
     typeLabel: String?,
-    metaText: String?,
+    /** The bottom line, most complete first ("2.1 KB · 03.12", "2.1 KB"). */
+    meta: List<String>,
     columns: Int,
     isSelected: Boolean,
     onClick: () -> Unit,
@@ -118,12 +129,15 @@ fun PortusFileTile(
     thumbnail: ImageBitmap? = null,
     thumbnailFromTop: Boolean = false,
     header: CellHeader = CellHeader.INDEX,
-    detailText: String? = null,
+    /** The top line of a [CellHeader.DETAIL] cell, most complete first. */
+    detail: List<String> = emptyList(),
+    metaOverflow: TextOverflow = TextOverflow.Ellipsis,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
     val scale = cellScaleFor(columns)
     val showTop = scale.showIndex
+    val numbered = showTop && header == CellHeader.INDEX
 
     val primaryInk = if (isSelected) colors.onAccent else colors.textPrimary
     val mutedInk = if (isSelected) colors.onAccent.copy(alpha = 0.68f) else colors.textDim
@@ -176,33 +190,32 @@ fun PortusFileTile(
             .padding(scale.padding),
     ) {
         // Selection changes colour, never size: the check takes the index's slot (or, with no
-        // index at 5-6 columns, the glyph's corner).
+        // index, the glyph's corner).
         if (showTop && header == CellHeader.DETAIL) {
-            // Detail at the left, check at the right; the check is always laid out so selecting
-            // never changes the line's height, and the detail stays visible.
-            Box(Modifier.fillMaxWidth().onSizeChanged { topLineHeight = it.height }) {
-                Text(
-                    text = detailText.orEmpty(),
+            // The detail has the whole line: the check goes to the glyph's corner. The line keeps
+            // the check's height, as tall as a numbered cell's.
+            Box(
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 14.dp).onSizeChanged { topLineHeight = it.height },
+            ) {
+                PortusFittedLine(
+                    choices = detail,
                     style = mono.meta.copy(fontSize = 10.sp),
                     color = topInk ?: mutedInk,
-                    maxLines = 1,
-                    modifier = Modifier.align(Alignment.CenterStart).padding(end = 18.dp),
+                    overflow = metaOverflow,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                // Same 14 dp either way; only a selected cell has (and announces) the check.
-                if (isSelected) {
-                    SelectedCheck(Modifier.align(Alignment.CenterEnd).size(14.dp))
-                } else {
-                    Spacer(Modifier.align(Alignment.CenterEnd).size(14.dp))
-                }
             }
         } else if (showTop) {
             Box(Modifier.onSizeChanged { topLineHeight = it.height }) {
+                // Hidden but laid out under the check, so selecting keeps the line's size; only
+                // what is shown is announced.
                 Text(
                     text = index.toString().padStart(2, '0'),
                     style = mono.index,
                     color = topInk ?: mutedInk,
                     maxLines = 1,
-                    modifier = Modifier.alpha(if (isSelected) 0f else 1f),
+                    modifier = if (isSelected) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier,
                 )
                 if (isSelected) SelectedCheck(Modifier.matchParentSize())
             }
@@ -218,7 +231,7 @@ fun PortusFileTile(
             labelInk = if (isSelected) colors.onAccent else colors.textMuted,
             slashColor = slashColor,
             patchColor = mutedInk.copy(alpha = 0.55f),
-            cornerCheck = isSelected && !showTop,
+            cornerCheck = isSelected && !numbered,
         )
         Spacer(Modifier.height(8.dp))
 
@@ -239,13 +252,12 @@ fun PortusFileTile(
             if (scale.showMeta && header == CellHeader.INDEX) {
                 Spacer(Modifier.height(3.dp))
                 // Always one line tall, even when empty, so every cell keeps the same height.
-                Text(
-                    text = metaText.orEmpty(),
+                PortusFittedLine(
+                    choices = meta,
                     style = mono.meta.copy(fontSize = 10.sp),
                     color = bottomInk ?: mutedInk,
-                    minLines = 1,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    overflow = metaOverflow,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -276,6 +288,11 @@ private fun CellGlyph(
     val dot = PortusThemeTokens.dot
     val mono = PortusThemeTokens.mono
     val colors = PortusThemeTokens.colors
+    // A picture in a box of fixed size: it keeps its size whatever the font size.
+    val fontScale = LocalDensity.current.fontScale
+    fun TextUnit.fixed(): TextUnit = (value / fontScale).sp
+    // The check and the type share the corner: the type gives way to it.
+    val type = typeLabel.takeUnless { cornerCheck }
     Box(
         contentAlignment = Alignment.BottomStart,
         modifier = Modifier
@@ -284,9 +301,9 @@ private fun CellGlyph(
     ) {
         when {
             onPhoto -> {
-                if (!typeLabel.isNullOrBlank()) {
+                if (!type.isNullOrBlank()) {
                     Text(
-                        text = typeLabel,
+                        text = type,
                         style = mono.badge.copy(fontSize = 9.sp),
                         color = colors.textPrimary,
                         maxLines = 1,
@@ -300,16 +317,19 @@ private fun CellGlyph(
             }
             isDirectory -> Text(
                 text = "/",
-                style = dot.title.copy(fontSize = scale.folderGlyph, lineHeight = scale.folderGlyph),
+                style = dot.title.copy(fontSize = scale.folderGlyph.fixed(), lineHeight = scale.folderGlyph.fixed()),
                 color = slashColor,
                 maxLines = 1,
             )
-            !typeLabel.isNullOrBlank() -> Text(
-                text = typeLabel,
-                style = dot.title.copy(fontSize = scale.labelGlyph, lineHeight = scale.labelGlyph, letterSpacing = 0.sp),
+            !type.isNullOrBlank() -> Text(
+                text = type,
+                style = dot.title.copy(fontSize = scale.labelGlyph.fixed(), lineHeight = scale.labelGlyph.fixed(), letterSpacing = 0.sp),
                 color = labelInk,
                 maxLines = 1,
             )
+            // A type that gave way to the check leaves the glyph empty. A typeless file's dot
+            // patch (below) stays: it sits low and left, clear of the corner.
+            !typeLabel.isNullOrBlank() -> Unit
             else -> Box(
                 modifier = Modifier
                     .size(scale.glyphHeight * 0.7f)
