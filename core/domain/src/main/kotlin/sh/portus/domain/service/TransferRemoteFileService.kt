@@ -790,18 +790,15 @@ class TransferRemoteFileService(
             when (item) {
                 is ArchiveItem.Folder -> zip.addFolder(item.zipPath, item.modifiedAtEpochMillis, item.mode)
                 is ArchiveItem.File -> {
-                    val mark = zip.position
-                    val planned = item.sizeBytes.coerceAtLeast(0L)
                     when (val packed = packArchiveFile(task, control, lease, tracker, zip, item, progress)) {
                         is DomainResult.Success -> {
                             progress.done += packed.value
-                            progress.total += packed.value - planned
+                            progress.total += packed.value - item.plannedBytes
                         }
                         is DomainResult.Failure -> {
-                            zip.rewindTo(mark)
                             if (!packed.error.isSkippable()) return packed
                             progress.skipped++
-                            progress.total -= planned
+                            progress.total -= item.plannedBytes
                             if (tracker.currentBytes() > progress.done) tracker.startAttempt(progress.done, progress.total)
                         }
                     }
@@ -821,9 +818,9 @@ class TransferRemoteFileService(
         progress: ArchiveProgress,
     ): DomainResult<Long, SftpError> {
         val mark = zip.position
-        val planned = item.sizeBytes.coerceAtLeast(0L)
+        val planned = item.plannedBytes
         var attempts = 0
-        return runAttempts(task, control, lease, tracker) {
+        val packed = runAttempts(task, control, lease, tracker) {
             coordinator.withActiveSession(task.hostId) { session ->
                 val ops = session.transferOps
                     ?: return@withActiveSession DomainResult.err(
@@ -852,6 +849,9 @@ class TransferRemoteFileService(
                 downloaded
             }
         }
+        // A file that did not make it leaves nothing behind, whether the run goes on or stops.
+        if (packed is DomainResult.Failure) zip.rewindTo(mark)
+        return packed
     }
 
     // ---------------------------------------------------------------------------------------------

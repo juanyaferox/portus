@@ -61,7 +61,10 @@ internal sealed interface ArchiveItem {
         val remotePath: RemotePath,
         /** Size from the listing; -1 when unknown (links). */
         val sizeBytes: Long,
-    ) : ArchiveItem
+    ) : ArchiveItem {
+        /** What the progress counts on before the real size shows up. */
+        val plannedBytes: Long get() = sizeBytes.coerceAtLeast(0L)
+    }
 }
 
 internal class ArchivePlan(
@@ -73,6 +76,7 @@ internal class ArchivePlan(
 
 /**
  * Lists [root] and everything below it, using what each listing already says (no stat per file).
+ * One scanner scans once: its counters are not reset.
  * Links to files are packed with the file they point to; links to folders are not followed,
  * so a link to `/` or back up the tree cannot pull half the server into the archive.
  */
@@ -87,10 +91,6 @@ internal class FolderArchiveScanner(
     private var skippedFolders = 0
 
     suspend fun scan(root: RemoteNode, rootName: String): DomainResult<ArchivePlan, SftpError> {
-        items.clear()
-        files = 0
-        bytes = 0L
-        skippedFolders = 0
         return when (val res = scanFolder(root.path, rootName, root, isRoot = true)) {
             is DomainResult.Failure -> res
             is DomainResult.Success -> DomainResult.ok(ArchivePlan(items.toList(), bytes, skippedFolders))
@@ -107,8 +107,7 @@ internal class FolderArchiveScanner(
         val children = when (val listed = session.listDirectory(path)) {
             is DomainResult.Success -> listed.value.sortedBy { it.name }
             is DomainResult.Failure -> {
-                val error = listed.error
-                if (isRoot || !error.isSkippable()) return listed
+                if (isRoot || !listed.error.isSkippable()) return listed
                 skippedFolders++
                 return DomainResult.ok(Unit)
             }
@@ -116,23 +115,10 @@ internal class FolderArchiveScanner(
         items += ArchiveItem.Folder("$zipPath/", node.modifiedAtEpochMillis, node.permissions.mode)
         val subfolders = ArrayList<RemoteNode>()
         for (child in children) {
-            val childZipPath = "$zipPath/${child.name}"
             when {
                 child is RemoteNode.Directory -> subfolders += child
                 child is RemoteNode.Symlink && child.isDirectoryTarget -> Unit
-                else -> {
-                    // A listing gives a link's own size, not its file's: unknown until it downloads.
-                    val size = if (child is RemoteNode.Symlink) -1L else child.sizeBytes.coerceAtLeast(0L)
-                    items += ArchiveItem.File(
-                        zipPath = childZipPath,
-                        modifiedAtEpochMillis = child.modifiedAtEpochMillis,
-                        mode = child.permissions.mode,
-                        remotePath = child.path,
-                        sizeBytes = size,
-                    )
-                    files++
-                    bytes += size.coerceAtLeast(0L)
-                }
+                else -> addFile(zipPath, child)
             }
         }
         onProgress(files, bytes)
@@ -143,6 +129,20 @@ internal class FolderArchiveScanner(
             }
         }
         return DomainResult.ok(Unit)
+    }
+
+    private fun addFile(folderZipPath: String, child: RemoteNode) {
+        val file = ArchiveItem.File(
+            zipPath = "$folderZipPath/${child.name}",
+            modifiedAtEpochMillis = child.modifiedAtEpochMillis,
+            mode = child.permissions.mode,
+            remotePath = child.path,
+            // A listing gives a link's own size, not its file's: unknown until it downloads.
+            sizeBytes = if (child is RemoteNode.Symlink) -1L else child.sizeBytes.coerceAtLeast(0L),
+        )
+        items += file
+        files++
+        bytes += file.plannedBytes
     }
 }
 
@@ -236,60 +236,72 @@ internal class ZipArchiveWriter(
         records.forEach { directory.write(centralRecord(it)) }
         val central = directory.toByteArray()
 
-        var directoryOffset = position
-        var zip64 = records.size >= MAX16 || central.size >= MAX32 || directoryOffset >= MAX32
-        // A rewritten entry can leave bytes past the new end. The directory has to end the file
-        // (readers look for it from the end), so zeros fill the gap in front of it instead.
-        val gap = highWater - (directoryOffset + tailSize(central.size, zip64))
-        if (gap > 0L) {
-            directoryOffset += gap
-            if (!zip64 && directoryOffset >= MAX32) {
-                zip64 = true
-                directoryOffset = maxOf(position, highWater - tailSize(central.size, zip64 = true))
-            }
-            writeZeros(directoryOffset - position)
-        }
-
+        val tail = planTail(central.size)
+        writeZeros(tail.directoryOffset - position)
         write(central)
-        if (zip64) {
-            val recordOffset = position
-            write(
-                le(56) {
-                    putInt(ZIP64_END_SIG)
-                    putLong(44L)
-                    putShort(VERSION_MADE_BY.toShort())
-                    putShort(VERSION_ZIP64.toShort())
-                    putInt(0)
-                    putInt(0)
-                    putLong(records.size.toLong())
-                    putLong(records.size.toLong())
-                    putLong(central.size.toLong())
-                    putLong(directoryOffset)
-                },
-            )
-            write(
-                le(20) {
-                    putInt(ZIP64_LOCATOR_SIG)
-                    putInt(0)
-                    putLong(recordOffset)
-                    putInt(1)
-                },
-            )
-        }
+        if (tail.zip64) writeZip64Tail(central.size, tail.directoryOffset)
+        writeEndRecord(central.size, tail.directoryOffset)
+        return position
+    }
+
+    private class Tail(val zip64: Boolean, val directoryOffset: Long)
+
+    /**
+     * Where the central directory goes. A rewritten entry can leave bytes past the new end; the
+     * directory has to end the file (readers look for it from the end), so zeros fill the gap in
+     * front of it instead.
+     */
+    private fun planTail(centralBytes: Int): Tail {
+        val start = position
+        val zip64 = records.size >= MAX16 || centralBytes >= MAX32 || start >= MAX32
+        val gap = highWater - (start + tailSize(centralBytes, zip64))
+        if (gap <= 0L) return Tail(zip64, start)
+        val padded = start + gap
+        if (zip64 || padded < MAX32) return Tail(zip64, padded)
+        // Padding pushed the directory past 4 GB: it needs the ZIP64 records, which are bigger.
+        return Tail(zip64 = true, directoryOffset = maxOf(start, highWater - tailSize(centralBytes, zip64 = true)))
+    }
+
+    private fun writeZip64Tail(centralBytes: Int, directoryOffset: Long) {
+        val recordOffset = position
+        write(
+            le(56) {
+                putInt(ZIP64_END_SIG)
+                putLong(44L)
+                putShort(VERSION_MADE_BY.toShort())
+                putShort(VERSION_ZIP64.toShort())
+                putInt(0)
+                putInt(0)
+                putLong(records.size.toLong())
+                putLong(records.size.toLong())
+                putLong(centralBytes.toLong())
+                putLong(directoryOffset)
+            },
+        )
+        write(
+            le(20) {
+                putInt(ZIP64_LOCATOR_SIG)
+                putInt(0)
+                putLong(recordOffset)
+                putInt(1)
+            },
+        )
+    }
+
+    private fun writeEndRecord(centralBytes: Int, directoryOffset: Long) {
+        val count = minOf(records.size.toLong(), MAX16).toInt()
         write(
             le(22) {
                 putInt(END_SIG)
                 putShort(0)
                 putShort(0)
-                val count = if (records.size >= MAX16) MAX16.toInt() else records.size
                 putShort(count.toShort())
                 putShort(count.toShort())
-                putInt(if (central.size >= MAX32) -1 else central.size)
+                putInt(if (centralBytes >= MAX32) -1 else centralBytes)
                 putInt(if (directoryOffset >= MAX32) -1 else directoryOffset.toInt())
                 putShort(0)
             },
         )
-        return position
     }
 
     private inner class EntryOutput(
