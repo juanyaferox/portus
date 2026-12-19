@@ -254,7 +254,9 @@ class HostsStore(
             val id = HostId(hostId)
             val path = targetPath?.let { RemotePath.of(it) }
             when (val res = manageSessions.connect(id, path)) {
-                is DomainResult.Success -> {
+                // At launch the session just gets ready (the explorer picks it up by itself):
+                // the user stays where they are and nothing is announced.
+                is DomainResult.Success -> if (!isAutoConnect) {
                     _effects.emit(HostsEffect.ShowMessage(UiMessage.Connected(res.value.hostName)))
                     _effects.emit(HostsEffect.NavigateToBrowser(res.value.hostId.value))
                 }

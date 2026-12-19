@@ -156,6 +156,9 @@ data class BrowserState(
     val selectedCount: Int get() = selectedPaths.size
     val canPasteHere: Boolean get() = clipboard != null && clipboard.sourceHostId == activeHostId
     val isAtDefaultPath: Boolean get() = currentPath == defaultPath
+
+    /** The folder above exists: false only at the root. */
+    val canNavigateUp: Boolean get() = currentPath != "/"
     val activeHostName: String? get() = tabs.firstOrNull { it.hostId == activeHostId }?.hostName
 }
 
