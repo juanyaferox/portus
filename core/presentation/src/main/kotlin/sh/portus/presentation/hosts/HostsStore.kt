@@ -64,8 +64,12 @@ class HostsStore(
                         username = profile.username,
                         accentKey = profile.accentColorKey,
                         usesSshKey = profile.authMethod is AuthMethod.SshKey,
-                        isConnected = session?.status is SessionStatus.Connected,
-                        isConnecting = session?.status is SessionStatus.Connecting,
+                        status = when (val status = session?.status) {
+                            SessionStatus.Connected -> HostCardStatus.Connected
+                            SessionStatus.Connecting -> HostCardStatus.Connecting
+                            is SessionStatus.Lost -> HostCardStatus.Lost
+                            is SessionStatus.Failed, null -> HostCardStatus.Idle
+                        },
                         initialPath = profile.initialPath?.value,
                         bookmarks = item.bookmarks.map { bm ->
                             BookmarkChipUi(
@@ -75,7 +79,6 @@ class HostsStore(
                             )
                         },
                         lastConnectedAtEpochMillis = profile.lastConnectedAtEpochMillis,
-                        connectionLost = session?.status is SessionStatus.Lost,
                     )
                 }
                 val connectedCount = sessions.values.count { it.status is SessionStatus.Connected }

@@ -148,9 +148,7 @@ class BrowserStore(
         }
         scope.launch {
             manageSessions.observeSessions().collect { sessions ->
-                val connectedIds = sessions.values
-                    .filter { it.status is SessionStatus.Connected }
-                    .map { it.hostId.value }
+                val connectedIds = liveSessionIds(sessions)
 
                 val previousActive = _state.value.activeHostId
                 val nextActive = when {
@@ -175,7 +173,6 @@ class BrowserStore(
                 val isNowConnected = activeInfo?.status is SessionStatus.Connected
                 val currentKey = nextActive?.let { it to isNowConnected }
                 val shouldLoad = nextActive != null && isNowConnected && currentKey != lastLoadedSessionKey
-                val openIds = connectedIds.toSet()
 
                 _state.update {
                     val path = activeInfo?.currentPath?.value ?: it.currentPath
@@ -186,7 +183,7 @@ class BrowserStore(
                         currentPath = path,
                         defaultPath = defPath,
                         canNavigateBack = computeCanNavigateBack(nextActive),
-                        hostPicker = it.hostPicker?.let { buildHostPicker(openIds) },
+                        hostPicker = it.hostPicker?.let { buildHostPicker(connectedIds) },
                         link = link,
                     )
                 }
@@ -477,12 +474,14 @@ class BrowserStore(
         }
     }
 
-    private fun buildHostPicker(
-        // Only a live session is "abierta": a lost or failed one is offered to connect again.
-        openSessionIds: Set<String> = manageSessions.observeSessions().value.values
+    /** Hosts whose session is alive: only those are open, and offered as such (a lost or failed one is not). */
+    private fun liveSessionIds(sessions: Map<HostId, ActiveSessionInfo>): Set<String> =
+        sessions.values
             .filter { it.status is SessionStatus.Connected }
-            .map { it.hostId.value }
-            .toSet(),
+            .mapTo(linkedSetOf()) { it.hostId.value }
+
+    private fun buildHostPicker(
+        openSessionIds: Set<String> = liveSessionIds(manageSessions.observeSessions().value),
     ): List<HostPickUi> = hostsById.values.map { item ->
         val profile = item.profile
         HostPickUi(

@@ -10,6 +10,9 @@ data class BookmarkChipUi(
     val path: String,
 )
 
+/** The card's connection state, from its session's status; a failed connect or no session is [Idle]. */
+enum class HostCardStatus { Connected, Connecting, Lost, Idle }
+
 data class HostCardUi(
     val id: String,
     val name: String,
@@ -18,13 +21,10 @@ data class HostCardUi(
     val username: String,
     val accentKey: String,
     val usesSshKey: Boolean,
-    val isConnected: Boolean,
-    val isConnecting: Boolean,
+    val status: HostCardStatus,
     val initialPath: String?,
     val bookmarks: List<BookmarkChipUi>,
     val lastConnectedAtEpochMillis: Long? = null,
-    /** Its session dropped and reconnecting failed: the card offers to reconnect. */
-    val connectionLost: Boolean = false,
 )
 
 data class HostEditorFormUi(

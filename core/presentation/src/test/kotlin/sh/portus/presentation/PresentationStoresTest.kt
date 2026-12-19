@@ -53,6 +53,7 @@ import sh.portus.presentation.transfers.TransfersStore
 import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.ThemeVariant
 import sh.portus.presentation.common.UiMessage
+import sh.portus.presentation.hosts.HostCardStatus
 import sh.portus.presentation.hosts.HostsEffect
 import sh.portus.presentation.hosts.HostsIntent
 import sh.portus.presentation.hosts.HostsStore
@@ -494,7 +495,7 @@ class PresentationStoresTest {
             h.hostsStore.dispatch(HostsIntent.Connect(id))
             h.storeScope.advanceUntilIdle()
             assertQuietConnect(effects, id, opensExplorer = false)
-            assertTrue(h.card(id).isConnected, "the card now says explorar")
+            assertEquals(HostCardStatus.Connected, h.card(id).status, "the card now says explorar")
             assertEquals("/srv", h.browserStore.state.value.currentPath, "the explorer has the session ready")
 
             effects.clear()
@@ -545,8 +546,52 @@ class PresentationStoresTest {
             h.storeScope.advanceUntilIdle()
 
             assertQuietConnect(effects, id, opensExplorer = false)
-            assertTrue(h.card(id).isConnected)
+            assertEquals(HostCardStatus.Connected, h.card(id).status)
             job.cancel()
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `A bookmark to a host with a new key asks to trust it and then still opens the explorer`() = runTest {
+        val h = Harness(this)
+        try {
+            val id = h.saveNas()
+            h.storeScope.advanceUntilIdle()
+            val effects = h.record(h.hostsStore.effects)
+
+            h.hostsStore.dispatch(HostsIntent.Connect(id, "/srv/conf.d"))
+            h.storeScope.advanceUntilIdle()
+            assertNotNull(h.hostsStore.state.value.tofuPrompt)
+            assertTrue(effects.isEmpty(), "nothing happens until the key is trusted: $effects")
+
+            h.hostsStore.dispatch(HostsIntent.AcceptTofuAndConnect)
+            h.storeScope.advanceUntilIdle()
+
+            assertQuietConnect(effects, id, opensExplorer = true)
+            assertEquals("/srv/conf.d", h.browserStore.state.value.currentPath)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `The explorer's host picker offers a lost host to connect again, not as open`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            val id = h.browserStore.state.value.activeHostId!!
+            h.browserStore.dispatch(BrowserIntent.OpenHostPicker)
+            assertTrue(h.browserStore.state.value.hostPicker!!.single { it.hostId == id }.isConnected)
+
+            h.serverGoesDown()
+            h.hostsStore.dispatch(HostsIntent.CheckConnections(roundTrip = true))
+            h.storeScope.advanceUntilIdle()
+
+            assertFalse(
+                h.browserStore.state.value.hostPicker!!.single { it.hostId == id }.isConnected,
+                "an open picker follows the loss",
+            )
         } finally {
             h.close()
         }
@@ -592,8 +637,7 @@ class PresentationStoresTest {
             h.hostsStore.dispatch(HostsIntent.CheckConnections(roundTrip = true))
             h.storeScope.advanceUntilIdle()
 
-            assertTrue(h.card(id).connectionLost, "the card offers to reconnect")
-            assertFalse(h.card(id).isConnected)
+            assertEquals(HostCardStatus.Lost, h.card(id).status, "the card offers to reconnect")
             assertEquals(listOf<HostsEffect>(HostsEffect.ShowMessage(UiMessage.ConnectionLost("nas"))), hostEffects)
             val browser = h.browserStore.state.value
             assertTrue(browser.link is SessionLinkUi.Lost, "the explorer knows: ${browser.link}")
@@ -621,7 +665,7 @@ class PresentationStoresTest {
             h.storeScope.advanceUntilIdle()
             val message = (hostEffects.single() as HostsEffect.ShowMessage).message
             assertEquals(ErrorKind.UNREACHABLE, (message as UiMessage.ConnectionError).kind, "not a second loss: $hostEffects")
-            assertTrue(h.card(id).connectionLost)
+            assertEquals(HostCardStatus.Lost, h.card(id).status)
 
             h.engine.reachable = true
             hostEffects.clear()
@@ -633,7 +677,7 @@ class PresentationStoresTest {
             h.storeScope.advanceUntilIdle()
 
             assertQuietConnect(hostEffects, id, opensExplorer = true)
-            assertFalse(h.card(id).connectionLost)
+            assertEquals(HostCardStatus.Connected, h.card(id).status)
             assertEquals(SessionLinkUi.Connected, h.browserStore.state.value.link)
             assertTrue(h.browserStore.state.value.items.isNotEmpty(), "the folder is listed again")
         } finally {
@@ -658,7 +702,7 @@ class PresentationStoresTest {
             h.storeScope.advanceUntilIdle()
 
             assertEquals(listOf<HostsEffect>(HostsEffect.ShowMessage(UiMessage.ConnectionLost("nas"))), effects)
-            assertTrue(h.card(id).connectionLost)
+            assertEquals(HostCardStatus.Lost, h.card(id).status)
             assertTrue(h.browserStore.state.value.link is SessionLinkUi.Lost)
             assertTrue(h.browserStore.state.value.items.isEmpty())
         } finally {
@@ -680,7 +724,7 @@ class PresentationStoresTest {
             h.storeScope.advanceUntilIdle()
 
             assertTrue(effects.isEmpty(), "no news: $effects")
-            assertFalse(h.card(id).connectionLost)
+            assertEquals(HostCardStatus.Idle, h.card(id).status)
         } finally {
             h.close()
         }

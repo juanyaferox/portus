@@ -73,6 +73,7 @@ import sh.portus.designsystem.compose.theme.InstrumentSansFamily
 import sh.portus.designsystem.compose.theme.PortusThemeTokens
 import sh.portus.presentation.common.TofuPromptUi
 import sh.portus.presentation.hosts.BookmarkChipUi
+import sh.portus.presentation.hosts.HostCardStatus
 import sh.portus.presentation.hosts.HostCardUi
 import sh.portus.presentation.hosts.HostEditorFormUi
 import sh.portus.presentation.hosts.HostsIntent
@@ -137,8 +138,8 @@ fun HostsScreen(
             )
         } else {
             val orderedHosts = remember(state.hosts) {
-                val active = state.hosts.filter { it.isConnected || it.isConnecting }
-                val saved = state.hosts.filterNot { it.isConnected || it.isConnecting }
+                val active = state.hosts.filter { it.status.isOpen }
+                val saved = state.hosts.filterNot { it.status.isOpen }
                 active + saved
             }
             val quickBookmarks = remember(orderedHosts) {
@@ -164,7 +165,7 @@ fun HostsScreen(
                         host = host,
                         onConnect = { onIntent(HostsIntent.Connect(host.id)) },
                         onEdit = { onIntent(HostsIntent.OpenEditHost(host.id)) },
-                        onDisconnect = if (host.isConnected || host.connectionLost) {
+                        onDisconnect = if (host.status == HostCardStatus.Connected || host.status == HostCardStatus.Lost) {
                             { onIntent(HostsIntent.Disconnect(host.id)) }
                         } else {
                             null
@@ -324,6 +325,9 @@ private fun HostsStatsHero(
     }
 }
 
+private val HostCardStatus.isOpen: Boolean
+    get() = this == HostCardStatus.Connected || this == HostCardStatus.Connecting
+
 @Composable
 private fun HostModuleWidget(
     host: HostCardUi,
@@ -337,12 +341,13 @@ private fun HostModuleWidget(
     val mono = PortusThemeTokens.mono
     val hostSignal = hostAccentColor(host.accentKey)
     var menuOpen by remember { mutableStateOf(false) }
+    val status = host.status
 
-    val statusLabel = when {
-        host.isConnected -> "conectado"
-        host.isConnecting -> "conectando"
-        host.connectionLost -> "conexión perdida"
-        else -> "sin conexión"
+    val statusLabel = when (status) {
+        HostCardStatus.Connected -> "conectado"
+        HostCardStatus.Connecting -> "conectando"
+        HostCardStatus.Lost -> "conexión perdida"
+        HostCardStatus.Idle -> "sin conexión"
     }
     val nameFontSize = when {
         host.name.length <= 8 -> 40.sp
@@ -374,15 +379,15 @@ private fun HostModuleWidget(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     PortusSignalDot(
-                        active = host.isConnected || host.isConnecting || host.connectionLost,
-                        activeColor = if (host.connectionLost && !host.isConnecting) colors.warn else hostSignal,
+                        active = status != HostCardStatus.Idle,
+                        activeColor = if (status == HostCardStatus.Lost) colors.warn else hostSignal,
                         size = 8.dp,
                     )
                     PortusMicroLabel(
                         text = statusLabel,
-                        color = when {
-                            host.isConnected -> hostSignal
-                            host.connectionLost && !host.isConnecting -> colors.warn
+                        color = when (status) {
+                            HostCardStatus.Connected -> hostSignal
+                            HostCardStatus.Lost -> colors.warn
                             else -> colors.textDim
                         },
                     )
@@ -441,19 +446,19 @@ private fun HostModuleWidget(
 
             // Signature tactile connect knob
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                val knobColor = when {
-                    host.isConnecting -> colors.surfaceElevated
-                    host.isConnected -> colors.textPrimary
-                    else -> colors.accent
+                val knobColor = when (status) {
+                    HostCardStatus.Connecting -> colors.surfaceElevated
+                    HostCardStatus.Connected -> colors.textPrimary
+                    HostCardStatus.Lost, HostCardStatus.Idle -> colors.accent
                 }
-                val knobInk = when {
-                    host.isConnected -> colors.canvas
+                val knobInk = when (status) {
+                    HostCardStatus.Connected -> colors.canvas
                     else -> colors.onAccent
                 }
-                val haloColor = if (!host.isConnecting && !host.isConnected) {
-                    colors.accent.copy(alpha = if (colors.isDark) 0.14f else 0.16f)
-                } else {
-                    Color.Transparent
+                val haloColor = when (status) {
+                    HostCardStatus.Lost, HostCardStatus.Idle ->
+                        colors.accent.copy(alpha = if (colors.isDark) 0.14f else 0.16f)
+                    HostCardStatus.Connected, HostCardStatus.Connecting -> Color.Transparent
                 }
                 Box(
                     contentAlignment = Alignment.Center,
@@ -469,7 +474,7 @@ private fun HostModuleWidget(
                             .background(knobColor)
                             .clickable(role = Role.Button, onClick = onConnect),
                     ) {
-                        if (host.isConnecting) {
+                        if (status == HostCardStatus.Connecting) {
                             CircularProgressIndicator(
                                 color = colors.accent,
                                 strokeWidth = 2.5.dp,
@@ -477,15 +482,15 @@ private fun HostModuleWidget(
                             )
                         } else {
                             Icon(
-                                imageVector = when {
-                                    host.isConnected -> PortusIcons.ArrowUpRight
-                                    host.connectionLost -> PortusIcons.RotateCcw
-                                    else -> PortusIcons.ArrowRight
+                                imageVector = when (status) {
+                                    HostCardStatus.Connected -> PortusIcons.ArrowUpRight
+                                    HostCardStatus.Lost -> PortusIcons.RotateCcw
+                                    HostCardStatus.Connecting, HostCardStatus.Idle -> PortusIcons.ArrowRight
                                 },
-                                contentDescription = when {
-                                    host.isConnected -> "Explorar ${host.name}"
-                                    host.connectionLost -> "Reconectar a ${host.name}"
-                                    else -> "Conectar a ${host.name}"
+                                contentDescription = when (status) {
+                                    HostCardStatus.Connected -> "Explorar ${host.name}"
+                                    HostCardStatus.Lost -> "Reconectar a ${host.name}"
+                                    HostCardStatus.Connecting, HostCardStatus.Idle -> "Conectar a ${host.name}"
                                 },
                                 tint = knobInk,
                                 modifier = Modifier.size(28.dp),
@@ -495,16 +500,16 @@ private fun HostModuleWidget(
                 }
                 Spacer(Modifier.height(6.dp))
                 PortusMicroLabel(
-                    text = when {
-                        host.isConnecting -> "conectando"
-                        host.isConnected -> "explorar"
-                        host.connectionLost -> "reconectar"
-                        else -> "conectar"
+                    text = when (status) {
+                        HostCardStatus.Connected -> "explorar"
+                        HostCardStatus.Connecting -> "conectando"
+                        HostCardStatus.Lost -> "reconectar"
+                        HostCardStatus.Idle -> "conectar"
                     },
-                    color = when {
-                        host.isConnecting -> colors.textMuted
-                        host.isConnected -> colors.textPrimary
-                        else -> colors.accent
+                    color = when (status) {
+                        HostCardStatus.Connecting -> colors.textMuted
+                        HostCardStatus.Connected -> colors.textPrimary
+                        HostCardStatus.Lost, HostCardStatus.Idle -> colors.accent
                     },
                 )
             }
@@ -533,7 +538,7 @@ private fun HostModuleWidget(
             PortusVerticalDottedDivider(color = colors.border, modifier = Modifier.padding(vertical = 10.dp))
             HostTelemetryCell(
                 label = "última",
-                value = if (host.isConnected) "ahora" else formatRelativeLastConnected(host.lastConnectedAtEpochMillis),
+                value = if (status == HostCardStatus.Connected) "ahora" else formatRelativeLastConnected(host.lastConnectedAtEpochMillis),
                 modifier = Modifier.weight(1f),
             )
         }
