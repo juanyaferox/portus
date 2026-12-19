@@ -1398,7 +1398,7 @@ class ScreensRenderTest {
             t("2", "IMG_2026.jpg", TransferDirectionUi.UPLOAD, TransferStatusUi.RETRYING, "Conexión perdida · reintento 2/8 · 41%", 0.41f, "→ nas-casa:/srv/fotos"),
             t("3", "movie.mkv", TransferDirectionUi.DOWNLOAD, TransferStatusUi.PAUSED, "En pausa · 1 GB / 3.9 GB", 0.26f, "nas-casa → Descargas/Portus"),
             t("4", "deploy.sh", TransferDirectionUi.UPLOAD, TransferStatusUi.COMPLETED, "Subido · 2 KB", 1f, "→ nas-casa:/srv"),
-            t("5", "secret.key", TransferDirectionUi.DOWNLOAD, TransferStatusUi.FAILED, "Permiso denegado", null, "nas-casa → Descargas/Portus"),
+            t("5", "secret.key", TransferDirectionUi.DOWNLOAD, TransferStatusUi.FAILED, "Sin permiso en esa carpeta", null, "nas-casa → Descargas/Portus"),
         )
         return TransfersState(
             items = items,

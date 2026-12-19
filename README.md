@@ -25,6 +25,7 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * La flecha junto a la ruta sube a la carpeta superior en la jerarquía, sin mirar el historial. En `/` se queda en su sitio, atenuada e inactiva, sin mensaje.
   * Para salir hacen falta dos «atrás»: el primero muestra «Vuelve a pulsar atrás para salir» sobre el dock durante 2 s, con cuatro píxeles que se apagan.
 * **Avisos discretos:** una sola cápsula sobre el dock, del ancho de su texto, con un punto de color (hecho, información, advertencia o error). Las confirmaciones se van solas a los 4 s y los errores se quedan hasta cerrarlos (✕ o un toque). Conectar a un servidor no muestra aviso: ya lo dice el explorador al abrirse.
+* **Errores con motivo, nunca técnicos:** cada fallo se cuenta en una frase corta que dice qué pasó y por qué («PC no responde. Comprueba la VPN o la red.»). Solo se nombra lo que el usuario reconoce (el servidor, el archivo, la ruta); ningún mensaje de excepción, código SFTP ni huella llega a un aviso, a la cola o a la notificación del sistema.
   * Selección múltiple con barra contextual inferior: **copiar, mover, renombrar, crear carpeta, borrar y editor visual `chmod` 3×3** sincronizado con octal y `rwxr-xr-x`.
 * **Sistema de diseño propio «Instrument»:** estética de instrumento de hardware, tipografía **Doto (matriz de puntos) + Instrument Sans + JetBrains Mono** embebida e iconografía vectorial sin emojis. Ver [MASTER.md](design-system/portus/MASTER.md).
 

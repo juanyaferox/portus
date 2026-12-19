@@ -2,7 +2,9 @@ package sh.portus.presentation.common
 
 import sh.portus.domain.model.AccentColor
 import sh.portus.domain.model.CellDensity
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.FileKind
+import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.SortDirection
 import sh.portus.domain.model.SortField
@@ -69,34 +71,36 @@ internal fun SortLabel.toDomain(): Pair<SortField, SortDirection> = when (this) 
     SortLabel.TYPE_DESC -> SortField.TYPE to SortDirection.DESCENDING
 }
 
+/** The error the user is told about: its kind plus a name they recognise, never a raw message. */
 internal fun SftpError.toUiMessage(): UiMessage.ConnectionError = when (this) {
-    is SftpError.Unreachable -> UiMessage.ConnectionError(ErrorKind.UNREACHABLE, detail ?: "$host:$port")
-    is SftpError.AuthFailed -> UiMessage.ConnectionError(ErrorKind.AUTH_FAILED, detail ?: username)
-    is SftpError.HostKeyUnknown -> UiMessage.ConnectionError(ErrorKind.HOST_KEY_UNKNOWN, fingerprint.sha256)
-    is SftpError.HostKeyChanged -> UiMessage.ConnectionError(ErrorKind.HOST_KEY_CHANGED, actual.sha256)
-    is SftpError.PermissionDenied -> UiMessage.ConnectionError(ErrorKind.PERMISSION_DENIED, detail ?: path?.value)
-    is SftpError.NotFound -> UiMessage.ConnectionError(ErrorKind.NOT_FOUND, path?.value)
-    is SftpError.AlreadyExists -> UiMessage.ConnectionError(ErrorKind.ALREADY_EXISTS, path.value)
-    is SftpError.InvalidPath -> UiMessage.ConnectionError(ErrorKind.INVALID_PATH, raw)
-    is SftpError.Disconnected -> UiMessage.ConnectionError(ErrorKind.DISCONNECTED, detail)
+    is SftpError.Unreachable -> UiMessage.ConnectionError(ErrorKind.UNREACHABLE, host)
+    is SftpError.AuthFailed -> UiMessage.ConnectionError(ErrorKind.AUTH_FAILED, username)
+    is SftpError.HostKeyUnknown -> UiMessage.ConnectionError(ErrorKind.HOST_KEY_UNKNOWN, host)
+    is SftpError.HostKeyChanged -> UiMessage.ConnectionError(ErrorKind.HOST_KEY_CHANGED, host)
+    is SftpError.PermissionDenied -> UiMessage.ConnectionError(ErrorKind.PERMISSION_DENIED, path?.displayName())
+    is SftpError.NotFound -> UiMessage.ConnectionError(ErrorKind.NOT_FOUND, path?.displayName())
+    is SftpError.AlreadyExists -> UiMessage.ConnectionError(ErrorKind.ALREADY_EXISTS, path.displayName())
+    is SftpError.InvalidPath -> UiMessage.ConnectionError(ErrorKind.INVALID_PATH, raw.takeIf { it.isNotBlank() })
+    is SftpError.Disconnected -> UiMessage.ConnectionError(ErrorKind.DISCONNECTED)
     SftpError.Cancelled -> UiMessage.ConnectionError(ErrorKind.CANCELLED)
-    is SftpError.Unknown -> UiMessage.ConnectionError(ErrorKind.UNKNOWN, detail)
+    is SftpError.Failed -> UiMessage.ConnectionError(reason.toErrorKind(), subject)
+    is SftpError.Unknown -> UiMessage.ConnectionError(ErrorKind.UNKNOWN)
 }
 
-/** Short Spanish reason shown inline next to a failed transfer. */
-internal fun SftpError.toShortSpanish(): String = when (this) {
-    is SftpError.Unreachable -> "Servidor inaccesible (¿VPN activa?)"
-    is SftpError.AuthFailed -> "Autenticación rechazada"
-    is SftpError.HostKeyUnknown -> "Huella SSH sin verificar"
-    is SftpError.HostKeyChanged -> "La huella SSH ha cambiado"
-    is SftpError.PermissionDenied -> "Permiso denegado"
-    is SftpError.NotFound -> "No encontrado"
-    is SftpError.AlreadyExists -> "Ya existe en el destino"
-    is SftpError.InvalidPath -> "Ruta no válida"
-    is SftpError.Disconnected -> "Conexión perdida"
-    SftpError.Cancelled -> "Cancelado"
-    is SftpError.Unknown -> detail.ifBlank { "Error de transferencia" }
+private fun FailureReason.toErrorKind(): ErrorKind = when (this) {
+    FailureReason.LOCAL_FILE_UNREADABLE -> ErrorKind.LOCAL_FILE_UNREADABLE
+    FailureReason.LOCAL_SAVE_FAILED -> ErrorKind.LOCAL_SAVE_FAILED
+    FailureReason.LOCAL_STORAGE_FULL -> ErrorKind.LOCAL_STORAGE_FULL
+    FailureReason.REMOTE_FILE_CHANGED -> ErrorKind.REMOTE_FILE_CHANGED
+    FailureReason.NOT_RESUMABLE -> ErrorKind.NOT_RESUMABLE
+    FailureReason.NOT_SUPPORTED -> ErrorKind.NOT_SUPPORTED
+    FailureReason.HOST_MISSING -> ErrorKind.HOST_MISSING
+    FailureReason.NO_SAVED_CREDENTIALS -> ErrorKind.NO_SAVED_CREDENTIALS
+    FailureReason.INCOMPLETE_HOST -> ErrorKind.INCOMPLETE_HOST
 }
+
+/** The last segment the user knows the item by (`/` stays `/`). */
+private fun RemotePath.displayName(): String = name.ifBlank { value }
 
 /** "12 MB/s" style throughput label. */
 internal fun formatSpeed(bytesPerSecond: Long): String = "${ByteSizeFormatter.format(bytesPerSecond)}/s"

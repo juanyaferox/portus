@@ -10,6 +10,7 @@ import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.ResolvedCredentials
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.SftpError
 import java.io.OutputStream
 
@@ -121,7 +122,7 @@ interface SftpTransferOps {
         skip: List<ByteSpan> = emptyList(),
     ): DomainResult<Long, SftpError> {
         if (skip.isNotEmpty()) {
-            return DomainResult.err(SftpError.Unknown("Este motor SFTP no admite reanudar descargas"))
+            return DomainResult.err(SftpError.Failed(FailureReason.NOT_RESUMABLE))
         }
         return downloadTo(
             path = path,
@@ -162,7 +163,7 @@ interface SftpTransferOps {
         onProgress: (bytesTransferred: Long, totalBytes: Long) -> Unit = { _, _ -> },
         isCancelled: () -> Boolean = { false },
     ): DomainResult<Long, SftpError> =
-        DomainResult.err(SftpError.Unknown("Este motor SFTP no admite subidas"))
+        DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
 
     /**
      * Reads at most [maxBytes] bytes of [path] starting at [offset] (text previews, thumbnails).
@@ -173,7 +174,7 @@ interface SftpTransferOps {
         offset: Long,
         maxBytes: Int,
     ): DomainResult<ByteArray, SftpError> =
-        DomainResult.err(SftpError.Unknown("Este motor SFTP no admite lecturas parciales"))
+        DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
 }
 
 interface SftpSession : SftpBrowserOps {

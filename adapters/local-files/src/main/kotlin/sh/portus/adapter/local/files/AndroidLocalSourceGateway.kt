@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.LocalSourceInfo
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.outbound.LocalSourceGateway
 import sh.portus.domain.port.outbound.UploadSource
@@ -61,12 +62,13 @@ class AndroidLocalSourceGateway(
                 return@withContext DomainResult.ok(SequentialUploadSource(stream, size))
             }
             val input = resolver.openInputStream(uri)
-                ?: return@withContext DomainResult.err(SftpError.Unknown("No se pudo abrir ${displayNameOf(uri) ?: ref}"))
+                ?: return@withContext DomainResult.err(
+                    SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE, displayNameOf(uri)),
+                )
             DomainResult.ok(SequentialUploadSource(input, querySize(uri)))
-        } catch (security: SecurityException) {
-            DomainResult.err(SftpError.PermissionDenied(null, "Sin permiso para leer el archivo local"))
         } catch (t: Throwable) {
-            DomainResult.err(SftpError.Unknown(t.message ?: "No se pudo abrir el archivo local"))
+            // A revoked grant (SecurityException) or a vanished file read the same to the user.
+            DomainResult.err(SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE, displayNameOf(uri)))
         }
     }
 
