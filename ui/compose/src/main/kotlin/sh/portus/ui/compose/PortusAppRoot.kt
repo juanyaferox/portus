@@ -5,6 +5,7 @@ import sh.portus.designsystem.compose.components.portusMenuBackdropSource
 import sh.portus.designsystem.compose.components.LocalPortusMenuBackdrop
 import sh.portus.designsystem.compose.components.PortusMenuBackdrop
 import sh.portus.designsystem.compose.components.DockClearance
+import sh.portus.designsystem.compose.components.PortusSheet
 import androidx.compose.animation.EnterTransition
 import sh.portus.designsystem.compose.components.PortusMotion
 import sh.portus.designsystem.compose.components.PortusOverlay
@@ -47,12 +48,9 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -455,15 +453,7 @@ fun PortusAppRoot(
             )
 
             if (transfersState.sheetOpen) {
-                val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-                ModalBottomSheet(
-                    onDismissRequest = { transfersViewModel.dispatch(TransfersIntent.DismissSheet) },
-                    sheetState = sheetState,
-                    containerColor = colors.canvas,
-                    contentColor = colors.textPrimary,
-                    dragHandle = null,
-                    shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
-                ) {
+                PortusSheet(onDismissRequest = { transfersViewModel.dispatch(TransfersIntent.DismissSheet) }) {
                     TransfersSheetContent(
                         state = transfersState,
                         onIntent = transfersViewModel::dispatch,

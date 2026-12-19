@@ -67,6 +67,7 @@ import sh.portus.designsystem.compose.components.DockClearance
 import sh.portus.designsystem.compose.components.PortusDockCapsule
 import sh.portus.designsystem.compose.components.PortusDockKey
 import sh.portus.designsystem.compose.components.PortusExitHint
+import sh.portus.designsystem.compose.components.PortusSheetBody
 import sh.portus.designsystem.compose.components.PrintedFileName
 import sh.portus.designsystem.compose.components.PortusToast
 import sh.portus.designsystem.compose.theme.PortusAccent
@@ -928,8 +929,8 @@ class ScreensRenderTest {
     @Test
     fun transferQueueShowsEveryState() {
         render("transfers-sheet") {
-            Box(Modifier.fillMaxSize().background(PortusThemeTokens.colors.canvas)) {
-                TransfersSheetContent(state = sampleTransfers(), onIntent = {})
+            Box(Modifier.fillMaxSize().background(PortusThemeTokens.colors.canvas), contentAlignment = Alignment.BottomCenter) {
+                PortusSheetBody { TransfersSheetContent(state = sampleTransfers(), onIntent = {}) }
             }
         }
         compose.onNodeWithText("42").assertIsDisplayed()
