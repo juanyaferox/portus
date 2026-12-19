@@ -30,18 +30,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,14 +47,26 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import sh.portus.designsystem.compose.components.DialogTone
+import sh.portus.designsystem.compose.components.FieldText
 import sh.portus.designsystem.compose.components.PortusCircleButton
+import sh.portus.designsystem.compose.components.PortusDialog
+import sh.portus.designsystem.compose.components.PortusDialogText
+import sh.portus.designsystem.compose.components.PortusFieldError
+import sh.portus.designsystem.compose.components.PortusFieldLabel
+import sh.portus.designsystem.compose.components.PortusWordButton
+import sh.portus.designsystem.compose.components.PortusSheet
+import sh.portus.designsystem.compose.components.PortusSheetHeader
+import sh.portus.designsystem.compose.components.PortusTextField
+import sh.portus.designsystem.compose.components.portusPressable
 import sh.portus.designsystem.compose.components.PortusDottedDivider
 import sh.portus.designsystem.compose.components.PortusMicroLabel
 import sh.portus.designsystem.compose.components.PortusPillButton
@@ -72,6 +78,7 @@ import sh.portus.designsystem.compose.icons.PortusIcons
 import sh.portus.designsystem.compose.theme.InstrumentSansFamily
 import sh.portus.designsystem.compose.theme.PortusThemeTokens
 import sh.portus.presentation.common.TofuPromptUi
+import sh.portus.presentation.common.ValidationReason
 import sh.portus.presentation.hosts.BookmarkChipUi
 import sh.portus.presentation.hosts.HostCardUi
 import sh.portus.presentation.hosts.HostEditorFormUi
@@ -192,95 +199,56 @@ fun HostsScreen(
     }
 
     state.editor?.let { editor ->
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { onIntent(HostsIntent.DismissEditor) },
-            sheetState = sheetState,
-            containerColor = colors.surface,
-            contentColor = colors.textPrimary,
-            shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
-        ) {
+        PortusSheet(onDismissRequest = { onIntent(HostsIntent.DismissEditor) }) {
             HostEditorSheetContent(form = editor, onIntent = onIntent)
         }
     }
 
     bookmarkToDelete?.let { bookmark ->
-        AlertDialog(
+        PortusDialog(
             onDismissRequest = { bookmarkToDelete = null },
-            containerColor = colors.surface,
-            titleContentColor = colors.textPrimary,
-            textContentColor = colors.textMuted,
-            shape = RoundedCornerShape(28.dp),
-            title = { Text("Eliminar acceso rápido", fontWeight = FontWeight.SemiBold) },
-            text = { Text("«${bookmark.label}» · ${bookmark.path}", style = mono.path) },
-            confirmButton = {
-                TextButton(onClick = {
-                    onIntent(HostsIntent.DeleteBookmark(bookmark.id))
-                    bookmarkToDelete = null
-                }) {
-                    Text("Eliminar", color = colors.danger, fontWeight = FontWeight.SemiBold)
-                }
+            title = "¿Eliminar este acceso rápido?",
+            confirmLabel = "Eliminar",
+            onConfirm = {
+                onIntent(HostsIntent.DeleteBookmark(bookmark.id))
+                bookmarkToDelete = null
             },
-            dismissButton = {
-                TextButton(onClick = { bookmarkToDelete = null }) {
-                    Text("Cancelar", color = colors.textMuted)
-                }
-            },
-        )
+            tone = DialogTone.DANGER,
+        ) {
+            PortusDialogText("La carpeta sigue en el servidor; solo se quita el atajo.")
+            Text("«${bookmark.label}» · ${bookmark.path}", style = mono.path, color = colors.textPrimary)
+        }
     }
 
     state.disconnectConfirm?.let { pending ->
-        AlertDialog(
+        PortusDialog(
             onDismissRequest = { onIntent(HostsIntent.DismissDisconnect) },
-            containerColor = colors.surface,
-            titleContentColor = colors.textPrimary,
-            textContentColor = colors.textMuted,
-            shape = RoundedCornerShape(28.dp),
-            title = { Text("¿Desconectar ${pending.hostName}?", fontWeight = FontWeight.SemiBold) },
-            text = {
-                Text(
-                    if (pending.activeTransfers == 1) {
-                        "Hay 1 transferencia en curso con este servidor; se cancelará."
-                    } else {
-                        "Hay ${pending.activeTransfers} transferencias en curso con este servidor; se cancelarán."
-                    },
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { onIntent(HostsIntent.ConfirmDisconnect) }) {
-                    Text("Desconectar", color = colors.danger, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { onIntent(HostsIntent.DismissDisconnect) }) {
-                    Text("Seguir conectado", color = colors.textMuted)
-                }
-            },
-        )
+            title = "¿Desconectar ${pending.hostName}?",
+            confirmLabel = "Desconectar",
+            onConfirm = { onIntent(HostsIntent.ConfirmDisconnect) },
+            dismissLabel = "Seguir conectado",
+            tone = DialogTone.DANGER,
+        ) {
+            PortusDialogText(
+                if (pending.activeTransfers == 1) {
+                    "Hay 1 transferencia en curso con este servidor; se cancelará."
+                } else {
+                    "Hay ${pending.activeTransfers} transferencias en curso con este servidor; se cancelarán."
+                },
+            )
+        }
     }
 
     state.deletingHost?.let { target ->
-        AlertDialog(
+        PortusDialog(
             onDismissRequest = { onIntent(HostsIntent.DismissDeleteHost) },
-            containerColor = colors.surface,
-            titleContentColor = colors.textPrimary,
-            textContentColor = colors.textMuted,
-            shape = RoundedCornerShape(28.dp),
-            title = { Text("Eliminar servidor", fontWeight = FontWeight.SemiBold) },
-            text = {
-                Text("Se eliminará «${target.name}» junto con sus accesos rápidos y credenciales guardadas.")
-            },
-            confirmButton = {
-                TextButton(onClick = { onIntent(HostsIntent.ConfirmDeleteHost) }) {
-                    Text("Eliminar", color = colors.danger, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { onIntent(HostsIntent.DismissDeleteHost) }) {
-                    Text("Cancelar", color = colors.textMuted)
-                }
-            },
-        )
+            title = "¿Eliminar «${target.name}»?",
+            confirmLabel = "Eliminar",
+            onConfirm = { onIntent(HostsIntent.ConfirmDeleteHost) },
+            tone = DialogTone.DANGER,
+        ) {
+            PortusDialogText("Se borran también sus accesos rápidos y las credenciales guardadas en el móvil.")
+        }
     }
 }
 
@@ -641,254 +609,245 @@ private fun EmptyHostsState(
 }
 
 @Composable
-private fun HostEditorSheetContent(
+internal fun HostEditorSheetContent(
     form: HostEditorFormUi,
     onIntent: (HostsIntent) -> Unit,
 ) {
     val colors = PortusThemeTokens.colors
-    val mono = PortusThemeTokens.mono
     var showPassword by remember { mutableStateOf(false) }
+    val invalid = form.validationError
+    fun errorFor(field: EditorField): String? = invalid?.takeIf { it.field() == field }?.toSpanishText()
 
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = colors.accent,
-        unfocusedBorderColor = Color.Transparent,
-        focusedContainerColor = colors.canvas,
-        unfocusedContainerColor = colors.canvas,
-        focusedTextColor = colors.textPrimary,
-        unfocusedTextColor = colors.textPrimary,
-        focusedLabelColor = colors.accent,
-        unfocusedLabelColor = colors.textMuted,
-        cursorColor = colors.accent,
-    )
-    val fieldShape = RoundedCornerShape(16.dp)
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 6.dp)
-            .padding(bottom = 28.dp),
-    ) {
-        PortusMicroLabel(
-            text = if (form.isEditing) "configuración del módulo" else "nuevo módulo sftp",
-            color = colors.accent,
+    Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+        PortusSheetHeader(
+            eyebrow = if (form.isEditing) "configuración del módulo" else "nuevo módulo sftp",
+            title = if (form.isEditing) "Editar servidor" else "Nuevo servidor",
+            subtitle = "Credenciales cifradas con Android Keystore",
+            onClose = { onIntent(HostsIntent.DismissEditor) },
+            closeDescription = "Cerrar sin guardar",
         )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = if (form.isEditing) "Editar servidor" else "Nuevo servidor",
-            fontFamily = InstrumentSansFamily,
-            fontSize = 24.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.textPrimary,
-        )
-        Text(
-            text = "Credenciales cifradas con Android Keystore",
-            style = mono.meta,
-            color = colors.textMuted,
-        )
-        Spacer(Modifier.height(16.dp))
-
-        OutlinedTextField(
-            value = form.name,
-            onValueChange = { onIntent(HostsIntent.UpdateName(it)) },
-            label = { Text("Nombre visible (ej. PC)") },
-            singleLine = true,
-            shape = fieldShape,
-            colors = fieldColors,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(10.dp))
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
+        Column(
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
         ) {
-            OutlinedTextField(
-                value = form.host,
-                onValueChange = { onIntent(HostsIntent.UpdateHost(it)) },
-                label = { Text("Host / IP") },
-                singleLine = true,
-                textStyle = mono.path,
-                shape = fieldShape,
-                colors = fieldColors,
-                modifier = Modifier.weight(1f),
+            PortusTextField(
+                value = form.name,
+                onValueChange = { onIntent(HostsIntent.UpdateName(it)) },
+                label = "Nombre visible",
+                placeholder = "PC",
+                text = FieldText.PROSE,
+                error = errorFor(EditorField.NAME),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
             )
-            OutlinedTextField(
-                value = form.port,
-                onValueChange = { onIntent(HostsIntent.UpdatePort(it)) },
-                label = { Text("Puerto") },
-                singleLine = true,
-                textStyle = mono.path,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                shape = fieldShape,
-                colors = fieldColors,
-                modifier = Modifier.width(98.dp),
+
+            val addressError = errorFor(EditorField.ADDRESS)
+            Column {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    PortusTextField(
+                        value = form.host,
+                        onValueChange = { onIntent(HostsIntent.UpdateHost(it)) },
+                        label = "Host / IP",
+                        placeholder = "10.8.0.1",
+                        // The message goes under the whole row: the port column is too narrow for it.
+                        error = if (invalid == ValidationReason.EMPTY_HOST) "" else null,
+                        keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
+                            keyboardType = KeyboardType.Uri,
+                            imeAction = ImeAction.Next,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    PortusTextField(
+                        value = form.port,
+                        onValueChange = { onIntent(HostsIntent.UpdatePort(it)) },
+                        label = "Puerto",
+                        placeholder = "22",
+                        error = if (invalid == ValidationReason.INVALID_PORT) "" else null,
+                        inputTransformation = PortDigits,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                        modifier = Modifier.width(104.dp),
+                    )
+                }
+                if (addressError != null) {
+                    Spacer(Modifier.height(8.dp))
+                    PortusFieldError(addressError)
+                }
+            }
+
+            PortusTextField(
+                value = form.username,
+                onValueChange = { onIntent(HostsIntent.UpdateUsername(it)) },
+                label = "Usuario Linux",
+                placeholder = "root",
+                error = errorFor(EditorField.USER),
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
             )
-        }
-        Spacer(Modifier.height(10.dp))
 
-        OutlinedTextField(
-            value = form.username,
-            onValueChange = { onIntent(HostsIntent.UpdateUsername(it)) },
-            label = { Text("Usuario Linux") },
-            singleLine = true,
-            textStyle = mono.path,
-            shape = fieldShape,
-            colors = fieldColors,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(10.dp))
-
-        if (!form.useSshKey) {
-            OutlinedTextField(
-                value = form.password,
-                onValueChange = { onIntent(HostsIntent.UpdatePassword(it)) },
-                label = {
-                    Text(if (form.isEditing) "Contraseña (vacío = mantener)" else "Contraseña Linux")
-                },
-                singleLine = true,
-                textStyle = mono.path,
-                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    TextButton(onClick = { showPassword = !showPassword }) {
-                        Text(
-                            text = if (showPassword) "OCULTAR" else "VER",
-                            style = mono.micro,
-                            color = colors.accent,
+            if (!form.useSshKey) {
+                PortusTextField(
+                    value = form.password,
+                    onValueChange = { onIntent(HostsIntent.UpdatePassword(it)) },
+                    label = "Contraseña Linux",
+                    placeholder = if (form.isEditing) "Vacío = mantener la guardada" else null,
+                    error = errorFor(EditorField.PASSWORD),
+                    secure = true,
+                    revealed = showPassword,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
+                    trailing = {
+                        PortusWordButton(
+                            label = if (showPassword) "ocultar" else "ver",
+                            onClick = { showPassword = !showPassword },
                         )
-                    }
-                },
-                shape = fieldShape,
-                colors = fieldColors,
-                modifier = Modifier.fillMaxWidth(),
+                    },
+                )
+            } else {
+                PortusTextField(
+                    value = form.sshPrivateKey,
+                    onValueChange = { onIntent(HostsIntent.UpdateSshKey(it)) },
+                    label = "Clave privada OpenSSH / PEM",
+                    placeholder = "-----BEGIN OPENSSH PRIVATE KEY-----",
+                    error = errorFor(EditorField.KEY),
+                    lines = 5,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                )
+                PortusTextField(
+                    value = form.sshPassphrase,
+                    onValueChange = { onIntent(HostsIntent.UpdateSshPassphrase(it)) },
+                    label = "Passphrase",
+                    placeholder = "Opcional",
+                    secure = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
+                )
+            }
+
+            PortusTextField(
+                value = form.initialPath,
+                onValueChange = { onIntent(HostsIntent.UpdateInitialPath(it)) },
+                label = "Ruta inicial",
+                placeholder = "~ (carpeta personal)",
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Done,
+                ),
             )
-        } else {
-            OutlinedTextField(
-                value = form.sshPrivateKey,
-                onValueChange = { onIntent(HostsIntent.UpdateSshKey(it)) },
-                label = { Text("Clave privada OpenSSH / PEM") },
-                minLines = 3,
-                maxLines = 5,
-                textStyle = mono.meta,
-                shape = fieldShape,
-                colors = fieldColors,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = form.sshPassphrase,
-                onValueChange = { onIntent(HostsIntent.UpdateSshPassphrase(it)) },
-                label = { Text("Passphrase (opcional)") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                shape = fieldShape,
-                colors = fieldColors,
-                modifier = Modifier.fillMaxWidth(),
-            )
+
+            LedPicker(selected = form.accentKey, onSelect = { onIntent(HostsIntent.UpdateAccentKey(it)) })
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.surface)
+                    .clickable(role = Role.Switch) { onIntent(HostsIntent.ToggleAuthMode(!form.useSshKey)) }
+                    .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Usar clave SSH",
+                        fontFamily = InstrumentSansFamily,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.textPrimary,
+                    )
+                    Text(
+                        text = if (form.useSshKey) "Entra con una clave privada" else "Entra con la contraseña",
+                        fontFamily = InstrumentSansFamily,
+                        fontSize = 12.sp,
+                        color = colors.textMuted,
+                    )
+                }
+                Switch(
+                    checked = form.useSshKey,
+                    onCheckedChange = { onIntent(HostsIntent.ToggleAuthMode(it)) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = colors.onAccent,
+                        checkedTrackColor = colors.accent,
+                        uncheckedThumbColor = colors.textMuted,
+                        uncheckedTrackColor = colors.canvas,
+                        uncheckedBorderColor = Color.Transparent,
+                    ),
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            ) {
+                PortusPillButton(
+                    label = "Guardar",
+                    containerColor = colors.surfaceElevated,
+                    contentColor = colors.textPrimary,
+                    enabled = !form.isSaving,
+                    onClick = { onIntent(HostsIntent.SaveEditor(connectAfterSave = false)) },
+                    modifier = Modifier.weight(1f),
+                )
+                PortusPillButton(
+                    label = "Conectar",
+                    icon = PortusIcons.ArrowRight,
+                    containerColor = colors.accent,
+                    contentColor = colors.onAccent,
+                    enabled = !form.isSaving,
+                    onClick = { onIntent(HostsIntent.SaveEditor(connectAfterSave = true)) },
+                    modifier = Modifier.weight(1.2f),
+                )
+            }
         }
+    }
+}
 
-        Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
-            value = form.initialPath,
-            onValueChange = { onIntent(HostsIntent.UpdateInitialPath(it)) },
-            label = { Text("Ruta inicial opcional (vacío = ~)") },
-            singleLine = true,
-            textStyle = mono.path,
-            shape = fieldShape,
-            colors = fieldColors,
-            modifier = Modifier.fillMaxWidth(),
-        )
+/** Where in the server form a validation message is printed: under the field it is about. */
+private enum class EditorField { NAME, ADDRESS, USER, PASSWORD, KEY }
 
-        Spacer(Modifier.height(14.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            PortusMicroLabel(text = "led", color = colors.textDim)
-            Spacer(Modifier.width(4.dp))
+private fun ValidationReason.field(): EditorField = when (this) {
+    ValidationReason.EMPTY_NAME, ValidationReason.INVALID_NAME -> EditorField.NAME
+    ValidationReason.EMPTY_HOST, ValidationReason.INVALID_PORT -> EditorField.ADDRESS
+    ValidationReason.EMPTY_USERNAME -> EditorField.USER
+    ValidationReason.MISSING_PASSWORD -> EditorField.PASSWORD
+    ValidationReason.MISSING_SSH_KEY -> EditorField.KEY
+}
+
+/** The port takes digits only, at most five: what reaches the store is already clean. */
+private val PortDigits = InputTransformation {
+    if (length > 5 || asCharSequence().any { !it.isDigit() }) revertAllChanges()
+}
+
+/** The host's LED colour: three keys, the chosen one inverted like the dock's active key. */
+@Composable
+private fun LedPicker(selected: String, onSelect: (String) -> Unit) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+    Column {
+        PortusFieldLabel(label = "led")
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             listOf(
                 Triple("emerald", "Señal", colors.accent),
                 Triple("sky", "Cian", colors.info),
                 Triple("amber", "Ámbar", colors.warn),
             ).forEach { (key, label, swatch) ->
-                val active = form.accentKey == key
+                val active = selected == key
+                val shape = RoundedCornerShape(16.dp)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (active) colors.surfaceElevated else colors.canvas)
-                        .clickable { onIntent(HostsIntent.UpdateAccentKey(key)) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .background(if (active) colors.textPrimary else colors.surface, shape)
+                        .portusPressable(shape, onClick = { onSelect(key) }, role = Role.RadioButton)
+                        .padding(horizontal = 10.dp),
                 ) {
                     PortusSignalDot(active = active, activeColor = swatch, inactiveColor = swatch, size = 7.dp)
                     Text(
                         text = label,
                         style = mono.meta,
-                        color = if (active) colors.textPrimary else colors.textMuted,
+                        color = if (active) colors.canvas else colors.textMuted,
+                        maxLines = 1,
                     )
                 }
             }
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                text = "Usar clave SSH",
-                fontFamily = InstrumentSansFamily,
-                fontSize = 14.sp,
-                color = colors.textMuted,
-            )
-            Switch(
-                checked = form.useSshKey,
-                onCheckedChange = { onIntent(HostsIntent.ToggleAuthMode(it)) },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = colors.onAccent,
-                    checkedTrackColor = colors.accent,
-                    uncheckedThumbColor = colors.textMuted,
-                    uncheckedTrackColor = colors.canvas,
-                    uncheckedBorderColor = Color.Transparent,
-                ),
-            )
-        }
-
-        form.validationError?.let { reason ->
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = reason.toSpanishText(),
-                fontSize = 12.5.sp,
-                color = colors.danger,
-                fontWeight = FontWeight.Medium,
-            )
-        }
-
-        Spacer(Modifier.height(18.dp))
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            PortusPillButton(
-                label = "Guardar",
-                containerColor = colors.surfaceElevated,
-                contentColor = colors.textPrimary,
-                enabled = !form.isSaving,
-                onClick = { onIntent(HostsIntent.SaveEditor(connectAfterSave = false)) },
-                modifier = Modifier.weight(1f),
-            )
-            PortusPillButton(
-                label = "Conectar",
-                icon = PortusIcons.ArrowRight,
-                containerColor = colors.accent,
-                contentColor = colors.onAccent,
-                enabled = !form.isSaving,
-                onClick = { onIntent(HostsIntent.SaveEditor(connectAfterSave = true)) },
-                modifier = Modifier.weight(1.2f),
-            )
         }
     }
 }
@@ -903,72 +862,33 @@ fun TofuVerificationDialog(
     val mono = PortusThemeTokens.mono
     val accent = if (prompt.isKeyChanged) colors.danger else colors.accent
 
-    AlertDialog(
+    PortusDialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        titleContentColor = colors.textPrimary,
-        textContentColor = colors.textMuted,
-        shape = RoundedCornerShape(28.dp),
-        icon = {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(48.dp)
-                    .background(accent.copy(alpha = 0.14f), CircleShape),
-            ) {
-                Icon(
-                    imageVector = PortusIcons.Shield,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(24.dp),
-                )
+        eyebrow = "seguridad ssh",
+        title = if (prompt.isKeyChanged) "La huella SSH ha cambiado" else "Verificar huella SSH",
+        confirmLabel = if (prompt.isKeyChanged) "Actualizar y confiar" else "Confiar y conectar",
+        onConfirm = onTrust,
+        tone = if (prompt.isKeyChanged) DialogTone.DANGER else DialogTone.SIGNAL,
+    ) {
+        PortusDialogText(
+            if (prompt.isKeyChanged) {
+                "La clave de ${prompt.host}:${prompt.port} no coincide con la guardada. Confía solo si reinstalaste el servidor."
+            } else {
+                "Primera conexión con ${prompt.hostName} (${prompt.host}:${prompt.port}). Comprueba la huella antes de confiar:"
+            },
+        )
+        Column(
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.canvas, RoundedCornerShape(16.dp))
+                .padding(14.dp),
+        ) {
+            PortusMicroLabel(text = prompt.algorithm, color = colors.textDim)
+            Text(prompt.sha256, style = mono.code.copy(fontSize = 11.5.sp), color = accent)
+            prompt.expectedSha256?.let { prev ->
+                Text("Anterior: $prev", style = mono.meta, color = colors.textDim)
             }
-        },
-        title = {
-            Text(
-                text = if (prompt.isKeyChanged) "¡La huella SSH ha cambiado!" else "Verificar huella SSH",
-                fontWeight = FontWeight.SemiBold,
-                color = if (prompt.isKeyChanged) colors.danger else colors.textPrimary,
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = if (prompt.isKeyChanged) {
-                        "La clave de ${prompt.host}:${prompt.port} no coincide con la guardada. Confía solo si reinstalaste el servidor."
-                    } else {
-                        "Primera conexión con ${prompt.hostName} (${prompt.host}:${prompt.port}). Comprueba la huella antes de confiar:"
-                    },
-                    fontSize = 13.5.sp,
-                )
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.canvas, RoundedCornerShape(16.dp))
-                        .padding(14.dp),
-                ) {
-                    PortusMicroLabel(text = prompt.algorithm, color = colors.textDim)
-                    Text(prompt.sha256, style = mono.code.copy(fontSize = 11.5.sp), color = accent)
-                    prompt.expectedSha256?.let { prev ->
-                        Text("Anterior: $prev", style = mono.meta, color = colors.textDim)
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onTrust) {
-                Text(
-                    text = if (prompt.isKeyChanged) "Actualizar y confiar" else "Confiar y conectar",
-                    color = accent,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancelar", color = colors.textMuted)
-            }
-        },
-    )
+        }
+    }
 }
