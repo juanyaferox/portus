@@ -388,6 +388,11 @@ private fun BrowserTopBar(
                         moreOpen = false
                         onPickFilesToUpload()
                     }
+                    // Always here, queue empty or not: the sheet keeps the history and says when it is empty.
+                    BrowserMenuAction("Descargas", PortusIcons.Download) {
+                        moreOpen = false
+                        onTransfersIntent(TransfersIntent.OpenSheet)
+                    }
                     BrowserMenuAction("Accesos rápidos", PortusIcons.Bookmark) {
                         moreOpen = false
                         onIntent(BrowserIntent.OpenBookmarks)

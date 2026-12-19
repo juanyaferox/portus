@@ -91,6 +91,7 @@ import sh.portus.presentation.transfers.PendingShareUi
 import sh.portus.presentation.transfers.TransferDirectionUi
 import sh.portus.presentation.transfers.TransferItemUi
 import sh.portus.presentation.transfers.TransferStatusUi
+import sh.portus.presentation.transfers.TransfersIntent
 import sh.portus.presentation.transfers.TransfersState
 import sh.portus.presentation.viewer.MediaKind
 import sh.portus.presentation.viewer.SyntaxLanguage
@@ -162,6 +163,26 @@ class ScreensRenderTest {
         compose.onNodeWithText("LISTA").assertIsDisplayed()
         compose.onNodeWithText("conf.d/").assertExists()
         compose.onNodeWithText("docker-compose.yml").assertExists()
+    }
+
+    @Test
+    fun theExplorerMenuAlwaysOffersDownloadsEvenWithAnEmptyQueue() {
+        val transfersIntents = mutableListOf<TransfersIntent>()
+        render("browser-more-menu") {
+            BrowserScreen(
+                state = sampleBrowser(columns = 1),
+                transfers = TransfersState(),
+                onIntent = {},
+                onTransfersIntent = { transfersIntents += it },
+                onGoToHosts = {},
+                onPickFilesToUpload = {},
+            )
+        }
+        compose.onNodeWithContentDescription("Más acciones").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Descargas").assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        assertEquals(listOf<TransfersIntent>(TransfersIntent.OpenSheet), transfersIntents)
     }
 
     @Test
