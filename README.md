@@ -18,6 +18,12 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
 * **Explorador en lista o cuadrícula:**
   * **Lista** por defecto, o cuadrícula de **2 a 6** columnas (desde Ajustes, barra rápida y gesto *pinch-to-zoom*).
   * Múltiples pestañas de sesiones activas, *breadcrumbs* interactivos, filtro rápido, toggle `.dotfiles`, carpetas primero y ordenación por nombre/tamaño/fecha/extensión.
+* **Navegación predecible:**
+  * Al abrir la app se intenta conectar en segundo plano: no cambia de pantalla ni avisa. El explorador ya tiene la sesión cuando entras.
+  * El «atrás» del sistema tiene al explorador como casa: desde Servidores o Ajustes lleva siempre al explorador.
+  * En el explorador, el «atrás» del sistema vuelve a la carpeta abierta antes (también si la repites: X → Y → X vuelve a Y y luego a X), hasta la carpeta en la que empezó la sesión. Solo cuenta lo que llegó a abrirse.
+  * La flecha junto a la ruta sube a la carpeta superior en la jerarquía, sin mirar el historial. En `/` se queda en su sitio, atenuada e inactiva, sin mensaje.
+  * Para salir hacen falta dos «atrás»: el primero muestra «Vuelve a pulsar atrás para salir» sobre el dock durante 2 s, con cuatro píxeles que se apagan.
   * Selección múltiple con barra contextual inferior: **copiar, mover, renombrar, crear carpeta, borrar y editor visual `chmod` 3×3** sincronizado con octal y `rwxr-xr-x`.
 * **Sistema de diseño propio «Instrument»:** estética de instrumento de hardware, tipografía **Doto (matriz de puntos) + Instrument Sans + JetBrains Mono** embebida e iconografía vectorial sin emojis. Ver [MASTER.md](design-system/portus/MASTER.md).
 

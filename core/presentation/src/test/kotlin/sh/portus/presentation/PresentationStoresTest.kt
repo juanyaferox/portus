@@ -48,6 +48,7 @@ import sh.portus.presentation.transfers.TransferStatusUi
 import sh.portus.presentation.transfers.TransfersIntent
 import sh.portus.presentation.transfers.TransfersStore
 import sh.portus.presentation.common.ThemeVariant
+import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.hosts.HostsEffect
 import sh.portus.presentation.hosts.HostsIntent
 import sh.portus.presentation.hosts.HostsStore
@@ -60,6 +61,7 @@ class PresentationStoresTest {
     private class Harness(
         testScope: TestScope,
         reachabilityProbe: HostReachabilityProbe = HostReachabilityProbe { _, _ -> true },
+        extraFolders: List<String> = emptyList(),
     ) {
         val dispatcher = StandardTestDispatcher(testScope.testScheduler)
         val storeScope = TestScope(dispatcher)
@@ -84,7 +86,9 @@ class PresentationStoresTest {
                 sizeBytes = 412,
                 mode = PosixPermissions.fromOctal("600")!!,
             ),
-        )
+        ).apply {
+            extraFolders.map { RemotePath.of(it) }.forEach { put(it, FakeSftpSession.dirNode(it)) }
+        }
 
         val engine = FakeSftpEngine(
             expectedPassword = "linux-pass",
@@ -230,8 +234,12 @@ class PresentationStoresTest {
             assertEquals("/srv", h.browserStore.state.value.currentPath)
             assertTrue(h.browserStore.state.value.isAtDefaultPath)
 
-            // Back with empty history goes to parent -> /
+            // Back with empty history stays put; Up climbs to the parent -> /
+            assertFalse(h.browserStore.state.value.canNavigateBack)
             h.browserStore.dispatch(BrowserIntent.NavigateBack)
+            h.storeScope.advanceUntilIdle()
+            assertEquals("/srv", h.browserStore.state.value.currentPath)
+            h.browserStore.dispatch(BrowserIntent.NavigateUp)
             h.storeScope.advanceUntilIdle()
             assertEquals("/", h.browserStore.state.value.currentPath)
             assertFalse(h.browserStore.state.value.isAtDefaultPath)
@@ -313,7 +321,7 @@ class PresentationStoresTest {
     }
 
     @Test
-    fun `AutoConnectOnLaunch connects automatically when only one SSH host is configured`() = runTest {
+    fun `AutoConnectOnLaunch connects in the background when only one SSH host is configured`() = runTest {
         val h = Harness(this)
         try {
             val saved = (h.manageHosts.saveHost(
@@ -336,7 +344,9 @@ class PresentationStoresTest {
             h.storeScope.advanceUntilIdle()
 
             assertEquals(1, h.hostsStore.state.value.activeSessionCount)
-            assertTrue(effects.any { it is HostsEffect.NavigateToBrowser && it.hostId == saved.id.value })
+            assertLaunchConnectIsSilent(effects)
+            assertEquals(saved.id.value, h.browserStore.state.value.activeHostId)
+            assertEquals("/srv", h.browserStore.state.value.currentPath)
             effJob.cancel()
         } finally {
             h.close()
@@ -344,7 +354,7 @@ class PresentationStoresTest {
     }
 
     @Test
-    fun `AutoConnectOnLaunch connects automatically when multiple hosts exist but only one is reachable`() = runTest {
+    fun `AutoConnectOnLaunch connects in the background when multiple hosts exist but only one is reachable`() = runTest {
         val reachableHosts = setOf("10.8.0.20")
         val h = Harness(this, reachabilityProbe = { addr: HostAddress, _ -> addr.normalizedHost in reachableHosts })
         try {
@@ -391,7 +401,8 @@ class PresentationStoresTest {
             h.storeScope.advanceUntilIdle()
 
             assertEquals(1, h.hostsStore.state.value.activeSessionCount)
-            assertTrue(effects.any { it is HostsEffect.NavigateToBrowser && it.hostId == online.id.value })
+            assertLaunchConnectIsSilent(effects)
+            assertEquals(online.id.value, h.browserStore.state.value.activeHostId)
             effJob.cancel()
         } finally {
             h.close()
@@ -428,6 +439,111 @@ class PresentationStoresTest {
             h.storeScope.advanceUntilIdle()
 
             assertEquals(0, h.hostsStore.state.value.activeSessionCount)
+        } finally {
+            h.close()
+        }
+    }
+
+    /** Launch connect leaves the user where they are: no jump to the explorer and no "connected" toast. */
+    private fun assertLaunchConnectIsSilent(effects: List<HostsEffect>) {
+        assertTrue(effects.none { it is HostsEffect.NavigateToBrowser }, "launch connect must not switch screens: $effects")
+        assertTrue(
+            effects.none { it is HostsEffect.ShowMessage && it.message is UiMessage.Connected },
+            "launch connect must not announce itself: $effects",
+        )
+    }
+
+    /** A connected session on /srv (the host's initial path), with the folders the test needs. */
+    private suspend fun connectedBrowser(testScope: TestScope, vararg folders: String): Harness {
+        val h = Harness(testScope, extraFolders = folders.toList())
+        val saved = (h.manageHosts.saveHost(
+            SaveHostRequest(
+                name = "nas",
+                host = "10.8.0.10",
+                port = 22,
+                username = "ferox",
+                auth = AuthInput.Password("linux-pass"),
+                initialPath = "/srv",
+            ),
+        ) as sh.portus.domain.model.DomainResult.Success).value
+        h.knownHosts.trust(KnownHost("10.8.0.10", 22, h.engine.serverFingerprint, 1L))
+        h.storeScope.advanceUntilIdle()
+        h.hostsStore.dispatch(HostsIntent.Connect(saved.id.value))
+        h.storeScope.advanceUntilIdle()
+        assertEquals("/srv", h.browserStore.state.value.currentPath)
+        return h
+    }
+
+    private fun Harness.go(intent: BrowserIntent): String {
+        browserStore.dispatch(intent)
+        storeScope.advanceUntilIdle()
+        return browserStore.state.value.currentPath
+    }
+
+    @Test
+    fun `System back walks the visited folders and stops at the folder the session started in`() = runTest {
+        val h = connectedBrowser(this, "/srv/x", "/srv/x/y", "/srv/x/y/z")
+        try {
+            assertFalse(h.browserStore.state.value.canNavigateBack, "nothing to go back to at the initial path")
+            h.go(BrowserIntent.ClickItem("/srv/x"))
+            h.go(BrowserIntent.ClickItem("/srv/x/y"))
+            assertEquals("/srv/x/y/z", h.go(BrowserIntent.ClickItem("/srv/x/y/z")))
+
+            assertEquals("/srv/x/y", h.go(BrowserIntent.NavigateBack))
+            assertEquals("/srv/x", h.go(BrowserIntent.NavigateBack))
+            assertEquals("/srv", h.go(BrowserIntent.NavigateBack))
+            assertFalse(h.browserStore.state.value.canNavigateBack)
+
+            assertEquals("/srv", h.go(BrowserIntent.NavigateBack), "back never climbs above where the session started")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `System back retraces every visit, even to a folder seen twice`() = runTest {
+        val h = connectedBrowser(this, "/srv/x", "/srv/y")
+        try {
+            h.go(BrowserIntent.ClickItem("/srv/x"))
+            h.go(BrowserIntent.NavigateToPath("/srv/y"))
+            assertEquals("/srv/x", h.go(BrowserIntent.NavigateToPath("/srv/x")))
+
+            assertEquals("/srv/y", h.go(BrowserIntent.NavigateBack))
+            assertEquals("/srv/x", h.go(BrowserIntent.NavigateBack))
+            assertEquals("/srv", h.go(BrowserIntent.NavigateBack))
+            assertFalse(h.browserStore.state.value.canNavigateBack)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Up climbs to the parent folder, not the last visited one, until the root stops it`() = runTest {
+        val h = connectedBrowser(this, "/srv/x", "/srv/x/y", "/srv/x/y/z")
+        try {
+            h.go(BrowserIntent.NavigateToPath("/srv/x/y/z"))
+            assertEquals("/srv/x/y", h.go(BrowserIntent.NavigateUp))
+            assertEquals("/srv/x", h.go(BrowserIntent.NavigateUp))
+            assertEquals("/srv", h.go(BrowserIntent.NavigateUp))
+            assertTrue(h.browserStore.state.value.canNavigateUp)
+            assertEquals("/", h.go(BrowserIntent.NavigateUp), "up goes above the initial path too")
+
+            assertFalse(h.browserStore.state.value.canNavigateUp, "nothing above the root")
+            assertEquals("/", h.go(BrowserIntent.NavigateUp))
+
+            // Climbing is a visit like any other: system back returns to where up was pressed.
+            assertEquals("/srv", h.go(BrowserIntent.NavigateBack))
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `A folder that fails to open leaves no step to go back to`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            assertEquals("/srv", h.go(BrowserIntent.NavigateToPath("/srv/missing")))
+            assertFalse(h.browserStore.state.value.canNavigateBack, "the user never left /srv")
         } finally {
             h.close()
         }

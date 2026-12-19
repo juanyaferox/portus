@@ -36,6 +36,8 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -63,6 +65,8 @@ import org.robolectric.annotation.GraphicsMode
 import sh.portus.designsystem.compose.components.PortusBottomFade
 import sh.portus.designsystem.compose.components.DockClearance
 import sh.portus.designsystem.compose.components.PortusDockCapsule
+import sh.portus.designsystem.compose.components.PortusDockKey
+import sh.portus.designsystem.compose.components.PortusExitHint
 import sh.portus.designsystem.compose.components.PrintedFileName
 import sh.portus.designsystem.compose.components.PortusToast
 import sh.portus.designsystem.compose.theme.PortusAccent
@@ -161,13 +165,13 @@ class ScreensRenderTest {
     }
 
     @Test
-    fun backButtonSitsWithThePathAndGoesBack() {
+    fun upButtonSitsWithThePathAndClimbsToTheParentEvenWithNoHistory() {
         val intents = mutableListOf<sh.portus.presentation.browser.BrowserIntent>()
-        render("browser-back") {
+        render("browser-up") {
             BrowserScreen(
                 state = sampleBrowser(columns = 1).copy(
                     currentPath = "/home/ferox",
-                    canNavigateBack = true,
+                    canNavigateBack = false,
                     breadcrumbs = listOf(
                         BreadcrumbSegmentUi("/", "/", isCurrent = false),
                         BreadcrumbSegmentUi("home", "/home", isCurrent = false),
@@ -181,9 +185,31 @@ class ScreensRenderTest {
                 onPickFilesToUpload = {},
             )
         }
-        compose.onNodeWithContentDescription("Ir atrás").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("Carpeta superior").assertIsDisplayed().assertIsEnabled().performClick()
         compose.mainClock.advanceTimeBy(300)
-        assertEquals(listOf<Any>(sh.portus.presentation.browser.BrowserIntent.NavigateBack), intents.toList())
+        assertEquals(listOf<Any>(sh.portus.presentation.browser.BrowserIntent.NavigateUp), intents.toList())
+    }
+
+    @Test
+    fun upButtonStaysInPlaceButDisabledAtTheRoot() {
+        val intents = mutableListOf<sh.portus.presentation.browser.BrowserIntent>()
+        render("browser-up-root") {
+            BrowserScreen(
+                state = sampleBrowser(columns = 1).copy(
+                    currentPath = "/",
+                    canNavigateBack = true,
+                    breadcrumbs = listOf(BreadcrumbSegmentUi("/", "/", isCurrent = true)),
+                ),
+                transfers = TransfersState(),
+                onIntent = { intents += it },
+                onTransfersIntent = {},
+                onGoToHosts = {},
+                onPickFilesToUpload = {},
+            )
+        }
+        compose.onNodeWithContentDescription("Carpeta superior").assertIsDisplayed().assertIsNotEnabled().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        assertTrue("a disabled up button sends nothing and shows nothing", intents.isEmpty())
     }
 
     @Test
@@ -251,6 +277,46 @@ class ScreensRenderTest {
         compose.waitForIdle()
         compose.onNodeWithText("Abrir con otra app").assertIsDisplayed()
         compose.onNodeWithText("Renombrar").assertIsDisplayed()
+    }
+
+    @Test
+    fun exitHintSitsAboveTheDockDark() = renderExitHint(PortusThemeStyle.CARBON)
+
+    @Test
+    fun exitHintSitsAboveTheDockLight() = renderExitHint(PortusThemeStyle.LIGHT)
+
+    private fun renderExitHint(style: PortusThemeStyle) {
+        render("exit-hint-${style.name.lowercase()}", style = style) {
+            Box(Modifier.fillMaxSize()) {
+                BrowserScreen(
+                    state = sampleBrowser(columns = 1),
+                    transfers = TransfersState(),
+                    onIntent = {},
+                    onTransfersIntent = {},
+                    onGoToHosts = {},
+                    onPickFilesToUpload = {},
+                )
+                PortusBottomFade(height = DockClearance + 16.dp, modifier = Modifier.align(Alignment.BottomCenter))
+                PortusDockCapsule(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 16.dp, bottom = 16.dp),
+                ) {
+                    PortusDockKey(icon = PortusIcons.Server, contentDescription = "Servidores", onClick = {})
+                    PortusDockKey(icon = PortusIcons.FolderOutline, contentDescription = "Explorar", onClick = {}, selected = true)
+                    PortusDockKey(icon = PortusIcons.Settings, contentDescription = "Ajustes", onClick = {})
+                }
+                PortusExitHint(
+                    visible = true,
+                    message = EXIT_HINT_TEXT,
+                    remaining = { 0.6f },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(start = 16.dp, end = 16.dp, bottom = DockClearance + 12.dp),
+                )
+            }
+        }
+        compose.onNodeWithText(EXIT_HINT_TEXT).assertIsDisplayed()
     }
 
     @Test

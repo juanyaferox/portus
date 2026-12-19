@@ -76,6 +76,7 @@ class BrowserStore(
     private var thumbnailPaths: Map<String, String> = emptyMap()
     private var loadJob: Job? = null
     private var lastLoadedSessionKey: Pair<String, Boolean>? = null
+    /** Per host, the folders opened before the current one, oldest first: what system back retraces. */
     private val historyByHost = mutableMapOf<String, ArrayDeque<RemotePath>>()
 
     /** OPEN_PREVIEW transfers this store started for an external app (the viewer tracks its own). */
@@ -182,7 +183,7 @@ class BrowserStore(
                         activeHostId = nextActive,
                         currentPath = path,
                         defaultPath = defPath,
-                        canNavigateBack = computeCanNavigateBack(nextActive, path),
+                        canNavigateBack = computeCanNavigateBack(nextActive),
                         hostPicker = it.hostPicker?.let { buildHostPicker(openIds) },
                     )
                 }
@@ -383,7 +384,7 @@ class BrowserStore(
                 activeHostId = hostId,
                 defaultPath = target.defaultPath.value,
                 tabs = current.tabs.map { it.copy(isActive = it.hostId == hostId) },
-                canNavigateBack = computeCanNavigateBack(hostId, target.currentPath.value),
+                canNavigateBack = computeCanNavigateBack(hostId),
                 selectionMode = false,
                 selectedPaths = emptySet(),
                 inspector = null,
@@ -453,39 +454,35 @@ class BrowserStore(
         )
     }
 
+    /**
+     * Opens [path]. With [pushHistory] the folder shown now becomes a step back, but only once
+     * [path] has opened: a folder that fails, or that a newer navigation overtakes, was never visited.
+     */
     private fun navigateTo(path: RemotePath, pushHistory: Boolean) {
         val hostId = _state.value.activeHostId ?: return
-        val current = RemotePath.of(_state.value.currentPath)
-        if (pushHistory && current != path) {
-            val stack = historyByHost.getOrPut(hostId) { ArrayDeque() }
-            if (stack.lastOrNull() != current) {
-                stack.addLast(current)
-                if (stack.size > 50) stack.removeFirst()
-            }
-        }
+        val cameFrom = RemotePath.of(_state.value.currentPath).takeIf { pushHistory }
         _state.update {
             it.copy(
                 selectionMode = false,
                 selectedPaths = emptySet(),
                 inspector = null,
-                canNavigateBack = computeCanNavigateBack(hostId, path.value),
+                canNavigateBack = computeCanNavigateBack(hostId),
             )
         }
-        loadDirectory(HostId(hostId), path, isRefresh = false)
+        loadDirectory(HostId(hostId), path, isRefresh = false, cameFrom = cameFrom)
     }
 
+    /** System back: the folder opened before this one. With none left (the session's first folder) it stays. */
     private fun navigateBack() {
         val hostId = _state.value.activeHostId ?: return
-        val stack = historyByHost[hostId]
-        val previous = stack?.removeLastOrNull()
-        if (previous != null) {
-            navigateTo(previous, pushHistory = false)
-        } else {
-            val current = RemotePath.of(_state.value.currentPath)
-            if (!current.isRoot) {
-                navigateTo(current.parent(), pushHistory = false)
-            }
-        }
+        val previous = historyByHost[hostId]?.removeLastOrNull() ?: return
+        navigateTo(previous, pushHistory = false)
+    }
+
+    private fun recordVisit(hostId: String, from: RemotePath) {
+        val stack = historyByHost.getOrPut(hostId) { ArrayDeque() }
+        stack.addLast(from)
+        if (stack.size > MAX_HISTORY) stack.removeFirst()
     }
 
     private fun navigateUp() {
@@ -502,11 +499,8 @@ class BrowserStore(
         }
     }
 
-    private fun computeCanNavigateBack(hostId: String?, path: String): Boolean {
-        if (hostId == null) return false
-        val hasHistory = historyByHost[hostId]?.isNotEmpty() == true
-        return hasHistory || path != "/"
-    }
+    private fun computeCanNavigateBack(hostId: String?): Boolean =
+        hostId != null && historyByHost[hostId]?.isNotEmpty() == true
 
     private fun refresh(isPullRefresh: Boolean) {
         val hostId = _state.value.activeHostId ?: return
@@ -514,7 +508,7 @@ class BrowserStore(
         loadDirectory(HostId(hostId), path, isRefresh = isPullRefresh)
     }
 
-    private fun loadDirectory(hostId: HostId, path: RemotePath, isRefresh: Boolean) {
+    private fun loadDirectory(hostId: HostId, path: RemotePath, isRefresh: Boolean, cameFrom: RemotePath? = null) {
         loadJob?.cancel()
         loadJob = scope.launch {
             _state.update {
@@ -528,11 +522,12 @@ class BrowserStore(
                 is DomainResult.Success -> {
                     rawNodes = res.value.nodes
                     val resolved = res.value.resolvedPath
+                    if (cameFrom != null && cameFrom != resolved) recordVisit(hostId.value, cameFrom)
                     val segments = resolved.segments()
                     _state.update {
                         it.copy(
                             currentPath = resolved.value,
-                            canNavigateBack = computeCanNavigateBack(hostId.value, resolved.value),
+                            canNavigateBack = computeCanNavigateBack(hostId.value),
                             breadcrumbs = segments.mapIndexed { idx, seg ->
                                 BreadcrumbSegmentUi(
                                     label = seg.label,
@@ -971,5 +966,6 @@ class BrowserStore(
 
     private companion object {
         const val THUMBNAIL_BATCH_MS = 120L
+        const val MAX_HISTORY = 50
     }
 }

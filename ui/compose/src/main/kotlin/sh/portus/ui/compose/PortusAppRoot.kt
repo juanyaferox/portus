@@ -168,6 +168,13 @@ fun PortusAppRoot(
 
     val toasts = remember(snackbarHostState, scope) { ToastController(snackbarHostState, scope) }
 
+    // Before any screen is composed, so the screens' and the viewer's own back handlers win over it.
+    val exitGuard = rememberExplorerHomeBack(
+        onExplorer = activeTab == PortusTab.BROWSER,
+        onGoToExplorer = { activeTab = PortusTab.BROWSER },
+        onExitArmed = { snackbarHostState.currentSnackbarData?.dismiss() },
+    )
+
     fun showMessage(message: UiMessage) = toasts.show(message)
 
     fun openExternally(path: String, name: String, mime: String) {
@@ -440,6 +447,14 @@ fun PortusAppRoot(
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .padding(bottom = 98.dp),
+            )
+
+            ExitHint(
+                guard = exitGuard,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, bottom = DockClearance + 12.dp),
             )
 
             if (transfersState.sheetOpen) {
