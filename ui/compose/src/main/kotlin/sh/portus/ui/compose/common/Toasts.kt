@@ -1,55 +1,70 @@
 package sh.portus.ui.compose.common
 
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarVisuals
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
+import androidx.compose.ui.platform.LocalAccessibilityManager
+import kotlinx.coroutines.delay
+import sh.portus.designsystem.compose.components.PortusMessageSlot
 import sh.portus.designsystem.compose.components.PortusToast
 import sh.portus.designsystem.compose.components.ToastTone
-import sh.portus.designsystem.compose.icons.PortusIcons
 import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.UiMessage
 
-/** Snackbar payload that remembers which [UiMessage] it shows, so the toast can pick icon and tone. */
-class PortusToastVisuals(val ui: UiMessage) : SnackbarVisuals {
-    override val message: String = ui.toSpanishText()
-    override val actionLabel: String? = null
-    override val withDismissAction: Boolean = false
-    override val duration: SnackbarDuration =
-        if (ui.toastTone() == ToastTone.ERROR) SnackbarDuration.Long else SnackbarDuration.Short
+/** How long a confirmation stays (before the accessibility settings stretch it). */
+const val TOAST_MILLIS = 4_000L
+
+/** One showing of a message: the same text shown again is a new toast with its full time. */
+class Toast internal constructor(val message: UiMessage) {
+    /** Errors wait to be read and closed; everything else goes by itself. */
+    val staysUntilClosed: Boolean get() = message.toastTone() == ToastTone.ERROR
 }
 
 /**
- * Shows feedback toasts without ever suspending the caller: the newest message replaces the one on
- * screen instead of queueing behind it (and effect collectors never wait 4 s for a toast to go).
+ * The one toast on screen: the newest replaces the one showing, callers never wait for it, and a
+ * close meant for an older toast leaves the newer one alone.
  */
-class ToastController(private val host: SnackbarHostState, private val scope: CoroutineScope) {
-    private var job: Job? = null
+@Stable
+class ToastController {
+    var current: Toast? by mutableStateOf(null)
+        private set
 
     fun show(message: UiMessage) {
-        job?.cancel()
-        job = scope.launch { host.showSnackbar(PortusToastVisuals(message)) }
+        current = Toast(message)
+    }
+
+    fun dismiss(toast: Toast? = current) {
+        if (toast != null && current === toast) current = null
     }
 }
 
+/** Draws [toasts] where it is placed (above the dock) and closes confirmations after their time. */
 @Composable
-fun PortusToastHost(hostState: SnackbarHostState, modifier: Modifier = Modifier) {
-    SnackbarHost(hostState = hostState, modifier = modifier) { data ->
-        val ui = (data.visuals as? PortusToastVisuals)?.ui
+fun PortusToastHost(toasts: ToastController, modifier: Modifier = Modifier) {
+    val current = toasts.current
+    val accessibility = LocalAccessibilityManager.current
+    LaunchedEffect(current) {
+        val toast = current?.takeUnless { it.staysUntilClosed } ?: return@LaunchedEffect
+        delay(
+            accessibility?.calculateRecommendedTimeoutMillis(
+                TOAST_MILLIS,
+                containsIcons = false,
+                containsText = true,
+                containsControls = false,
+            ) ?: TOAST_MILLIS,
+        )
+        toasts.dismiss(toast)
+    }
+    PortusMessageSlot(value = current, modifier = modifier) { toast ->
         PortusToast(
-            message = data.visuals.message,
-            icon = ui?.toastIcon() ?: PortusIcons.Info,
-            tone = ui?.toastTone() ?: ToastTone.INFO,
-            onDismiss = { data.dismiss() },
-            modifier = Modifier.padding(horizontal = 12.dp),
+            message = toast.message.toSpanishText(),
+            tone = toast.message.toastTone(),
+            onDismiss = { toasts.dismiss(toast) },
+            closable = toast.staysUntilClosed,
         )
     }
 }
@@ -86,29 +101,4 @@ fun UiMessage.toastTone(): ToastTone = when (this) {
     is UiMessage.KnownHostRevoked,
     is UiMessage.CopiedToClipboard,
     -> ToastTone.SUCCESS
-}
-
-fun UiMessage.toastIcon(): ImageVector = when (this) {
-    is UiMessage.HostSaved, is UiMessage.Disconnected -> PortusIcons.Server
-    is UiMessage.HostDeleted, is UiMessage.Deleted -> PortusIcons.Trash
-    is UiMessage.BookmarkAdded, is UiMessage.BookmarkRemoved -> PortusIcons.Bookmark
-    is UiMessage.FolderCreated -> PortusIcons.FolderPlus
-    is UiMessage.Renamed -> PortusIcons.Edit
-    is UiMessage.ChmodApplied, is UiMessage.KnownHostRevoked -> PortusIcons.Shield
-    is UiMessage.Copied -> PortusIcons.Copy
-    is UiMessage.Moved -> PortusIcons.Move
-    is UiMessage.TransfersQueued, is UiMessage.Downloaded -> PortusIcons.Download
-    is UiMessage.UploadsQueued, is UiMessage.SharedFilesReady, is UiMessage.UploadsSkipped,
-    UiMessage.NothingSelectedToUpload,
-    -> PortusIcons.Upload
-    is UiMessage.ClipboardReady, is UiMessage.CopiedToClipboard -> PortusIcons.Clipboard
-    is UiMessage.NoViewerApp -> PortusIcons.ExternalLink
-    UiMessage.DeviceAuthUnavailable -> PortusIcons.Fingerprint
-    is UiMessage.ValidationError -> PortusIcons.AlertCircle
-    is UiMessage.ConnectionError -> when (kind) {
-        ErrorKind.UNREACHABLE, ErrorKind.DISCONNECTED -> PortusIcons.CloudOff
-        ErrorKind.AUTH_FAILED, ErrorKind.HOST_KEY_UNKNOWN, ErrorKind.HOST_KEY_CHANGED, ErrorKind.PERMISSION_DENIED -> PortusIcons.Lock
-        ErrorKind.CANCELLED -> PortusIcons.Close
-        else -> PortusIcons.AlertCircle
-    }
 }
