@@ -447,10 +447,66 @@ class PresentationStoresTest {
     /** Launch connect leaves the user where they are: no jump to the explorer and no "connected" toast. */
     private fun assertLaunchConnectIsSilent(effects: List<HostsEffect>) {
         assertTrue(effects.none { it is HostsEffect.NavigateToBrowser }, "launch connect must not switch screens: $effects")
-        assertTrue(
-            effects.none { it is HostsEffect.ShowMessage && it.message is UiMessage.Connected },
-            "launch connect must not announce itself: $effects",
-        )
+        assertTrue(effects.none { it is HostsEffect.ShowMessage }, "launch connect must not announce itself: $effects")
+    }
+
+    /** A connect the user asked for lands on the explorer, which says it all: no toast on top. */
+    private fun assertConnectOpensTheExplorerQuietly(effects: List<HostsEffect>, hostId: String) {
+        assertTrue(effects.any { it is HostsEffect.NavigateToBrowser && it.hostId == hostId }, "goes to the explorer: $effects")
+        assertTrue(effects.none { it is HostsEffect.ShowMessage }, "a successful connect needs no toast: $effects")
+    }
+
+    private suspend fun Harness.saveNas(): String = (manageHosts.saveHost(
+        SaveHostRequest(
+            name = "nas",
+            host = "10.8.0.10",
+            port = 22,
+            username = "ferox",
+            auth = AuthInput.Password("linux-pass"),
+            initialPath = "/srv",
+        ),
+    ) as sh.portus.domain.model.DomainResult.Success).value.id.value
+
+    @Test
+    fun `Connecting by hand opens the explorer without announcing it`() = runTest {
+        val h = Harness(this)
+        try {
+            val id = h.saveNas()
+            h.knownHosts.trust(KnownHost("10.8.0.10", 22, h.engine.serverFingerprint, 1L))
+            h.storeScope.advanceUntilIdle()
+            val effects = mutableListOf<HostsEffect>()
+            val job = h.storeScope.launch { h.hostsStore.effects.collect { effects += it } }
+
+            h.hostsStore.dispatch(HostsIntent.Connect(id))
+            h.storeScope.advanceUntilIdle()
+
+            assertConnectOpensTheExplorerQuietly(effects, id)
+            job.cancel()
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Trusting a new host key connects without announcing it`() = runTest {
+        val h = Harness(this)
+        try {
+            val id = h.saveNas()
+            h.storeScope.advanceUntilIdle()
+            val effects = mutableListOf<HostsEffect>()
+            val job = h.storeScope.launch { h.hostsStore.effects.collect { effects += it } }
+
+            h.hostsStore.dispatch(HostsIntent.Connect(id))
+            h.storeScope.advanceUntilIdle()
+            assertNotNull(h.hostsStore.state.value.tofuPrompt)
+            h.hostsStore.dispatch(HostsIntent.AcceptTofuAndConnect)
+            h.storeScope.advanceUntilIdle()
+
+            assertConnectOpensTheExplorerQuietly(effects, id)
+            job.cancel()
+        } finally {
+            h.close()
+        }
     }
 
     /** A connected session on /srv (the host's initial path), with the folders the test needs. */

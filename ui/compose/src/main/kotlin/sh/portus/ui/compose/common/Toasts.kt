@@ -76,7 +76,6 @@ fun UiMessage.toastTone(): ToastTone = when (this) {
     is UiMessage.HostSaved,
     is UiMessage.HostDeleted,
     is UiMessage.BookmarkAdded,
-    is UiMessage.Connected,
     is UiMessage.FolderCreated,
     is UiMessage.Renamed,
     is UiMessage.Deleted,
@@ -90,7 +89,7 @@ fun UiMessage.toastTone(): ToastTone = when (this) {
 }
 
 fun UiMessage.toastIcon(): ImageVector = when (this) {
-    is UiMessage.HostSaved, is UiMessage.Connected, is UiMessage.Disconnected -> PortusIcons.Server
+    is UiMessage.HostSaved, is UiMessage.Disconnected -> PortusIcons.Server
     is UiMessage.HostDeleted, is UiMessage.Deleted -> PortusIcons.Trash
     is UiMessage.BookmarkAdded, is UiMessage.BookmarkRemoved -> PortusIcons.Bookmark
     is UiMessage.FolderCreated -> PortusIcons.FolderPlus
