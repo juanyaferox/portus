@@ -15,13 +15,20 @@ import sh.portus.designsystem.compose.components.ToastTone
 import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.UiMessage
 
-/** How long a confirmation stays (before the accessibility settings stretch it). */
+/** How long a confirmation or a piece of news stays (before the accessibility settings stretch it). */
 const val TOAST_MILLIS = 4_000L
+
+/** Errors and warnings say why something failed, so they stay longer to be read; they still go. */
+const val ALERT_TOAST_MILLIS = 7_000L
 
 /** One showing of a message: the same text shown again is a new toast with its full time. */
 class Toast internal constructor(val message: UiMessage) {
-    /** Errors wait to be read and closed; everything else goes by itself. */
-    val staysUntilClosed: Boolean get() = message.toastTone() == ToastTone.ERROR
+    /** Every toast goes by itself; what went wrong just gets more time than what went right. */
+    val millis: Long
+        get() = when (message.toastTone()) {
+            ToastTone.ERROR, ToastTone.WARNING -> ALERT_TOAST_MILLIS
+            ToastTone.SUCCESS, ToastTone.INFO -> TOAST_MILLIS
+        }
 }
 
 /**
@@ -42,20 +49,20 @@ class ToastController {
     }
 }
 
-/** Draws [toasts] where it is placed (above the dock) and closes confirmations after their time. */
+/** Draws [toasts] where it is placed (above the dock) and closes each one after its time. */
 @Composable
 fun PortusToastHost(toasts: ToastController, modifier: Modifier = Modifier) {
     val current = toasts.current
     val accessibility = LocalAccessibilityManager.current
     LaunchedEffect(current) {
-        val toast = current?.takeUnless { it.staysUntilClosed } ?: return@LaunchedEffect
+        val toast = current ?: return@LaunchedEffect
         delay(
             accessibility?.calculateRecommendedTimeoutMillis(
-                TOAST_MILLIS,
+                toast.millis,
                 containsIcons = false,
                 containsText = true,
                 containsControls = false,
-            ) ?: TOAST_MILLIS,
+            ) ?: toast.millis,
         )
         toasts.dismiss(toast)
     }
@@ -64,7 +71,6 @@ fun PortusToastHost(toasts: ToastController, modifier: Modifier = Modifier) {
             message = toast.message.toSpanishText(),
             tone = toast.message.toastTone(),
             onDismiss = { toasts.dismiss(toast) },
-            closable = toast.staysUntilClosed,
         )
     }
 }

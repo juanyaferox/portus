@@ -110,7 +110,9 @@ Cada adaptador Android declara **sus propios permisos** en su `AndroidManifest.x
 * `ACCESS_NETWORK_STATE` lo declara `network-android`.
 
 ### 4. `:domain` blindado (sin excepciones filtradas ni dependencias implícitas)
-* Todo fallo cruza fronteras como `DomainResult<T, SftpError>` sellado (`Unreachable`, `AuthFailed`, `HostKeyUnknown`, `HostKeyChanged`, `PermissionDenied`, `NotFound`, `AlreadyExists`, `Disconnected`, `Unknown`). Nunca sube una `JSchException` ni `SQLiteException` a presentación o UI.
+* Todo fallo cruza fronteras como `DomainResult<T, SftpError>` sellado (`Unreachable`, `AuthFailed`, `HostKeyUnknown`, `HostKeyChanged`, `PermissionDenied`, `NotFound`, `AlreadyExists`, `Disconnected`, `Failed`, `Unknown`). Nunca sube una `JSchException` ni `SQLiteException` a presentación o UI.
+  * Un fallo cuya causa conoce la app viaja como `Failed(reason: FailureReason, subject)`: el motivo, no un texto. `Unknown(detail)` queda para lo inesperado y su `detail` solo sirve para depurar.
+  * Presentación traduce cada error a `UiMessage.ConnectionError(kind, subject)`, donde `subject` es solo lo que el usuario reconoce (servidor, archivo, ruta, usuario). La UI lo redacta en una frase corta con el porqué; ningún `detail` llega a la pantalla (`ErrorWordingTest`, `ErrorTextTest`).
 * Value Objects con invariantes: `RemotePath` (POSIX normalizado), `PosixPermissions` (`0..0777`), `HostAddress` (host + puerto `1..65535`), `GridColumns` (`1..6`, por defecto `1` = lista), `ConcurrentTransfers` (`1..5`), `LockGracePeriod`.
 * Puertos auxiliares deterministas: `ClockPort`, `IdGenerator`, `DispatcherProvider`.
 * Segregación de interfaces (ISP): `SftpBrowserOps` (navegación) separado de `SftpTransferOps` (streaming, rangos, subidas reanudables).

@@ -41,17 +41,12 @@ import androidx.compose.foundation.lazy.itemsIndexed as lazyListItemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,6 +55,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -71,7 +71,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import sh.portus.designsystem.compose.components.DialogTone
 import sh.portus.designsystem.compose.components.PortusActionBanner
+import sh.portus.designsystem.compose.components.PortusDialog
+import sh.portus.designsystem.compose.components.PortusDialogText
+import sh.portus.designsystem.compose.components.PortusEmptyReadout
+import sh.portus.designsystem.compose.components.PortusSheet
+import sh.portus.designsystem.compose.components.PortusSheetHeader
+import sh.portus.designsystem.compose.components.PortusTextField
+import sh.portus.designsystem.compose.components.portusPressable
 import sh.portus.designsystem.compose.components.PortusChmodMatrix
 import sh.portus.designsystem.compose.components.PortusCircleButton
 import sh.portus.designsystem.compose.components.PortusDottedDivider
@@ -83,7 +91,6 @@ import sh.portus.designsystem.compose.components.PortusIconButton
 import sh.portus.designsystem.compose.components.PortusMicroLabel
 import sh.portus.designsystem.compose.components.PortusMiniPill
 import sh.portus.designsystem.compose.components.PortusPillButton
-import sh.portus.designsystem.compose.components.PortusSectionLabel
 import sh.portus.designsystem.compose.components.PortusSessionChip
 import sh.portus.designsystem.compose.components.PortusSignalDot
 import sh.portus.designsystem.compose.components.TileDensity
@@ -252,27 +259,13 @@ fun BrowserScreen(
     }
 
     state.inspector?.let { inspector ->
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { onIntent(BrowserIntent.DismissInspector) },
-            sheetState = sheetState,
-            containerColor = colors.surface,
-            contentColor = colors.textPrimary,
-            shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
-        ) {
+        PortusSheet(onDismissRequest = { onIntent(BrowserIntent.DismissInspector) }) {
             FileInspectorSheetContent(inspector = inspector, onIntent = onIntent)
         }
     }
 
     state.hostPicker?.let { hosts ->
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { onIntent(BrowserIntent.DismissHostPicker) },
-            sheetState = sheetState,
-            containerColor = colors.surface,
-            contentColor = colors.textPrimary,
-            shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
-        ) {
+        PortusSheet(onDismissRequest = { onIntent(BrowserIntent.DismissHostPicker) }) {
             HostPickerContent(hosts = hosts, onIntent = onIntent, onManageHosts = {
                 onIntent(BrowserIntent.DismissHostPicker)
                 onGoToHosts()
@@ -281,14 +274,7 @@ fun BrowserScreen(
     }
 
     state.bookmarksSheet?.let { sheet ->
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { onIntent(BrowserIntent.DismissBookmarks) },
-            sheetState = sheetState,
-            containerColor = colors.surface,
-            contentColor = colors.textPrimary,
-            shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
-        ) {
+        PortusSheet(onDismissRequest = { onIntent(BrowserIntent.DismissBookmarks) }) {
             BookmarksSheetContent(sheet = sheet, onIntent = onIntent)
         }
     }
@@ -401,6 +387,11 @@ private fun BrowserTopBar(
                     BrowserMenuAction("Subir archivos", PortusIcons.Upload) {
                         moreOpen = false
                         onPickFilesToUpload()
+                    }
+                    // Always here, queue empty or not: the sheet keeps the history and says when it is empty.
+                    BrowserMenuAction("Descargas", PortusIcons.Download) {
+                        moreOpen = false
+                        onTransfersIntent(TransfersIntent.OpenSheet)
                     }
                     BrowserMenuAction("Accesos rápidos", PortusIcons.Bookmark) {
                         moreOpen = false
@@ -608,22 +599,12 @@ private fun InlineSearchBar(
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 8.dp),
     ) {
-        OutlinedTextField(
+        PortusTextField(
             value = query,
             onValueChange = onQueryChange,
-            placeholder = { Text("Filtrar en esta carpeta…", style = mono.meta, color = colors.textDim) },
-            singleLine = true,
-            textStyle = mono.path,
-            shape = RoundedCornerShape(18.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = colors.accent,
-                unfocusedBorderColor = Color.Transparent,
-                focusedContainerColor = colors.surface,
-                unfocusedContainerColor = colors.surface,
-                focusedTextColor = colors.textPrimary,
-                unfocusedTextColor = colors.textPrimary,
-                cursorColor = colors.accent,
-            ),
+            label = null,
+            placeholder = "Filtrar en esta carpeta…",
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
             modifier = Modifier.weight(1f),
         )
         PortusCircleButton(
@@ -1050,49 +1031,37 @@ fun BrowserSelectionActionBar(
 }
 
 @Composable
-private fun FileInspectorSheetContent(
+internal fun FileInspectorSheetContent(
     inspector: ChmodEditorUi,
     onIntent: (BrowserIntent) -> Unit,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 6.dp)
-            .padding(bottom = 28.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.weight(1f)) {
-                PortusMicroLabel(text = if (inspector.isSingleItem) "inspector" else "permisos por lote", color = colors.accent)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = inspector.title,
-                    fontFamily = InstrumentSansFamily,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(text = inspector.pathSubtitle, style = mono.meta, color = colors.textMuted)
-                inspector.symlinkTarget?.let { target ->
-                    Text(text = "→ $target", style = mono.meta, color = colors.accent)
-                }
-            }
-            if (inspector.isSingleItem) {
+    PortusSheetHeader(
+        eyebrow = if (inspector.isSingleItem) "inspector" else "permisos por lote",
+        title = inspector.title,
+        subtitle = inspector.pathSubtitle,
+        onClose = { onIntent(BrowserIntent.DismissInspector) },
+        closeDescription = "Cerrar inspector",
+        actions = if (inspector.isSingleItem) {
+            {
                 PortusCircleButton(
                     icon = PortusIcons.Copy,
                     contentDescription = "Copiar ruta",
-                    containerColor = colors.surfaceElevated,
                     onClick = { onIntent(BrowserIntent.CopyPath(inspector.pathSubtitle)) },
                 )
             }
+        } else {
+            null
+        },
+    )
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+        inspector.symlinkTarget?.let { target ->
+            Text(text = "→ $target", style = mono.meta, color = colors.accent)
+            Spacer(Modifier.height(12.dp))
         }
-
         if (inspector.isSingleItem) {
-            Spacer(Modifier.height(14.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
@@ -1105,14 +1074,15 @@ private fun FileInspectorSheetContent(
                 Spacer(Modifier.height(8.dp))
                 MetaKvTile("MODIFICADO", formatTimestamp(modified), Modifier.fillMaxWidth())
             }
+            Spacer(Modifier.height(14.dp))
         }
 
-        Spacer(Modifier.height(14.dp))
         PortusChmodMatrix(
             octalDisplay = inspector.octalDisplay,
             rwxDisplay = inspector.rwxDisplay,
             hasBit = inspector::hasBit,
             onToggleBit = { r, c -> onIntent(BrowserIntent.ToggleChmodBit(r, c)) },
+            containerColor = colors.surface,
         )
 
         Spacer(Modifier.height(16.dp))
@@ -1176,7 +1146,7 @@ private fun MetaKvTile(label: String, value: String, modifier: Modifier = Modifi
     val mono = PortusThemeTokens.mono
     Column(
         modifier = modifier
-            .background(colors.canvas, RoundedCornerShape(14.dp))
+            .background(colors.surface, RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         PortusMicroLabel(text = label, color = colors.textDim, tight = true)
@@ -1186,103 +1156,90 @@ private fun MetaKvTile(label: String, value: String, modifier: Modifier = Modifi
 }
 
 @Composable
-private fun HostPickerContent(
+internal fun HostPickerContent(
     hosts: List<HostPickUi>,
     onIntent: (BrowserIntent) -> Unit,
     onManageHosts: () -> Unit,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 6.dp)
-            .padding(bottom = 26.dp),
+    PortusSheetHeader(
+        eyebrow = "sesiones paralelas",
+        title = "Servidores",
+        onClose = { onIntent(BrowserIntent.DismissHostPicker) },
+        closeDescription = "Cerrar servidores",
+    )
+    if (hosts.isEmpty()) {
+        PortusEmptyReadout(label = "sin servidores", text = "Añade un servidor para abrir sesiones en paralelo.")
+        Spacer(Modifier.height(18.dp))
+        PortusPillButton(
+            label = "Añadir servidor",
+            icon = PortusIcons.Plus,
+            containerColor = colors.accent,
+            contentColor = colors.onAccent,
+            onClick = onManageHosts,
+            modifier = Modifier.padding(horizontal = 20.dp),
+        )
+        return
+    }
+    LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.heightIn(max = 460.dp).padding(horizontal = 16.dp),
     ) {
-        PortusMicroLabel(text = "sesiones paralelas", color = colors.accent)
-        Spacer(Modifier.height(4.dp))
-        Text("Servidores", fontFamily = InstrumentSansFamily, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-        Spacer(Modifier.height(14.dp))
-        if (hosts.isEmpty()) {
-            Text("Aún no hay servidores guardados.", fontSize = 14.sp, color = colors.textMuted)
-            Spacer(Modifier.height(14.dp))
-            PortusPillButton(
-                label = "Añadir servidor",
-                containerColor = colors.accent,
-                contentColor = colors.onAccent,
-                onClick = onManageHosts,
-            )
-            return
-        }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.heightIn(max = 460.dp)) {
-            lazyListItems(hosts, key = { it.hostId }) { host ->
-                val accent = hostAccentColor(host.accentKey)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(colors.canvas)
-                        .clickable { onIntent(BrowserIntent.PickHost(host.hostId)) }
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
-                ) {
-                    PortusSignalDot(active = host.isConnected, activeColor = accent, size = 8.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(host.name, fontFamily = InstrumentSansFamily, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-                        Text(host.addressDisplay, style = mono.meta, color = colors.textMuted)
-                    }
-                    PortusMicroLabel(
-                        text = if (host.isConnected) "abierta" else "conectar",
-                        color = if (host.isConnected) colors.textMuted else colors.accent,
-                    )
+        lazyListItems(hosts, key = { it.hostId }) { host ->
+            val accent = hostAccentColor(host.accentKey)
+            val shape = RoundedCornerShape(20.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface, shape)
+                    .portusPressable(shape, onClick = { onIntent(BrowserIntent.PickHost(host.hostId)) }, pressedScale = 0.98f)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                PortusSignalDot(active = host.isConnected, activeColor = accent, size = 8.dp)
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(host.name, fontFamily = InstrumentSansFamily, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                    Text(host.addressDisplay, style = mono.meta, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                Spacer(Modifier.width(10.dp))
+                PortusMicroLabel(
+                    text = if (host.isConnected) "abierta" else "conectar",
+                    color = if (host.isConnected) colors.textMuted else colors.accent,
+                )
             }
         }
     }
 }
 
 @Composable
-private fun BookmarksSheetContent(
+internal fun BookmarksSheetContent(
     sheet: BookmarksSheetUi,
     onIntent: (BrowserIntent) -> Unit,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 6.dp)
-            .padding(bottom = 26.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.weight(1f)) {
-                PortusMicroLabel(text = sheet.hostName, color = colors.accent)
-                Spacer(Modifier.height(2.dp))
-                Text("Accesos rápidos", fontFamily = InstrumentSansFamily, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-            }
-            if (!sheet.currentIsBookmarked) {
-                PortusMiniPill(label = "Guardar esta ruta", active = true, onClick = { onIntent(BrowserIntent.OpenAddBookmark) })
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-        if (sheet.bookmarks.isEmpty()) {
-            PortusSectionLabel("Sin accesos rápidos")
-            Text(
-                text = "Guarda carpetas frecuentes (/etc/nginx, /var/log…) para abrirlas en un toque.",
-                fontSize = 13.5.sp,
-                color = colors.textMuted,
-            )
-            return
-        }
-        LazyColumn(modifier = Modifier.heightIn(max = 460.dp)) {
-            lazyListItems(sheet.bookmarks, key = { it.id }) { bookmark ->
-                PortusDottedDivider(color = colors.borderSubtle)
+    PortusSheetHeader(
+        eyebrow = sheet.hostName,
+        title = "Accesos rápidos",
+        onClose = { onIntent(BrowserIntent.DismissBookmarks) },
+        closeDescription = "Cerrar accesos rápidos",
+    )
+    if (sheet.bookmarks.isEmpty()) {
+        PortusEmptyReadout(
+            label = "sin accesos rápidos",
+            text = "Guarda carpetas frecuentes (/etc/nginx, /var/log…) para abrirlas en un toque.",
+        )
+    } else {
+        LazyColumn(modifier = Modifier.heightIn(max = 420.dp).padding(horizontal = 20.dp)) {
+            lazyListItemsIndexed(sheet.bookmarks, key = { _, bookmark -> bookmark.id }) { index, bookmark ->
+                if (index > 0) PortusDottedDivider(color = colors.borderSubtle)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 52.dp)
+                        .heightIn(min = 56.dp)
                         .clickable { onIntent(BrowserIntent.OpenBookmark(bookmark.path)) }
                         .padding(vertical = 8.dp),
                 ) {
@@ -1310,6 +1267,17 @@ private fun BookmarksSheetContent(
             }
         }
     }
+    if (!sheet.currentIsBookmarked) {
+        Spacer(Modifier.height(18.dp))
+        PortusPillButton(
+            label = "Guardar esta ruta",
+            icon = PortusIcons.Bookmark,
+            containerColor = colors.accent,
+            contentColor = colors.onAccent,
+            onClick = { onIntent(BrowserIntent.OpenAddBookmark) },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+        )
+    }
 }
 
 @Composable
@@ -1317,109 +1285,111 @@ private fun BrowserActionDialog(
     dialog: BrowserDialogUi,
     onIntent: (BrowserIntent) -> Unit,
 ) {
-    val colors = PortusThemeTokens.colors
-    val mono = PortusThemeTokens.mono
+    val confirm = { onIntent(BrowserIntent.ConfirmDialog) }
+    val dismiss = { onIntent(BrowserIntent.DismissDialog) }
+    val update = { value: String -> onIntent(BrowserIntent.UpdateDialogInput(value)) }
 
     when (dialog) {
         is BrowserDialogUi.CreateFolder -> InputDialog(
             title = "Nueva carpeta",
-            label = "Nombre de carpeta",
+            label = "Nombre",
+            placeholder = "backups",
             value = dialog.name,
             confirmText = "Crear",
-            onValueChange = { onIntent(BrowserIntent.UpdateDialogInput(it)) },
-            onConfirm = { onIntent(BrowserIntent.ConfirmDialog) },
-            onDismiss = { onIntent(BrowserIntent.DismissDialog) },
+            onValueChange = update,
+            onConfirm = confirm,
+            onDismiss = dismiss,
         )
         is BrowserDialogUi.Rename -> InputDialog(
             title = "Renombrar",
             label = "Nuevo nombre",
             value = dialog.newName,
             confirmText = "Renombrar",
-            onValueChange = { onIntent(BrowserIntent.UpdateDialogInput(it)) },
-            onConfirm = { onIntent(BrowserIntent.ConfirmDialog) },
-            onDismiss = { onIntent(BrowserIntent.DismissDialog) },
+            onValueChange = update,
+            onConfirm = confirm,
+            onDismiss = dismiss,
         )
         is BrowserDialogUi.EditPath -> InputDialog(
             title = "Ir a ruta remota",
-            label = "Ruta POSIX (ej. /var/log)",
+            label = "Ruta POSIX",
+            placeholder = "/var/log",
             value = dialog.rawPath,
             confirmText = "Ir",
-            onValueChange = { onIntent(BrowserIntent.UpdateDialogInput(it)) },
-            onConfirm = { onIntent(BrowserIntent.ConfirmDialog) },
-            onDismiss = { onIntent(BrowserIntent.DismissDialog) },
+            onValueChange = update,
+            onConfirm = confirm,
+            onDismiss = dismiss,
+            keyboardType = KeyboardType.Uri,
         )
         is BrowserDialogUi.AddBookmark -> InputDialog(
             title = "Guardar acceso rápido",
-            label = "Etiqueta para ${dialog.path}",
+            eyebrow = dialog.path,
+            label = "Etiqueta",
+            placeholder = "logs de nginx",
             value = dialog.label,
             confirmText = "Guardar",
-            onValueChange = { onIntent(BrowserIntent.UpdateDialogInput(it)) },
-            onConfirm = { onIntent(BrowserIntent.ConfirmDialog) },
-            onDismiss = { onIntent(BrowserIntent.DismissDialog) },
+            onValueChange = update,
+            onConfirm = confirm,
+            onDismiss = dismiss,
         )
-        is BrowserDialogUi.DeleteConfirm -> {
-            AlertDialog(
-                onDismissRequest = { onIntent(BrowserIntent.DismissDialog) },
-                containerColor = colors.surface,
-                titleContentColor = colors.textPrimary,
-                textContentColor = colors.textMuted,
-                shape = RoundedCornerShape(28.dp),
-                title = { Text("Eliminar en servidor remoto", fontWeight = FontWeight.SemiBold) },
-                text = {
-                    val preview = dialog.displayNames.take(4).joinToString("\n") { "• $it" }
-                    val more = if (dialog.displayNames.size > 4) "\n… y ${dialog.displayNames.size - 4} más" else ""
-                    Text(
-                        text = "Esta acción elimina permanentemente " +
-                            "${countLabel(dialog.paths.size, "elemento", "elementos")}:\n\n$preview$more",
-                        style = mono.meta.copy(fontSize = 12.sp),
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = { onIntent(BrowserIntent.ConfirmDialog) }) {
-                        Text("Eliminar", color = colors.danger, fontWeight = FontWeight.Bold)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { onIntent(BrowserIntent.DismissDialog) }) {
-                        Text("Cancelar", color = colors.textMuted)
-                    }
-                },
-            )
+        is BrowserDialogUi.DeleteConfirm -> PortusDialog(
+            onDismissRequest = dismiss,
+            eyebrow = "servidor remoto",
+            title = "¿Eliminar ${countLabel(dialog.paths.size, "elemento", "elementos")}?",
+            confirmLabel = "Eliminar",
+            onConfirm = confirm,
+            tone = DialogTone.DANGER,
+        ) {
+            PortusDialogText("Se borran para siempre del servidor: no van a ninguna papelera.")
+            NameList(dialog.displayNames)
         }
-        is BrowserDialogUi.ConfirmDisconnect -> {
-            AlertDialog(
-                onDismissRequest = { onIntent(BrowserIntent.DismissDialog) },
-                containerColor = colors.surface,
-                titleContentColor = colors.textPrimary,
-                textContentColor = colors.textMuted,
-                shape = RoundedCornerShape(28.dp),
-                title = { Text("¿Cerrar la sesión con ${dialog.hostName}?", fontWeight = FontWeight.SemiBold) },
-                text = {
-                    Text(
-                        if (dialog.activeTransfers == 1) {
-                            "Hay 1 transferencia en curso con este servidor. Si cierras la sesión se cancelará."
-                        } else {
-                            "Hay ${dialog.activeTransfers} transferencias en curso con este servidor. " +
-                                "Si cierras la sesión se cancelarán."
-                        },
-                        fontSize = 13.5.sp,
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = { onIntent(BrowserIntent.ConfirmDialog) }) {
-                        Text("Cerrar y cancelar", color = colors.danger, fontWeight = FontWeight.Bold)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { onIntent(BrowserIntent.DismissDialog) }) {
-                        Text("Seguir conectado", color = colors.textMuted)
-                    }
+        is BrowserDialogUi.ConfirmDisconnect -> PortusDialog(
+            onDismissRequest = dismiss,
+            title = "¿Cerrar la sesión con ${dialog.hostName}?",
+            confirmLabel = "Cerrar y cancelar",
+            onConfirm = confirm,
+            dismissLabel = "Seguir conectado",
+            tone = DialogTone.DANGER,
+        ) {
+            PortusDialogText(
+                if (dialog.activeTransfers == 1) {
+                    "Hay 1 transferencia en curso con este servidor. Si cierras la sesión, se cancelará."
+                } else {
+                    "Hay ${dialog.activeTransfers} transferencias en curso con este servidor. " +
+                        "Si cierras la sesión, se cancelarán."
                 },
             )
         }
     }
 }
 
+/** Up to four names in mono on the canvas, then how many more. */
+@Composable
+private fun NameList(names: List<String>) {
+    val colors = PortusThemeTokens.colors
+    Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.canvas, RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        names.take(4).forEach { name ->
+            Text(
+                text = name,
+                style = PortusThemeTokens.mono.meta.copy(fontSize = 12.sp),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.MiddleEllipsis,
+            )
+        }
+        if (names.size > 4) PortusMicroLabel(text = "y ${names.size - 4} más", color = colors.textDim)
+    }
+}
+
+/**
+ * A dialog that asks for one value: the field takes focus with the cursor at the end (a long path
+ * shows its last folder) and the keyboard's action confirms.
+ */
 @Composable
 private fun InputDialog(
     title: String,
@@ -1429,46 +1399,36 @@ private fun InputDialog(
     onValueChange: (String) -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    eyebrow: String? = null,
+    placeholder: String? = null,
+    keyboardType: KeyboardType = KeyboardType.Text,
 ) {
-    val colors = PortusThemeTokens.colors
-    val mono = PortusThemeTokens.mono
-    AlertDialog(
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(focus) { focus.requestFocus() }
+    PortusDialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        titleContentColor = colors.textPrimary,
-        shape = RoundedCornerShape(28.dp),
-        title = { Text(title, fontWeight = FontWeight.SemiBold) },
-        text = {
-            OutlinedTextField(
-                value = value,
-                onValueChange = onValueChange,
-                label = { Text(label) },
-                singleLine = true,
-                textStyle = mono.path,
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = colors.accent,
-                    unfocusedBorderColor = Color.Transparent,
-                    focusedContainerColor = colors.canvas,
-                    unfocusedContainerColor = colors.canvas,
-                    focusedTextColor = colors.textPrimary,
-                    unfocusedTextColor = colors.textPrimary,
-                    cursorColor = colors.accent,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(confirmText, color = colors.accent, fontWeight = FontWeight.SemiBold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancelar", color = colors.textMuted)
-            }
-        },
-    )
+        eyebrow = eyebrow,
+        title = title,
+        confirmLabel = confirmText,
+        onConfirm = onConfirm,
+        confirmEnabled = value.isNotBlank(),
+    ) {
+        PortusTextField(
+            value = value,
+            onValueChange = onValueChange,
+            label = label,
+            placeholder = placeholder,
+            containerColor = PortusThemeTokens.colors.canvas,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = keyboardType,
+                imeAction = ImeAction.Done,
+            ),
+            onKeyboardAction = { if (value.isNotBlank()) onConfirm() },
+            focusRequester = focus,
+        )
+    }
 }
 
 @Composable

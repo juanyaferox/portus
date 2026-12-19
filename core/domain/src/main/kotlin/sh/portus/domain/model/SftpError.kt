@@ -48,7 +48,46 @@ sealed interface SftpError {
 
     data object Cancelled : SftpError
 
+    /**
+     * A failure whose cause the app knows. The [reason], not a message, travels to the UI, which
+     * words it; [subject] is something the user recognises (a file name), never an exception text.
+     */
+    data class Failed(
+        val reason: FailureReason,
+        val subject: String? = null,
+    ) : SftpError
+
+    /** Something nobody expected: [detail] is for logs only and is never shown to the user. */
     data class Unknown(
         val detail: String,
     ) : SftpError
+}
+
+enum class FailureReason {
+    /** A file on the phone (to upload) could not be opened or read. */
+    LOCAL_FILE_UNREADABLE,
+
+    /** A download could not be written to the phone's Downloads. */
+    LOCAL_SAVE_FAILED,
+
+    /** The phone has no space left for the download. */
+    LOCAL_STORAGE_FULL,
+
+    /** The remote file changed while it was being downloaded. */
+    REMOTE_FILE_CHANGED,
+
+    /** A paused download cannot carry on from where it stopped. */
+    NOT_RESUMABLE,
+
+    /** The SFTP engine cannot do this operation. */
+    NOT_SUPPORTED,
+
+    /** The server profile is no longer saved. */
+    HOST_MISSING,
+
+    /** The server has no stored password or key (for instance after a restore). */
+    NO_SAVED_CREDENTIALS,
+
+    /** The server form reached the domain with fields missing or an invalid port. */
+    INCOMPLETE_HOST,
 }

@@ -178,17 +178,42 @@ fun UiMessage.toSpanishText(): String = when (this) {
     UiMessage.NothingSelectedToUpload -> "No hay archivos que subir"
     UiMessage.DeviceAuthUnavailable -> "Configura una huella, rostro o PIN en el dispositivo para usar el bloqueo"
     is UiMessage.ValidationError -> reason.toSpanishText()
-    is UiMessage.ConnectionError -> when (kind) {
-        ErrorKind.UNREACHABLE -> "No se puede conectar con ${detail ?: "el servidor"} (¿VPN activa?)"
-        ErrorKind.AUTH_FAILED -> "Autenticación rechazada (${detail ?: "revisa usuario/contraseña"})"
-        ErrorKind.HOST_KEY_UNKNOWN -> "Huella SSH desconocida: ${detail.orEmpty()}"
-        ErrorKind.HOST_KEY_CHANGED -> "¡Atención! La huella SSH del servidor ha cambiado"
-        ErrorKind.PERMISSION_DENIED -> "Permiso denegado en ${detail ?: "la ruta"}"
-        ErrorKind.NOT_FOUND -> "Ruta no encontrada: ${detail.orEmpty()}"
-        ErrorKind.ALREADY_EXISTS -> "Ya existe: ${detail.orEmpty()}"
-        ErrorKind.INVALID_PATH -> "Ruta no válida: ${detail.orEmpty()}"
-        ErrorKind.DISCONNECTED -> "Conexión SFTP cerrada"
-        ErrorKind.CANCELLED -> "Operación cancelada"
-        ErrorKind.UNKNOWN -> detail ?: "Error inesperado de SFTP"
+    is UiMessage.ConnectionError -> errorText(kind, subject)
+}
+
+/**
+ * What failed and why, in one short sentence the user can act on. Only [subject] (a server, file,
+ * path or user name the user knows) is ever woven in: no exception or server message reaches here.
+ */
+private fun errorText(kind: ErrorKind, subject: String?): String = when (kind) {
+    ErrorKind.UNREACHABLE -> "${subject ?: "El servidor"} no responde. Comprueba la VPN o la red."
+    ErrorKind.AUTH_FAILED -> "El servidor rechazó el usuario o la contraseña."
+    ErrorKind.HOST_KEY_UNKNOWN -> "Hay que verificar la identidad de ${subject ?: "este servidor"} antes de conectar."
+    ErrorKind.HOST_KEY_CHANGED ->
+        "La identidad de ${subject ?: "este servidor"} ha cambiado. No te conectes si no lo esperabas."
+    ErrorKind.PERMISSION_DENIED -> if (subject != null) {
+        "Tu usuario no tiene permiso sobre «$subject»."
+    } else {
+        "Tu usuario no tiene permiso para hacer eso en el servidor."
     }
+    ErrorKind.NOT_FOUND -> if (subject != null) "«$subject» ya no existe en el servidor." else "Ya no existe en el servidor."
+    ErrorKind.ALREADY_EXISTS ->
+        if (subject != null) "Ya hay algo llamado «$subject» ahí." else "Ya hay algo con ese nombre ahí."
+    ErrorKind.INVALID_PATH -> "Esa ruta no es válida. Escríbela como /carpeta/subcarpeta."
+    ErrorKind.DISCONNECTED -> "Se perdió la conexión con el servidor. Vuelve a intentarlo."
+    ErrorKind.CANCELLED -> "Operación cancelada."
+    ErrorKind.LOCAL_FILE_UNREADABLE -> if (subject != null) {
+        "No se pudo leer «$subject» del móvil. Puede que ya no exista."
+    } else {
+        "No se pudo leer el archivo del móvil. Puede que ya no exista."
+    }
+    ErrorKind.LOCAL_SAVE_FAILED -> "No se pudo guardar el archivo en el móvil."
+    ErrorKind.LOCAL_STORAGE_FULL -> "No queda espacio en el móvil. Libera algo y vuelve a intentarlo."
+    ErrorKind.REMOTE_FILE_CHANGED -> "El archivo cambió en el servidor mientras se descargaba. Vuelve a descargarlo."
+    ErrorKind.NOT_RESUMABLE -> "Esta descarga no puede continuar donde se quedó. Vuelve a empezarla."
+    ErrorKind.NOT_SUPPORTED -> "Este servidor no admite esa operación."
+    ErrorKind.HOST_MISSING -> "Ese servidor ya no está guardado."
+    ErrorKind.NO_SAVED_CREDENTIALS -> "No hay contraseña guardada para este servidor. Edítalo y vuelve a escribirla."
+    ErrorKind.INCOMPLETE_HOST -> "Faltan datos del servidor. Revisa el formulario."
+    ErrorKind.UNKNOWN -> "Algo falló en el servidor. Vuelve a intentarlo."
 }

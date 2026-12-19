@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.LocalFileRef
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.outbound.LocalFileGateway
 import sh.portus.domain.port.outbound.RandomAccessSink
@@ -97,7 +98,7 @@ class AndroidLocalFileGateway(
             throw ce
         } catch (err: Throwable) {
             runCatching { tempFile.delete() }
-            DomainResult.err(SftpError.Unknown(err.message ?: "No se pudo preparar $safeName"))
+            DomainResult.err(err.toLocalSaveError(safeName))
         }
     }
 
@@ -116,7 +117,7 @@ class AndroidLocalFileGateway(
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Throwable) {
-            DomainResult.err(SftpError.Unknown(err.message ?: "Error al guardar $safeName en Descargas"))
+            DomainResult.err(err.toLocalSaveError(safeName))
         }
     }
 
@@ -160,7 +161,7 @@ class AndroidLocalFileGateway(
             throw ce
         } catch (err: Throwable) {
             runCatching { tempFile.delete() }
-            DomainResult.err(SftpError.Unknown(err.message ?: "No se pudo preparar $safeName"))
+            DomainResult.err(err.toLocalSaveError(safeName))
         }
     }
 
@@ -179,7 +180,7 @@ class AndroidLocalFileGateway(
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Throwable) {
-            DomainResult.err(SftpError.Unknown(err.message ?: "Error al guardar $safeName en Descargas"))
+            DomainResult.err(err.toLocalSaveError(safeName))
         }
     }
 
@@ -490,4 +491,14 @@ private class FileChannelRandomAccessSink(
             pos += written
         }
     }
+}
+
+/** A failed local write, worded by its cause: a full phone or any other write problem. */
+internal fun Throwable.toLocalSaveError(fileName: String): SftpError {
+    val outOfSpace = generateSequence(this) { it.cause }.any { cause ->
+        val message = cause.message.orEmpty()
+        "ENOSPC" in message || "No space left" in message
+    }
+    val reason = if (outOfSpace) FailureReason.LOCAL_STORAGE_FULL else FailureReason.LOCAL_SAVE_FAILED
+    return SftpError.Failed(reason, fileName)
 }

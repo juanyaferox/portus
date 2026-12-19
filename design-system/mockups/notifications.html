@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Portus · Batería de avisos</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Doto:wght@700;900&family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  /* Instrument tokens (ui/designsystem-compose PortusTheme: Carbon and Light) */
+  :root{
+    --canvas:#0B0B0A;--surface:#161614;--raised:#1F1F1C;--ink:#EDEDE6;--muted:#A09F97;--dim:#88877F;
+    --rule:#3A3A35;--accent:#D4FF3A;--on-accent:#0B0B0A;--info:#85E3D0;--warn:#FFB020;--danger:#FF4B3E;
+    --shadow:0 6px 18px rgba(0,0,0,.55);
+    --f-ui:"Instrument Sans",system-ui,sans-serif;--f-mono:"JetBrains Mono",ui-monospace,monospace;--f-dot:"Doto",var(--f-mono);
+  }
+  [data-theme=light]{
+    --canvas:#F2F1EC;--surface:#FFFFFF;--raised:#E7E5DD;--ink:#141412;--muted:#57564F;--dim:#68675F;
+    --rule:#C4C2B8;--accent:#4A6600;--on-accent:#FFFFFF;--info:#0F766E;--warn:#B45309;--danger:#C7261A;
+    --shadow:0 6px 16px rgba(20,20,18,.14);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--canvas);color:var(--ink);font-family:var(--f-ui)}
+  body{padding:22px 16px 48px;background-image:radial-gradient(circle,var(--rule) .9px,transparent 1px);background-size:10px 10px;background-attachment:fixed}
+  .page{max-width:1180px;margin:0 auto}
+  .micro{font:500 10.5px/1.2 var(--f-mono);letter-spacing:.14em;text-transform:uppercase;color:var(--dim);margin:0}
+  h1{font:600 26px/1.15 var(--f-ui);margin:6px 0 6px}
+  .lead{margin:0;max-width:760px;font:400 14px/1.5 var(--f-ui);color:var(--muted)}
+  .rule{height:2px;margin:18px 0;background-image:radial-gradient(circle,var(--rule) .9px,transparent 1px);background-size:5px 2px}
+
+  /* controls */
+  .controls{display:flex;flex-wrap:wrap;gap:12px 22px;align-items:center;margin-top:16px}
+  .ctl{display:flex;align-items:center;gap:10px}
+  .seg{display:flex;background:var(--surface);border-radius:999px;padding:3px}
+  .seg button{all:unset;cursor:pointer;font:500 12.5px/1 var(--f-ui);padding:9px 13px;border-radius:999px;color:var(--muted)}
+  .seg button[aria-pressed=true]{background:var(--ink);color:var(--canvas)}
+  .seg button:focus-visible,.card:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+  /* cards */
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:14px;margin-top:18px}
+  .card{background:var(--surface);border-radius:26px;padding:16px 16px 18px;position:relative;display:flex;flex-direction:column;gap:12px}
+  .card .head{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+  .card h2{margin:2px 0 0;font:600 17px/1.2 var(--f-ui)}
+  .card p.d{margin:0;font:400 12.5px/1.45 var(--f-ui);color:var(--muted)}
+  .tag{font:600 9.5px/1 var(--f-mono);letter-spacing:.12em;background:var(--accent);color:var(--on-accent);padding:5px 7px;border-radius:4px;white-space:nowrap}
+
+  /* mini screen: bottom of the explorer with the dock */
+  .screen{position:relative;height:214px;border-radius:20px;overflow:hidden;background:var(--canvas);
+    background-image:radial-gradient(circle,var(--rule) .8px,transparent .9px);background-size:10px 10px}
+  .tiles{position:absolute;inset:12px 12px auto 12px;display:grid;grid-template-columns:repeat(4,1fr);gap:6px;opacity:.55}
+  .tiles i{height:58px;border-radius:12px;background:var(--surface)}
+  .dock{position:absolute;left:12px;bottom:12px;height:50px;width:170px;border-radius:999px;background:var(--surface);display:flex;align-items:center;justify-content:space-around;padding:0 6px;box-shadow:0 4px 12px rgba(0,0,0,.35)}
+  .dock b{width:38px;height:38px;border-radius:50%;background:transparent;display:grid;place-items:center}
+  .dock b.on{background:var(--ink)}
+  .dock b::after{content:"";width:14px;height:12px;border-radius:2px;border:2px solid var(--muted)}
+  .dock b.on::after{border-color:var(--canvas)}
+  .up{position:absolute;right:12px;bottom:12px;width:50px;height:50px;border-radius:50%;background:var(--accent)}
+  .slot{position:absolute;left:12px;right:12px;bottom:74px;display:flex;justify-content:center}
+  .slot .toast{transition:opacity .14s ease-in,transform .14s ease-in}
+  .slot .toast.gone{opacity:0;transform:translateY(6px) scale(.97)}
+  .slot .toast.arrive{animation:arrive .28s cubic-bezier(.2,.8,.2,1)}
+  @keyframes arrive{from{opacity:0;transform:translateY(22px) scale(.94)}to{opacity:1;transform:none}}
+
+  .stack{display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px 6px;border-radius:18px;background:var(--canvas)}
+
+  /* shared toast bits */
+  .toast{max-width:316px;min-height:44px;display:flex;align-items:center;gap:10px;font:500 13px/18px var(--f-ui);color:var(--ink)}
+  .toast .msg{flex:0 1 auto}
+  .glyph{display:grid;grid-template-columns:repeat(5,var(--px,2.2px));grid-auto-rows:var(--px,2.2px);gap:var(--gap,.6px);flex:none}
+  .glyph span{border-radius:.4px;background:transparent}
+  .glyph span.l{background:var(--tone)}
+  .count{display:flex;gap:2px;flex:none}
+  .count span{width:4px;height:4px;border-radius:.5px;background:var(--cink,var(--muted))}
+  .count span.off{opacity:.2}
+  .sq{width:6px;height:6px;border-radius:.6px;background:var(--tone);flex:none}
+  [data-tone=success]{--tone:var(--accent)} [data-tone=info]{--tone:var(--info)}
+  [data-tone=warn]{--tone:var(--warn)} [data-tone=error]{--tone:var(--danger)}
+
+  /* A · Píxel */
+  .t-a{background:var(--raised);border-radius:12px;padding:12px 14px 12px 14px;box-shadow:var(--shadow),inset 0 0 0 1px color-mix(in srgb,var(--ink) 8%,transparent)}
+  /* B · Telemetría */
+  .t-b{background:var(--raised);border-radius:14px;padding:10px 14px 12px;flex-direction:column;align-items:stretch;gap:5px;box-shadow:var(--shadow),inset 0 0 0 1px color-mix(in srgb,var(--ink) 8%,transparent)}
+  .t-b .top{display:flex;align-items:center;justify-content:space-between;gap:14px;font:500 9.5px/1 var(--f-mono);letter-spacing:.14em;text-transform:uppercase}
+  .t-b .top .k{display:flex;align-items:center;gap:7px;color:var(--tone)}
+  .t-b .top .k i{width:4px;height:4px;border-radius:.5px;background:var(--tone)}
+  .t-b .top .s{color:var(--dim)}
+  /* C · Segmentos */
+  .t-c{background:var(--raised);border-radius:12px;padding:12px 14px 9px;flex-direction:column;align-items:stretch;gap:8px;box-shadow:var(--shadow),inset 0 0 0 1px color-mix(in srgb,var(--ink) 8%,transparent)}
+  .t-c .row{display:flex;align-items:center;gap:10px}
+  .bar{display:grid;grid-template-columns:repeat(12,1fr);gap:3px}
+  .bar span{height:3px;border-radius:1px;background:var(--tone)}
+  .bar span.off{background:color-mix(in srgb,var(--ink) 12%,transparent)}
+  /* D · Señal llena */
+  .t-d{background:var(--tone);color:var(--canvas);border-radius:10px;padding:12px 14px;box-shadow:var(--shadow)}
+  [data-theme=light] .t-d{color:#FFFFFF}
+  .t-d .glyph span.l{background:currentColor}
+  .t-d .count{--cink:currentColor}
+  /* E · Placa */
+  .t-e{background:var(--raised);border-radius:16px;padding:7px 14px 7px 7px;gap:11px;position:relative;box-shadow:var(--shadow),inset 0 0 0 1px color-mix(in srgb,var(--ink) 8%,transparent)}
+  .t-e .plate{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;background:color-mix(in srgb,var(--tone) 16%,transparent);flex:none}
+  .t-e .plate .glyph{--px:3px;--gap:.8px}
+  .t-e .dots{position:absolute;left:52px;right:14px;bottom:4px;height:2px;display:flex;gap:3px;overflow:hidden}
+  .t-e .dots span{width:2px;height:2px;border-radius:50%;background:var(--tone)}
+  .t-e .dots span.off{background:transparent}
+  /* F · Pestaña */
+  .t-f{gap:3px;align-items:stretch}
+  .t-f .tab{background:var(--tone);color:var(--canvas);border-radius:10px 4px 4px 10px;display:grid;place-items:center;padding:0 10px;font:600 9.5px/1 var(--f-mono);letter-spacing:.12em;min-width:54px}
+  [data-theme=light] .t-f .tab{color:#FFFFFF}
+  .t-f .body{background:var(--raised);border-radius:4px 10px 10px 4px;padding:12px 14px;display:flex;align-items:center;gap:12px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ink) 8%,transparent)}
+  .t-f{filter:drop-shadow(0 5px 10px rgba(0,0,0,.35))}
+
+  .foot{margin-top:22px;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+  .note{background:var(--surface);border-radius:20px;padding:14px 16px;font:400 13px/1.5 var(--f-ui);color:var(--muted)}
+  .note b{color:var(--ink);font-weight:600}
+  @media (prefers-reduced-motion:reduce){.slot .toast.arrive{animation:none}}
+</style>
+</head>
+<body>
+<div class="page" id="page">
+  <p class="micro">Instrument · avisos sobre el dock</p>
+  <h1>Batería de avisos</h1>
+  <p class="lead">Seis propuestas en el estilo cuadrado de la app (píxeles de 4 dp como el icono «Matriz P» y el aviso de salida, segmentos del LED de transferencias, micro etiquetas en mono). Todas ocupan el mismo hueco sobre el dock, se ven de una en una y <b>todas se cierran solas</b>: confirmaciones e info a los 4 s, avisos y errores a los 7 s. Un toque las cierra antes.</p>
+
+  <div class="controls" role="group" aria-label="Opciones de vista">
+    <div class="ctl"><p class="micro">Tono</p>
+      <div class="seg" id="toneSeg">
+        <button data-v="success" aria-pressed="true">Hecho</button>
+        <button data-v="info">Info</button>
+        <button data-v="warn">Aviso</button>
+        <button data-v="error">Error</button>
+      </div>
+    </div>
+    <div class="ctl"><p class="micro">Tema</p>
+      <div class="seg" id="themeSeg">
+        <button data-v="dark" aria-pressed="true">Oscuro</button>
+        <button data-v="light">Claro</button>
+      </div>
+    </div>
+  </div>
+  <div class="rule"></div>
+
+  <div class="grid" id="grid"></div>
+
+  <div class="foot">
+    <div class="note"><b>Lo que no cambia.</b> Un solo aviso a la vez, centrado 12 dp sobre el dock, del ancho de su texto (máx. 340 dp, 3 líneas). Llega con la curva de entrada y se va más rápido. Lector de pantalla: región «polite», nunca toma el foco.</div>
+    <div class="note"><b>Cuenta atrás.</b> En A, C, D, E y F la marca que se apaga es decoración (como en el aviso de salida). El tiempo se alarga solo si el sistema pide más tiempo de lectura por accesibilidad.</div>
+    <div class="note"><b>Cómo elegir.</b> Dime la letra (o mezcla: «la placa de E con la cuenta de A»). La implemento en <code>PortusToast</code> y actualizo MASTER.md.</div>
+  </div>
+</div>
+
+<script>
+const MSG = {
+  success: "Carpeta «backups» creada",
+  info: "3 descargas iniciadas → Descargas/Portus",
+  warn: "2 archivos omitidos: ya existían",
+  error: "PC no responde. Comprueba la VPN o la red.",
+};
+const LABEL = { success: "Hecho", info: "Info", warn: "Aviso", error: "Error" };
+const TAB = { success: "OK", info: "INFO", warn: "AVISO", error: "ERROR" };
+const MS = { success: 4000, info: 4000, warn: 7000, error: 7000 };
+const GLYPH = {
+  success: [".....", "....#", "...#.", "#.#..", ".#..."],
+  info:    ["..#..", ".....", "..#..", "..#..", "..#.."],
+  warn:    ["..#..", "..#..", "..#..", ".....", "..#.."],
+  error:   ["#...#", ".#.#.", "..#..", ".#.#.", "#...#"],
+};
+const glyph = t => `<span class="glyph" aria-hidden="true">${GLYPH[t].join("").split("").map(c => `<span class="${c === "#" ? "l" : ""}"></span>`).join("")}</span>`;
+const count = () => `<span class="count" aria-hidden="true"><span></span><span></span><span></span><span></span></span>`;
+const bar = () => `<span class="bar" aria-hidden="true">${"<span></span>".repeat(12)}</span>`;
+const dots = () => `<span class="dots" aria-hidden="true">${"<span></span>".repeat(48)}</span>`;
+
+const OPTIONS = [
+  { id: "a", name: "A · Píxel", tag: "recomendada",
+    desc: "El aviso de salida que ya aceptaste, hecho aviso: módulo de esquinas cortas (12 dp), un glifo de 5×5 píxeles en el color del tono y los cuatro píxeles de cuenta atrás al final.",
+    html: t => `<div class="toast t-a" data-tone="${t}">${glyph(t)}<span class="msg">${MSG[t]}</span>${count()}</div>` },
+  { id: "b", name: "B · Telemetría", tag: null,
+    desc: "Lectura de instrumento: una línea mono con el tono (■ HECHO) y los segundos que quedan, y el mensaje debajo. Dice cuánto le queda sin adornos.",
+    html: t => `<div class="toast t-b" data-tone="${t}"><span class="top"><span class="k"><i></i>${LABEL[t]}</span><span class="s">04 s</span></span><span class="msg">${MSG[t]}</span></div>` },
+  { id: "c", name: "C · Segmentos", tag: null,
+    desc: "El LED de segmentos de las transferencias, en pequeño: doce segmentos bajo el texto que se apagan de derecha a izquierda. Un píxel cuadrado marca el tono.",
+    html: t => `<div class="toast t-c" data-tone="${t}"><span class="row"><span class="sq"></span><span class="msg">${MSG[t]}</span></span>${bar()}</div>` },
+  { id: "d", name: "D · Señal llena", tag: null,
+    desc: "La selección invertida de la app: el aviso entero en el color del tono con tinta oscura. Imposible de no ver; quizá demasiado para una confirmación frecuente.",
+    html: t => `<div class="toast t-d" data-tone="${t}">${glyph(t)}<span class="msg">${MSG[t]}</span>${count()}</div>` },
+  { id: "e", name: "E · Placa", tag: null,
+    desc: "Una placa cuadrada teñida con el glifo en píxeles grandes, como una tecla del dock, y una regla de puntos que se consume bajo el texto.",
+    html: t => `<div class="toast t-e" data-tone="${t}"><span class="plate">${glyph(t)}</span><span class="msg">${MSG[t]}</span>${dots()}</div>` },
+  { id: "f", name: "F · Pestaña", tag: null,
+    desc: "Dos piezas como segmentos de hardware: una pestaña con la etiqueta mono (OK, INFO, AVISO, ERROR) pegada al mensaje, separadas por 3 dp. Cuenta atrás en píxeles.",
+    html: t => `<div class="toast t-f" data-tone="${t}"><span class="tab">${TAB[t]}</span><span class="body"><span class="msg">${MSG[t]}</span>${count()}</span></div>` },
+];
+
+const grid = document.getElementById("grid");
+let tone = "success";
+
+function render() {
+  grid.innerHTML = OPTIONS.map(o => `
+    <section class="card" aria-label="${o.name}">
+      <div class="head"><div><p class="micro">Opción ${o.id.toUpperCase()}</p><h2>${o.name}</h2></div>${o.tag ? `<span class="tag">${o.tag.toUpperCase()}</span>` : ""}</div>
+      <p class="d">${o.desc}</p>
+      <div class="screen" aria-hidden="true">
+        <div class="tiles">${"<i></i>".repeat(8)}</div>
+        <div class="slot" data-opt="${o.id}"></div>
+        <div class="dock"><b></b><b class="on"></b><b></b></div><div class="up"></div>
+      </div>
+      <div class="stack">${["success", "info", "warn", "error"].map(o.html).join("")}</div>
+    </section>`).join("");
+  live.forEach(l => clearTimeout(l.timer));
+  live = OPTIONS.map(o => ({ opt: o, slot: grid.querySelector(`.slot[data-opt="${o.id}"]`), start: 0, timer: 0 }));
+  live.forEach(cycle);
+}
+
+let live = [];
+function cycle(l) {
+  l.slot.innerHTML = l.opt.html(tone);
+  const el = l.slot.firstElementChild;
+  el.classList.add("arrive");
+  el.style.cursor = "pointer";
+  el.title = "Toca para cerrarlo antes";
+  el.onclick = () => finish(l);
+  l.start = performance.now();
+  l.timer = setTimeout(() => finish(l), MS[tone]);
+}
+function finish(l) {
+  clearTimeout(l.timer);
+  const el = l.slot.firstElementChild;
+  if (el) el.classList.add("gone");
+  l.start = 0;
+  l.timer = setTimeout(() => cycle(l), 900);
+}
+
+/* draw every live countdown from the time left */
+function tick(now) {
+  live.forEach(l => {
+    const el = l.slot.firstElementChild;
+    if (!el || !l.start) return;
+    const left = Math.max(0, 1 - (now - l.start) / MS[tone]);
+    el.querySelectorAll(".count").forEach(c => {
+      const lit = Math.ceil(left * 4);
+      [...c.children].forEach((p, i) => p.classList.toggle("off", i >= lit));
+    });
+    el.querySelectorAll(".bar").forEach(b => {
+      const lit = Math.ceil(left * 12);
+      [...b.children].forEach((p, i) => p.classList.toggle("off", i >= lit));
+    });
+    el.querySelectorAll(".dots").forEach(d => {
+      const lit = Math.ceil(left * d.children.length);
+      [...d.children].forEach((p, i) => p.classList.toggle("off", i >= lit));
+    });
+    const s = el.querySelector(".t-b .s, .s");
+    if (s) s.textContent = String(Math.ceil(left * MS[tone] / 1000)).padStart(2, "0") + " s";
+  });
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+function bindSeg(id, onPick) {
+  const seg = document.getElementById(id);
+  seg.addEventListener("click", e => {
+    const b = e.target.closest("button"); if (!b) return;
+    seg.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b));
+    onPick(b.dataset.v);
+  });
+}
+bindSeg("toneSeg", v => { tone = v; render(); });
+bindSeg("themeSeg", v => { document.documentElement.dataset.theme = v === "light" ? "light" : ""; });
+render();
+</script>
+</body>
+</html>

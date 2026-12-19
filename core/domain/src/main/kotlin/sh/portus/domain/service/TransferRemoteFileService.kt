@@ -28,6 +28,7 @@ import sh.portus.domain.model.LocalSourceInfo
 import sh.portus.domain.model.PlannedUpload
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.RetryReason
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.TransferId
 import sh.portus.domain.model.TransferOutcome
@@ -238,7 +239,7 @@ class TransferRemoteFileService(
         if (refs.isEmpty()) return DomainResult.err(SftpError.InvalidPath("(sin archivos)"))
         val sources = localSourceGateway.describe(refs)
         if (sources.isEmpty()) {
-            return DomainResult.err(SftpError.Unknown("No se pudo leer ninguno de los archivos seleccionados"))
+            return DomainResult.err(SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE))
         }
 
         val listing = coordinator.withActiveSession(hostId) { session -> session.listDirectory(destinationDir) }
@@ -332,7 +333,8 @@ class TransferRemoteFileService(
             if (task.isUpload) {
                 val ref = task.localSourceRef
                 if (ref == null) {
-                    updateTaskState(transferId, TransferState.Failed(SftpError.Unknown("Origen local no disponible")))
+                    val unreadable = SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE, task.fileName)
+                    updateTaskState(transferId, TransferState.Failed(unreadable))
                     return@launch
                 }
                 source = when (val opened = localSourceGateway.open(ref)) {
@@ -617,7 +619,7 @@ class TransferRemoteFileService(
                     coordinator.withActiveSession(task.hostId) { session ->
                         val ops = session.transferOps
                             ?: return@withActiveSession DomainResult.err(
-                                SftpError.Unknown("El motor SFTP no soporta transferencias"),
+                                SftpError.Failed(FailureReason.NOT_SUPPORTED),
                             )
                         val already = persisted.coveredBytes()
                         if (already > 0L && knownTotal > 0L) {
@@ -626,7 +628,7 @@ class TransferRemoteFileService(
                                 is DomainResult.Failure -> return@withActiveSession st
                                 is DomainResult.Success -> if (st.value.sizeBytes != knownTotal) {
                                     return@withActiveSession DomainResult.err(
-                                        SftpError.Unknown("El archivo remoto cambió durante la descarga"),
+                                        SftpError.Failed(FailureReason.REMOTE_FILE_CHANGED),
                                     )
                                 }
                             }
@@ -655,12 +657,12 @@ class TransferRemoteFileService(
                 runAttempts(task, control, lease, tracker) {
                     if (out.count > 0L) {
                         // A plain stream cannot be rewound: resuming would corrupt the file.
-                        DomainResult.err(SftpError.Unknown("Esta descarga no se puede reanudar"))
+                        DomainResult.err(SftpError.Failed(FailureReason.NOT_RESUMABLE))
                     } else {
                         coordinator.withActiveSession(task.hostId) { session ->
                             val ops = session.transferOps
                                 ?: return@withActiveSession DomainResult.err(
-                                    SftpError.Unknown("El motor SFTP no soporta transferencias"),
+                                    SftpError.Failed(FailureReason.NOT_SUPPORTED),
                                 )
                             ops.downloadTo(
                                 path = task.remotePath,
@@ -709,7 +711,7 @@ class TransferRemoteFileService(
         lease: PermitLease,
     ): DomainResult<RemotePath, SftpError> {
         val source = uploadSources[task.id]
-            ?: return DomainResult.err(SftpError.Unknown("El archivo local ya no está disponible"))
+            ?: return DomainResult.err(SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE))
         val finalPath = task.remotePath
         val tempPath = uploadTempPathFor(finalPath)
         val tracker = progressTrackerFor(task)
@@ -720,7 +722,7 @@ class TransferRemoteFileService(
         val result = runAttempts(task, control, lease, tracker) {
             coordinator.withActiveSession(task.hostId) { session ->
                 val ops = session.transferOps
-                    ?: return@withActiveSession DomainResult.err(SftpError.Unknown("El motor SFTP no soporta subidas"))
+                    ?: return@withActiveSession DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
                 val startOffset = if (started) resumeOffsetFor(session, tempPath, source, knownTotal) else 0L
                 started = true
                 tracker.startAttempt(startOffset, knownTotal)

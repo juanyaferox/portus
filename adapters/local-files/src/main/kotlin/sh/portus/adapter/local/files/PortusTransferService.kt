@@ -18,6 +18,7 @@ import androidx.core.net.toUri
 import sh.portus.domain.model.LocalFileRef
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.RetryReason
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.TransferPurpose
 import sh.portus.domain.model.TransferState
@@ -332,15 +333,7 @@ class AndroidTransferBackgroundBridge(
         PortusTransferService.ensureChannels(appContext)
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
-        val reason = when (error) {
-            is SftpError.Disconnected -> "Conexión SFTP interrumpida"
-            is SftpError.PermissionDenied -> "Permiso denegado"
-            is SftpError.NotFound -> "Archivo no encontrado"
-            is SftpError.Unreachable -> "Servidor inaccesible"
-            is SftpError.AlreadyExists -> "Ya existe en el destino"
-            is SftpError.Unknown -> error.detail
-            else -> "Error en transferencia"
-        }
+        val reason = error.notificationReason()
 
         val verb = when (task.purpose) {
             TransferPurpose.UPLOAD -> "No se pudo subir"
@@ -466,3 +459,28 @@ class AndroidTransferBackgroundBridge(
 
 /** "1 descarga" / "2 descargas" for notification texts (this adapter has no presentation dependency). */
 private fun countEs(count: Int, singular: String, plural: String): String = "$count ${if (count == 1) singular else plural}"
+
+/** Why a transfer failed, in a few words for the notification; never an exception's text. */
+internal fun SftpError.notificationReason(): String = when (this) {
+    is SftpError.Unreachable -> "El servidor no responde. Comprueba la VPN o la red."
+    is SftpError.AuthFailed -> "El servidor rechazó el usuario o la contraseña."
+    is SftpError.HostKeyUnknown, is SftpError.HostKeyChanged -> "Hay que verificar la identidad del servidor."
+    is SftpError.PermissionDenied -> "Tu usuario no tiene permiso en esa carpeta."
+    is SftpError.NotFound -> "El archivo ya no existe en el servidor."
+    is SftpError.AlreadyExists -> "Ya hay un archivo con ese nombre en el destino."
+    is SftpError.InvalidPath -> "La ruta de destino no es válida."
+    is SftpError.Disconnected -> "Se perdió la conexión con el servidor."
+    SftpError.Cancelled -> "Se canceló."
+    is SftpError.Failed -> when (reason) {
+        FailureReason.LOCAL_FILE_UNREADABLE -> "No se pudo leer el archivo del móvil."
+        FailureReason.LOCAL_SAVE_FAILED -> "No se pudo guardar en el móvil."
+        FailureReason.LOCAL_STORAGE_FULL -> "No queda espacio en el móvil."
+        FailureReason.REMOTE_FILE_CHANGED -> "El archivo cambió en el servidor durante la descarga."
+        FailureReason.NOT_RESUMABLE -> "No se puede continuar: vuelve a empezarla."
+        FailureReason.NOT_SUPPORTED -> "El servidor no admite esta operación."
+        FailureReason.HOST_MISSING -> "El servidor ya no está guardado."
+        FailureReason.NO_SAVED_CREDENTIALS -> "No hay contraseña guardada para el servidor."
+        FailureReason.INCOMPLETE_HOST -> "Faltan datos del servidor."
+    }
+    is SftpError.Unknown -> "Algo falló. Vuelve a intentarlo."
+}
