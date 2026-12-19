@@ -43,6 +43,8 @@ import sh.portus.domain.port.outbound.SecretVault
 import sh.portus.domain.port.outbound.SftpEngine
 import sh.portus.domain.port.outbound.ThumbnailStore
 import sh.portus.domain.port.outbound.TransferBackgroundBridge
+import sh.portus.domain.model.SftpError
+import sh.portus.presentation.common.failureSentence
 import sh.portus.domain.service.BrowseRemoteService
 import sh.portus.domain.service.ManageHostsService
 import sh.portus.domain.service.ManagePreferencesService
@@ -107,7 +109,7 @@ val localFilesModule: Module = module {
     single<LocalFileGateway> { AndroidLocalFileGateway(androidContext()) }
     single<LocalSourceGateway> { AndroidLocalSourceGateway(androidContext()) }
     single<ThumbnailStore> { AndroidThumbnailStore(androidContext()) }
-    single { AndroidTransferBackgroundBridge(androidContext()) }
+    single { AndroidTransferBackgroundBridge(androidContext(), failureReason = SftpError::failureSentence) }
     single<TransferBackgroundBridge> { get<AndroidTransferBackgroundBridge>() }
 }
 

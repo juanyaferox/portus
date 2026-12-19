@@ -66,5 +66,8 @@ private fun ErrorKind.wording(): Wording = when (this) {
 /** The sentence a toast shows for this failure. */
 fun UiMessage.ConnectionError.sentence(): String = kind.wording().sentence(subject)
 
+/** The same sentence straight from the domain error, for surfaces outside the screens (notifications). */
+fun SftpError.failureSentence(): String = toUiMessage().sentence()
+
 /** The few words a failed transfer shows in its queue row. */
 internal fun SftpError.toShortSpanish(): String = toUiMessage().kind.wording().short

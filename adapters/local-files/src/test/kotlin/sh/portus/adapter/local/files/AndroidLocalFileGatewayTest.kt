@@ -185,7 +185,7 @@ class AndroidLocalFileGatewayTest {
         val shadowNm = shadowOf(nm)
         nm.cancelAll()
 
-        val bridge = AndroidTransferBackgroundBridge(context)
+        val bridge = AndroidTransferBackgroundBridge(context, failureReason = { "" })
         val localFile = LocalFileRef(
             absolutePath = File(context.cacheDir, "sftp_preview/doc.pdf").absolutePath,
             fileName = "doc.pdf",

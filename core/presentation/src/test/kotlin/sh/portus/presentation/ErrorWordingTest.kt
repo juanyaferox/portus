@@ -3,12 +3,15 @@ package sh.portus.presentation
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SftpError
 import sh.portus.presentation.common.ErrorKind
+import sh.portus.presentation.common.failureSentence
+import sh.portus.presentation.common.sentence
 import sh.portus.presentation.common.toShortSpanish
 import sh.portus.presentation.common.toUiMessage
 
@@ -65,5 +68,29 @@ class ErrorWordingTest {
         val message = SftpError.Failed(FailureReason.LOCAL_STORAGE_FULL, "video.mp4").toUiMessage()
         assertEquals(ErrorKind.LOCAL_STORAGE_FULL, message.kind)
         assertEquals("video.mp4", message.subject)
+    }
+
+    @Test
+    fun theNotificationSaysWhatTheToastSays() {
+        everyError.forEach { error ->
+            assertEquals(error.toUiMessage().sentence(), error.failureSentence(), "$error")
+        }
+    }
+
+    @Test
+    fun aSentenceNamesWhatTheUserKnowsAndNeverTheRawDetail() {
+        assertEquals("10.8.0.5 no responde. Comprueba la VPN o la red.", SftpError.Unreachable("10.8.0.5", 22, raw).failureSentence())
+        everyError.forEach { error ->
+            val sentence = error.failureSentence()
+            assertFalse(raw in sentence, "$error leaks its detail: $sentence")
+            assertTrue(sentence.endsWith("."), "$error should end as a sentence: $sentence")
+        }
+    }
+
+    @Test
+    fun theQueueRowAndTheSentenceComeFromTheSameReason() {
+        val full = SftpError.Failed(FailureReason.LOCAL_STORAGE_FULL, "video.mp4")
+        assertEquals("Sin espacio en el móvil", full.toShortSpanish())
+        assertEquals("No queda espacio en el móvil. Libera algo y vuelve a intentarlo.", full.failureSentence())
     }
 }
