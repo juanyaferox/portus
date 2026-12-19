@@ -45,6 +45,7 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
 * **Bloqueo opcional** con huella/rostro/PIN del dispositivo (desactivado por defecto). Tiene periodo de gracia configurable y oculta la vista previa en Recientes (Android 13+).
 * **Personalización completa:**
   * Paletas **Carbon, Slate, OLED, Light o Sistema** y 6 colores de acento.
+  * El icono de la app («Matriz P»: la P en píxeles de Doto sobre la rejilla de puntos) toma el color de acento al salir de la app. En algunos launchers hay que volver a ponerlo en la pantalla de inicio.
   * Lista o 2–6 columnas, densidad vertical (compacta / normal / amplia) e insignia de extensión, tamaño y permisos en la celda.
   * Ninguna combinación de esos ajustes (con selección y con el texto más grande del sistema) hace que dos elementos se pisen, se salgan de su fila o celda o se corte un dato: lo que competiría por el mismo hueco lo comparte. La marca de selección ocupa el sitio del número o del tipo. Si el tamaño y la fecha no caben juntos, se quita la fecha entera. La columna del número se ensancha para «1000» o «html».
 

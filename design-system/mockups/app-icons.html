@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Portus · Batería de iconos de app</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Doto:wght@700;900&family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  /* Standalone fallback: only when the host page gives no theme variables. */
+  html.standalone{background:#0B0B0A;--foreground:#EDEDE6;--muted-foreground:#A09F97;--card:#161614;--secondary:#1F1F1C;--border:#2C2C28;--ring:#D4FF3A;--radius:16px}
+  html.standalone body{margin:0;padding:24px}
+
+  .app{
+    --acc:#D4FF3A;
+    --thbg:#2D3122;--thfg:#DDE5C3;
+    --f-ui:"Instrument Sans",var(--font-sans,system-ui,sans-serif);
+    --f-mono:"JetBrains Mono",var(--font-mono,ui-monospace,monospace);
+    font-family:var(--f-ui);color:var(--foreground);max-width:1100px;margin:0 auto;
+  }
+  .micro{font:500 10.5px/1.2 var(--f-mono);letter-spacing:.14em;text-transform:uppercase;color:var(--muted-foreground);margin:0}
+  section{margin-top:28px}
+  section:first-of-type{margin-top:0}
+  .sec-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:12px}
+
+  /* ---------- controls ---------- */
+  .controls{display:flex;flex-wrap:wrap;gap:14px 22px;align-items:center}
+  .ctl{display:flex;align-items:center;gap:10px}
+  .seg{display:flex;background:var(--secondary);border-radius:999px;padding:3px}
+  .seg button{all:unset;cursor:pointer;font:500 12.5px/1 var(--f-ui);padding:8px 12px;border-radius:999px;color:var(--muted-foreground);transition:background .15s,color .15s}
+  .seg button[aria-pressed=true]{background:var(--foreground);color:var(--background,#0B0B0A)}
+  .seg button:focus-visible,.sw:focus-visible,.card:focus-visible,.ph-app:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+  .swatches{display:flex;gap:7px}
+  .sw{all:unset;cursor:pointer;width:24px;height:24px;border-radius:50%;box-shadow:inset 0 0 0 2px rgba(0,0,0,.25);position:relative}
+  .sw[aria-pressed=true]::after{content:"";position:absolute;inset:-4px;border-radius:50%;border:2px solid var(--foreground)}
+
+  /* ---------- icon rendering ---------- */
+  .ico{flex:none;overflow:hidden;line-height:0}
+  .ico svg{display:block;width:100%;height:100%}
+  .app[data-mask=circle] .ico:not(.raw){clip-path:circle(50%)}
+  .app[data-mask=squircle] .ico:not(.raw){clip-path:var(--sq)}
+  .app[data-mask=rounded] .ico:not(.raw){clip-path:inset(0 round 23%)}
+  .app[data-mask=drop] .ico:not(.raw){clip-path:inset(0 round 50% 50% 14% 50%)}
+
+  /* Instrument palette (by colour) */
+  .c{fill:#0B0B0A}.e{fill:#2A2A26}.a{fill:var(--acc)}.i{fill:#EDEDE6}.m{fill:#88877F}.k{fill:#0B0B0A}.g{fill:#34342F}
+  .halo{opacity:.2}
+  .st{fill:none;stroke-linecap:round;stroke-linejoin:round}
+  .st.a{stroke:var(--acc)}.st.i{stroke:#EDEDE6}.st.k{stroke:#0B0B0A}.st.g{stroke:#34342F}.st.w{stroke:#fff}
+  .w{fill:#fff}
+
+  /* Themed icon (Android 13+): one monochrome layer, by role */
+  .themed .bg,.themed .hole{fill:var(--thbg)}
+  .themed .fg,.themed .fg2,.themed .off{fill:var(--thfg)}
+  .themed .fg2{opacity:.42}
+  .themed .off{opacity:.16}
+  .themed .st.fg,.themed .st.fg2,.themed .st.off{fill:none;stroke:var(--thfg)}
+  .themed .st.hole{fill:none;stroke:var(--thbg)}
+  .notif .off{display:none}
+
+  /* ---------- cards ---------- */
+  .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:12px}
+  .card{all:unset;box-sizing:border-box;cursor:pointer;background:var(--card);border-radius:var(--radius);padding:16px;display:flex;flex-direction:column;gap:12px;position:relative;transition:transform .15s,box-shadow .15s}
+  .card:active{transform:scale(.98)}
+  .card[aria-pressed=true]{box-shadow:0 0 0 2px var(--foreground)}
+  .card .ico{width:104px;height:104px;align-self:center}
+  .card .idx{font:500 11px/1 var(--f-mono);color:var(--muted-foreground);letter-spacing:.06em}
+  .card h3{margin:4px 0 0;font:600 15px/1.2 var(--f-ui)}
+  .card p{margin:4px 0 0;font:400 12px/1.4 var(--f-ui);color:var(--muted-foreground)}
+  .tag{position:absolute;top:12px;right:12px;font:600 9.5px/1 var(--f-mono);letter-spacing:.12em;background:var(--acc);color:#0B0B0A;padding:4px 6px;border-radius:999px}
+
+  /* ---------- phones ---------- */
+  .phones{display:flex;flex-wrap:wrap;gap:16px;justify-content:center}
+  .phone{width:338px;border-radius:38px;padding:7px;background:#1A1A18;box-shadow:0 0 0 1px #2C2C28}
+  .screen{border-radius:31px;overflow:hidden;padding:12px 14px 14px;position:relative}
+  .screen.dark{background:radial-gradient(120% 70% at 20% 0%,#2C2E22 0%,#141412 55%,#0B0B0A 100%);color:#EDEDE6}
+  .screen.light{background:radial-gradient(120% 80% at 80% 0%,#F3EFE2 0%,#DCE3CF 60%,#C9D3BC 100%);color:#1B1C17;--thbg:#DCE5C6;--thfg:#36461A}
+  .status{display:flex;justify-content:space-between;font:600 12px/1 var(--f-ui);padding:2px 6px 0}
+  .status .bat{width:20px;height:9px;border-radius:3px;border:1.5px solid currentColor;position:relative;opacity:.9}
+  .status .bat::after{content:"";position:absolute;inset:1.5px 5px 1.5px 1.5px;background:currentColor;border-radius:1px}
+  .clock{text-align:left;padding:22px 8px 18px}
+  .clock .t{font:900 50px/1 "Doto",var(--f-mono);letter-spacing:.02em}
+  .clock .d{font:500 10.5px/1 var(--f-mono);letter-spacing:.16em;margin-top:8px;opacity:.75}
+  .grid{display:grid;grid-template-columns:repeat(4,1fr);row-gap:14px}
+  .ph-app{all:unset;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:6px;min-width:0}
+  .ph-app .ico{width:52px;height:52px}
+  .ph-app span{font:500 10.5px/1.15 var(--f-ui);max-width:72px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .screen.dark .ph-app span{text-shadow:0 1px 2px rgba(0,0,0,.6)}
+  .dock{display:grid;grid-template-columns:repeat(4,1fr);margin-top:22px;padding:10px 0 4px;justify-items:center}
+  .dock .ico{width:50px;height:50px}
+
+  /* ---------- detail ---------- */
+  .detail{background:var(--card);border-radius:var(--radius);padding:16px}
+  .detail h2{margin:4px 0 2px;font:600 20px/1.2 var(--f-ui)}
+  .detail .lead{margin:0;font:400 13px/1.45 var(--f-ui);color:var(--muted-foreground)}
+  .panels{display:flex;flex-wrap:wrap;gap:18px;margin-top:16px;align-items:flex-start}
+  .panel{display:flex;flex-direction:column;gap:8px}
+  .layers{position:relative;width:150px;height:150px;border-radius:10px;overflow:hidden}
+  .layers .ico{width:150px;height:150px}
+  .layers svg.ov{position:absolute;inset:0;width:100%;height:100%}
+  .strip{display:flex;align-items:center;gap:14px;padding:12px 14px;border-radius:12px}
+  .strip.dk{background:#141412}
+  .strip.lt{background:#ECEAE3}
+  .legend{font:400 11px/1.45 var(--f-mono);color:var(--muted-foreground);max-width:160px}
+  .sb{display:flex;align-items:center;gap:10px;background:#000;color:#fff;border-radius:12px;padding:8px 12px;font:600 12px/1 var(--f-ui)}
+  .sb .ico{width:20px;height:20px}
+  .sb .dotx{width:16px;height:16px;border-radius:4px;background:#fff;opacity:.35}
+</style>
+</head>
+<body>
+<div class="app" id="app" data-mask="squircle">
+
+  <section>
+    <div class="controls" role="group" aria-label="Opciones de vista">
+      <div class="ctl"><p class="micro">Forma</p>
+        <div class="seg" id="maskSeg">
+          <button data-v="circle">Círculo</button>
+          <button data-v="squircle">Squircle</button>
+          <button data-v="rounded">Redondeado</button>
+          <button data-v="drop">Gota</button>
+        </div>
+      </div>
+      <div class="ctl"><p class="micro">Acento</p><div class="swatches" id="accSw"></div></div>
+      <div class="ctl"><p class="micro">Vista</p>
+        <div class="seg" id="themeSeg">
+          <button data-v="0">Normal</button>
+          <button data-v="1">Temático</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head"><p class="micro">12 propuestas · toca una para ver el detalle</p></div>
+    <div class="cards" id="cards"></div>
+  </section>
+
+  <section>
+    <div class="sec-head"><p class="micro">Detalle</p></div>
+    <div class="detail" id="detail"></div>
+  </section>
+
+  <section>
+    <div class="sec-head"><p class="micro">En la pantalla de inicio</p></div>
+    <div class="phones" id="phones"></div>
+  </section>
+
+</div>
+
+<script>
+(() => {
+  if (!getComputedStyle(document.documentElement).getPropertyValue('--background').trim()) {
+    document.documentElement.classList.add('standalone');
+  }
+
+  /* ---------- tiny SVG helpers (108 dp adaptive canvas) ---------- */
+  const n = v => +v.toFixed(2);
+  const R = (x, y, w, h, rx, cls, ex = '') => `<rect x="${n(x)}" y="${n(y)}" width="${n(w)}" height="${n(h)}" rx="${n(rx)}" class="${cls}" ${ex}/>`;
+  const C = (cx, cy, r, cls, ex = '') => `<circle cx="${n(cx)}" cy="${n(cy)}" r="${n(r)}" class="${cls}" ${ex}/>`;
+  const P = (d, cls, ex = '') => `<path d="${d}" class="${cls}" ${ex}/>`;
+  const Ln = (x1, y1, x2, y2, cls, w) => `<line x1="${n(x1)}" y1="${n(y1)}" x2="${n(x2)}" y2="${n(y2)}" class="st ${cls}" stroke-width="${w}"/>`;
+  const BG = (cls = 'c bg') => R(0, 0, 108, 108, 0, cls);
+  const sw = w => `stroke-width="${w}"`;
+  const polar = (r, deg) => [54 + r * Math.sin(deg * Math.PI / 180), 54 - r * Math.cos(deg * Math.PI / 180)];
+
+  function dots(pitch = 6, r = .75) {
+    let s = '';
+    for (let y = 21; y <= 87; y += pitch) for (let x = 21; x <= 87; x += pitch) s += C(x, y, r, 'g off');
+    return s;
+  }
+  function matrix(rows, x0, y0, cell, size, on, off, round) {
+    let s = '';
+    rows.forEach((row, r) => [...row].forEach((ch, c) => {
+      const cls = ch === '#' ? on : off;
+      if (!cls) return;
+      const cx = x0 + c * cell + cell / 2, cy = y0 + r * cell + cell / 2;
+      s += round ? C(cx, cy, size / 2, cls) : R(cx - size / 2, cy - size / 2, size, size, size * .2, cls);
+    }));
+    return s;
+  }
+
+  const SLASH = ['....##', '....##', '...##.', '...##.', '..##..', '..##..', '.##...', '.##...', '##....', '##....'];
+  const PGLYPH = ['####.', '#...#', '#...#', '####.', '#....', '#....', '#....'];
+
+  /* ---------- the battery ---------- */
+  const ICONS = [
+    { id: '01', name: 'Barra',
+      desc: 'La «/» de carpeta, en matriz de puntos sobre la rejilla del fondo.',
+      svg: BG() + dots() + matrix(SLASH, 37.8, 27, 5.4, 4.6, 'a fg', null, false) },
+
+    { id: '02', name: 'Matriz P', top: true,
+      desc: 'La P en LEDs, como los contadores Doto.',
+      svg: BG() + matrix(PGLYPH, 35.5, 28.1, 7.4, 5.6, 'a fg', 'e off', true) },
+
+    { id: '03', name: 'Ruta ~/', top: true,
+      desc: 'El prompt de los accesos rápidos.',
+      svg: BG() + P('M30 58 C32 50.5 38 50 41 54.5 C44 59 49 58.5 51 51', 'st i fg', sw(6.5)) + P('M60 72 L75 36', 'st a fg', sw(7)) },
+
+    { id: '04', name: 'Puerto',
+      desc: 'Portus es puerto: el conector de red, de frente.',
+      svg: BG() + R(28, 33, 52, 42, 12, 'i fg') + P('M37 43 H71 V60 H62.5 V66 H45.5 V60 H37 Z', 'k hole')
+        + [41, 46.2, 51.4, 56.6, 61.8, 67].map(x => R(x - 1.3, 43, 2.6, 8, 1.3, 'a fg')).join('') },
+
+    { id: '05', name: 'Conectar',
+      desc: 'El botón de la tarjeta de servidor, con su halo.',
+      svg: BG() + C(54, 54, 30, 'a off halo') + C(54, 54, 23, 'a fg') + P('M43.5 54 H64.5 M56 45.5 L64.5 54 L56 62.5', 'st k hole', sw(5)) },
+
+    { id: '06', name: 'Rack',
+      desc: 'Dos módulos de servidor; uno encendido.',
+      svg: BG() + R(27, 31, 54, 20, 9, 'e fg2') + R(27, 57, 54, 20, 9, 'e fg2') + C(38, 41, 3.4, 'a fg') + C(38, 67, 3.4, 'g hole')
+        + [52, 57, 62, 67, 72].map(x => C(x, 41, 1.25, 'm hole') + C(x, 67, 1.25, 'm hole')).join('') },
+
+    { id: '07', name: 'Telemetría',
+      desc: 'Anillo de segmentos de las transferencias.',
+      svg: (() => {
+        let s = BG();
+        for (let i = 0; i < 16; i++) {
+          const a = i * 22.5, [x1, y1] = polar(20, a), [x2, y2] = polar(29, a);
+          s += Ln(x1, y1, x2, y2, i < 11 ? 'a fg' : 'g off', 4.2);
+        }
+        return s + P('M48.5 63 L59.5 45', 'st i fg', sw(5.5));
+      })() },
+
+    { id: '08', name: 'Dial',
+      desc: 'Mando de instrumento, encendido hasta la aguja.',
+      svg: (() => {
+        let s = BG();
+        for (let i = 0; i <= 10; i++) {
+          const a = -135 + i * 27, [x1, y1] = polar(25.5, a), [x2, y2] = polar(30.5, a);
+          s += Ln(x1, y1, x2, y2, i <= 6 ? 'a fg' : 'g off', 2.8);
+        }
+        const [px1, py1] = polar(6, 27), [px2, py2] = polar(14.5, 27);
+        return s + C(54, 54, 19, 'e fg2') + Ln(px1, py1, px2, py2, 'a fg', 4.4);
+      })() },
+
+    { id: '09', name: 'Selección',
+      desc: 'La fila invertida: la firma del explorador.',
+      svg: (() => {
+        let s = BG() + R(31, 30, 8, 5, 2.5, 'g off') + R(45, 30, 30, 5, 2.5, 'e fg2');
+        for (let x = 30; x <= 78; x += 4) s += C(x, 38.5, .8, 'g off') + C(x, 69.5, .8, 'g off');
+        s += R(24, 42, 60, 24, 12, 'a fg') + P('M31.5 54 L35 57.5 L41 50.5', 'st k hole', sw(3.4))
+          + R(46, 48.2, 26, 4.6, 2.3, 'k hole') + R(46, 56, 15, 3.4, 1.7, 'k hole');
+        return s + R(31, 73, 8, 5, 2.5, 'g off') + R(45, 73, 23, 5, 2.5, 'e fg2');
+      })() },
+
+    { id: '10', name: 'Monograma', top: true,
+      desc: 'P con punto sobre señal sólida: la que más destaca.',
+      svg: R(0, 0, 108, 108, 0, 'a bg')
+        + P('M36.5 30 H56.5 A15 15 0 0 1 56.5 60 H47.5 V78 H36.5 Z M47.5 39.5 H56.5 A5.5 5.5 0 0 1 56.5 50.5 H47.5 Z', 'k fg', 'fill-rule="evenodd"')
+        + R(63.5, 70, 8, 8, 1.6, 'k fg') },
+
+    { id: '11', name: 'Dock',
+      desc: 'La cápsula flotante: tecla activa y subir.',
+      svg: BG() + R(25.5, 39, 57, 30, 15, 'e fg2') + C(40.5, 54, 12, 'i fg') + P('M37.8 59 L43.2 49', 'st k hole', sw(3.2))
+        + C(67.5, 54, 12, 'a fg') + P('M67.5 60 V48.5 M62.7 53.3 L67.5 48.5 L72.3 53.3', 'st k hole', sw(3.2)) },
+
+    { id: '12', name: 'Cuadrícula',
+      desc: 'La vista en celdas; la carpeta lleva su «/».',
+      svg: BG() + R(30, 30, 22, 22, 7, 'a fg') + P('M38.5 46 L43.5 36', 'st k hole', sw(3.6))
+        + [[56, 30, 11], [30, 56, 8], [56, 56, 13]].map(([x, y, w]) =>
+            R(x, y, 22, 22, 7, 'e fg2') + R(x + 4.5, y + 4.5, 5, 2.4, 1.2, 'm hole') + R(x + 11 - w / 2, y + 11.2, w, 3.6, 1.8, 'i fg')).join('') },
+  ];
+
+  /* Neutral neighbours for the home screen (no real brands). */
+  const OTHERS = [
+    { name: 'Teléfono', svg: R(0, 0, 108, 108, 0, 'bg', 'fill="#3E7B58"') + C(54, 54, 13, 'st w fg', sw(5.5)) },
+    { name: 'Mensajes', svg: R(0, 0, 108, 108, 0, 'bg', 'fill="#3F63B5"') + R(39, 41, 30, 24, 8, 'w fg') + P('M45 63 L42 71 L52 64 Z', 'w fg') },
+    { name: 'Cámara', svg: R(0, 0, 108, 108, 0, 'bg', 'fill="#5C5C58"') + R(36, 42, 36, 26, 7, 'st w fg', sw(5)) + C(54, 55, 6, 'w fg') },
+    { name: 'Web', svg: R(0, 0, 108, 108, 0, 'bg', 'fill="#C8643A"') + C(54, 54, 15, 'st w fg', sw(5)) + P('M39 54 H69 M54 39 C46 46 46 62 54 69 C62 62 62 46 54 39', 'st w fg', sw(3.5)) },
+  ];
+
+  const ACCENTS = [
+    ['Lima', '#D4FF3A'], ['Naranja', '#FF6B2B'], ['Cian', '#38F2D6'],
+    ['Rosa', '#FF4D6D'], ['Índigo', '#7C9BFF'], ['Violeta', '#B892FF'],
+  ];
+
+  const ico = (icon, size, { raw = false, vb = '18 18 72 72', cls = '' } = {}) =>
+    `<div class="ico ${raw ? 'raw' : ''} ${cls}" style="width:${size}px;height:${size}px"><svg viewBox="${vb}" aria-hidden="true" focusable="false">${icon.svg}</svg></div>`;
+
+  const app = document.getElementById('app');
+  const state = { sel: '02' };
+
+  /* Squircle mask as a polygon (superellipse, n = 4.2). */
+  const pts = [];
+  for (let i = 0; i < 160; i++) {
+    const t = i / 160 * 2 * Math.PI, c = Math.cos(t), s = Math.sin(t), e = 2 / 4.2;
+    pts.push(`${(50 + 50 * Math.sign(c) * Math.abs(c) ** e).toFixed(2)}% ${(50 + 50 * Math.sign(s) * Math.abs(s) ** e).toFixed(2)}%`);
+  }
+  app.style.setProperty('--sq', `polygon(${pts.join(',')})`);
+
+  /* ---------- cards ---------- */
+  const cards = document.getElementById('cards');
+  cards.innerHTML = ICONS.map(ic => `
+    <button class="card" data-id="${ic.id}" aria-pressed="false">
+      ${ic.top ? '<span class="tag">TOP</span>' : ''}
+      ${ico(ic, 104)}
+      <div><div class="idx">${ic.id}</div><h3>${ic.name}</h3><p>${ic.desc}</p></div>
+    </button>`).join('');
+  cards.addEventListener('click', e => { const b = e.target.closest('.card'); if (b) select(b.dataset.id); });
+
+  /* ---------- phones ---------- */
+  const phone = kind => `
+    <div class="phone"><div class="screen ${kind}">
+      <div class="status"><span>09:41</span><span class="bat" aria-hidden="true"></span></div>
+      <div class="clock"><div class="t">09:41</div><div class="d">SÁB · 19 DIC</div></div>
+      <div class="grid">${ICONS.map(ic => `<button class="ph-app" data-id="${ic.id}" aria-label="${ic.id} ${ic.name}">${ico(ic, 52)}<span>${ic.name}</span></button>`).join('')}</div>
+      <div class="dock">${OTHERS.map(o => ico(o, 50)).join('')}</div>
+    </div></div>`;
+  const phones = document.getElementById('phones');
+  phones.innerHTML = phone('dark') + phone('light');
+  phones.addEventListener('click', e => { const b = e.target.closest('.ph-app'); if (b) select(b.dataset.id); });
+
+  /* ---------- detail ---------- */
+  const overlay = `<svg class="ov" viewBox="0 0 108 108" aria-hidden="true">
+      <rect x="18" y="18" width="72" height="72" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width=".6" stroke-dasharray="2 2"/>
+      <circle cx="54" cy="54" r="33" fill="none" stroke="#FF4B3E" stroke-opacity=".8" stroke-width=".6" stroke-dasharray="2 2"/>
+    </svg>`;
+  function renderDetail() {
+    const ic = ICONS.find(i => i.id === state.sel);
+    const sizes = [96, 64, 48, 32];
+    document.getElementById('detail').innerHTML = `
+      <div class="idx micro">${ic.id}${ic.top ? ' · recomendado' : ''}</div>
+      <h2>${ic.name}</h2>
+      <p class="lead">${ic.desc}</p>
+      <div class="panels">
+        <div class="panel">
+          <p class="micro">Capas adaptativas</p>
+          <div class="layers">${ico(ic, 150, { raw: true, vb: '0 0 108 108' })}${overlay}</div>
+          <div class="legend">108 dp de lienzo · recuadro: 72 visibles · rojo: zona segura de 66</div>
+        </div>
+        <div class="panel">
+          <p class="micro">Tamaños</p>
+          <div class="strip dk">${sizes.map(s => ico(ic, s)).join('')}</div>
+          <div class="strip lt">${sizes.map(s => ico(ic, s)).join('')}</div>
+        </div>
+        <div class="panel">
+          <p class="micro">Temático y notificación</p>
+          <div class="strip dk themed" style="--thbg:#2D3122;--thfg:#DDE5C3">${ico(ic, 64)}${ico(ic, 40)}</div>
+          <div class="strip lt themed" style="--thbg:#DCE5C6;--thfg:#36461A">${ico(ic, 64)}${ico(ic, 40)}</div>
+          <div class="sb themed notif" style="--thbg:#000;--thfg:#fff">09:41 ${ico(ic, 20, { raw: true, vb: '26 26 56 56' })}<span class="dotx"></span><span class="dotx"></span></div>
+        </div>
+      </div>`;
+  }
+
+  function select(id) {
+    state.sel = id;
+    cards.querySelectorAll('.card').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.id === id)));
+    renderDetail();
+  }
+
+  /* ---------- controls ---------- */
+  const bindSeg = (el, onPick, initial) => {
+    const pick = v => { el.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === v))); onPick(v); };
+    el.addEventListener('click', e => { const b = e.target.closest('button'); if (b) pick(b.dataset.v); });
+    pick(initial);
+  };
+  bindSeg(document.getElementById('maskSeg'), v => app.dataset.mask = v, 'squircle');
+  bindSeg(document.getElementById('themeSeg'), v => app.classList.toggle('themed', v === '1'), '0');
+
+  const accSw = document.getElementById('accSw');
+  accSw.innerHTML = ACCENTS.map(([name, hex]) => `<button class="sw" style="background:${hex}" data-hex="${hex}" aria-label="Acento ${name}" aria-pressed="false"></button>`).join('');
+  const pickAcc = hex => {
+    app.style.setProperty('--acc', hex);
+    accSw.querySelectorAll('.sw').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.hex === hex)));
+  };
+  accSw.addEventListener('click', e => { const b = e.target.closest('.sw'); if (b) pickAcc(b.dataset.hex); });
+  pickAcc('#D4FF3A');
+
+  select(state.sel);
+})();
+</script>
+</body>
+</html>

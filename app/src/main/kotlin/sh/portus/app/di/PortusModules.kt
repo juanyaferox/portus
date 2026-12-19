@@ -72,8 +72,8 @@ import sh.portus.ui.compose.viewmodel.TransfersViewModel
 import sh.portus.ui.compose.viewmodel.ViewerViewModel
 import java.util.UUID
 
-/** Application-wide scope for long-lived domain services (transfers, thumbnails). */
-private val APP_SCOPE = named("portus.appScope")
+/** Application-wide scope for long-lived domain services (transfers, thumbnails, launcher icon). */
+internal val APP_SCOPE = named("portus.appScope")
 
 /**
  * Swap point for SFTP engine:
