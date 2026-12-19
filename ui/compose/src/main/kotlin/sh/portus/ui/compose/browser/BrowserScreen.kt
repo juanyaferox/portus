@@ -889,14 +889,9 @@ private fun FileGrid(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
                 thumbnail = thumbnail,
                 thumbnailFromTop = item.kind == FileVisualKind.DOCUMENT,
                 header = if (state.showItemIndex) CellHeader.INDEX else CellHeader.DETAIL,
-                // Without numbers the top line says what matters at a glance: a file's size, a folder's date.
-                detail = listOfNotNull(
-                    if (item.isDirectory) {
-                        formatCompactDate(item.modifiedAtEpochMillis)
-                    } else {
-                        item.sizeFormatted.takeIf { state.showSize }
-                    }?.takeIf { it.isNotBlank() },
-                ),
+                // Without numbers the bottom line moves to the top: a folder's mode, a file's size,
+                // then the date when it fits (only the date when the other is turned off).
+                detail = fileMeta(item, state, withDate = true),
                 modifier = Modifier.animateItem(),
             )
         }
