@@ -13,6 +13,23 @@ data class SessionTabUi(
     val accentKey: String = "emerald",
 )
 
+/**
+ * Whether the open tab's server can be browsed. Anything but [Connected] lists nothing: a folder
+ * read before the connection dropped is never shown as if it were still there.
+ */
+sealed interface SessionLinkUi {
+    data object Connected : SessionLinkUi
+
+    /** Connecting, or reconnecting after the link dropped. */
+    data object Connecting : SessionLinkUi
+
+    /** The session was open and could not be reconnected, for [reason]. */
+    data class Lost(val reason: UiMessage) : SessionLinkUi
+
+    /** The connect never got through, for [reason]. */
+    data class Failed(val reason: UiMessage) : SessionLinkUi
+}
+
 data class BreadcrumbSegmentUi(
     val label: String,
     val fullPath: String,
@@ -151,8 +168,12 @@ data class BrowserState(
     val isRefreshing: Boolean = false,
     val isMutating: Boolean = false,
     val errorMessage: UiMessage? = null,
+    val link: SessionLinkUi = SessionLinkUi.Connected,
 ) {
     val hasActiveSession: Boolean get() = activeHostId != null
+
+    /** There is a tab and its server is connected: its folder can be shown and acted on. */
+    val canBrowse: Boolean get() = hasActiveSession && link == SessionLinkUi.Connected
     val selectedCount: Int get() = selectedPaths.size
     val canPasteHere: Boolean get() = clipboard != null && clipboard.sourceHostId == activeHostId
     val isAtDefaultPath: Boolean get() = currentPath == defaultPath
@@ -202,6 +223,9 @@ sealed interface BrowserIntent {
     data object NavigateUp : BrowserIntent
     data object NavigateToDefaultPath : BrowserIntent
     data object Refresh : BrowserIntent
+
+    /** Connect the open tab's server again, after its connection dropped or failed. */
+    data object Reconnect : BrowserIntent
 
     data class ClickItem(val path: String) : BrowserIntent
     data class LongPressItem(val path: String) : BrowserIntent

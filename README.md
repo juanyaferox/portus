@@ -20,11 +20,16 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * Múltiples pestañas de sesiones activas, *breadcrumbs* interactivos, filtro rápido, toggle `.dotfiles`, carpetas primero y ordenación por nombre/tamaño/fecha/extensión.
 * **Navegación predecible:**
   * Al abrir la app se intenta conectar en segundo plano: no cambia de pantalla ni avisa. El explorador ya tiene la sesión cuando entras.
+  * Conectar desde Servidores te deja en Servidores: la tarjeta pasa a «explorar» y es esa la que abre el explorador. Los accesos rápidos sí abren su carpeta directamente.
   * El «atrás» del sistema tiene al explorador como casa: desde Servidores o Ajustes lleva siempre al explorador.
   * En el explorador, el «atrás» del sistema vuelve a la carpeta abierta antes (también si la repites: X → Y → X vuelve a Y y luego a X), hasta la carpeta en la que empezó la sesión. Solo cuenta lo que llegó a abrirse.
   * La flecha junto a la ruta sube a la carpeta superior en la jerarquía, sin mirar el historial. En `/` se queda en su sitio, atenuada e inactiva, sin mensaje.
   * Para salir hacen falta dos «atrás»: el primero muestra «Vuelve a pulsar atrás para salir» sobre el dock durante 2 s, con cuatro píxeles que se apagan.
-* **Avisos discretos:** una sola cápsula sobre el dock, del ancho de su texto, con un punto de color (hecho, información, advertencia o error). Las confirmaciones se van solas a los 4 s y los errores se quedan hasta cerrarlos (✕ o un toque). Conectar a un servidor no muestra aviso: ya lo dice el explorador al abrirse.
+* **Avisos discretos:** una sola cápsula sobre el dock, del ancho de su texto, con un punto de color (hecho, información, advertencia o error). Las confirmaciones se van solas a los 4 s y los errores se quedan hasta cerrarlos (✕ o un toque). Conectar a un servidor no muestra aviso: ya lo dice su tarjeta.
+* **Conexión perdida:** al volver a la app se comprueba que cada sesión siga respondiendo, y mientras está en pantalla se mira cada 15 s si el enlace sigue vivo. Si se cortó pero el servidor sigue ahí, se reconecta sola y sin avisar. Si el servidor no responde (o estaba conectado al cerrar la app y al abrirla está caído):
+  * Su tarjeta muestra «conexión perdida» y el botón pasa a **reconectar** (↺).
+  * Sale el aviso «Se perdió la conexión con X», una sola vez por corte.
+  * El explorador no enseña la carpeta de antes: dice «conexión perdida», el motivo y un botón «Reconectar» que te deja en el explorador.
   * Selección múltiple con barra contextual inferior: **copiar, mover, renombrar, crear carpeta, borrar y editor visual `chmod` 3×3** sincronizado con octal y `rwxr-xr-x`.
 * **Sistema de diseño propio «Instrument»:** estética de instrumento de hardware, tipografía **Doto (matriz de puntos) + Instrument Sans + JetBrains Mono** embebida e iconografía vectorial sin emojis. Ver [MASTER.md](design-system/portus/MASTER.md).
 

@@ -21,6 +21,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -99,9 +100,11 @@ import sh.portus.presentation.browser.ChmodEditorUi
 import sh.portus.presentation.browser.ClipboardMode
 import sh.portus.presentation.browser.FileItemUi
 import sh.portus.presentation.browser.SelectionThumbnails
+import sh.portus.presentation.browser.SessionLinkUi
 import sh.portus.presentation.common.FileVisualKind
 import sh.portus.presentation.browser.HostPickUi
 import sh.portus.presentation.common.SortLabel
+import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.common.countLabel
 import sh.portus.presentation.transfers.TransfersIntent
 import sh.portus.presentation.transfers.TransfersState
@@ -145,7 +148,7 @@ fun BrowserScreen(
         return
     }
 
-    val shouldInterceptBack = state.selectionMode || state.searchOpen || state.canNavigateBack
+    val shouldInterceptBack = state.canBrowse && (state.selectionMode || state.searchOpen || state.canNavigateBack)
     BackHandler(enabled = shouldInterceptBack) {
         when {
             state.selectionMode -> onIntent(BrowserIntent.ClearSelection)
@@ -167,8 +170,8 @@ fun BrowserScreen(
                 onTransfersIntent = onTransfersIntent,
                 onPickFilesToUpload = onPickFilesToUpload,
             )
-            BrowserDirectoryHero(state = state, onIntent = onIntent)
-            PortusAppear(visible = state.searchOpen) {
+            if (state.canBrowse) BrowserDirectoryHero(state = state, onIntent = onIntent)
+            PortusAppear(visible = state.canBrowse && state.searchOpen) {
                 InlineSearchBar(
                     query = state.searchQuery,
                     onQueryChange = { onIntent(BrowserIntent.UpdateSearchQuery(it)) },
@@ -181,73 +184,32 @@ fun BrowserScreen(
             PortusAppear(value = transfers.pendingShare) { pending ->
                 PendingShareBanner(
                     pending = pending,
-                    destinationLabel = "${state.activeHostName ?: ""}:${state.currentPath}",
+                    destinationLabel = if (state.canBrowse) "${state.activeHostName ?: ""}:${state.currentPath}" else null,
                     isBusy = transfers.isPlanningUpload,
-                    onUploadHere = {
-                        val host = state.activeHostId ?: return@PendingShareBanner
-                        onTransfersIntent(TransfersIntent.UploadStagedHere(host, state.currentPath))
+                    onUploadHere = if (state.canBrowse) {
+                        {
+                            val host = state.activeHostId
+                            if (host != null) onTransfersIntent(TransfersIntent.UploadStagedHere(host, state.currentPath))
+                        }
+                    } else {
+                        null
                     },
                     onDiscard = { onTransfersIntent(TransfersIntent.DiscardStagedFiles) },
                 )
             }
-            InstrumentControlStrip(state = state, onIntent = onIntent)
+            if (state.canBrowse) InstrumentControlStrip(state = state, onIntent = onIntent)
         }
 
-        // Clipboard paste banner
-        PortusAppear(value = state.clipboard?.takeIf { state.canPasteHere }) { clip ->
-            run {
-                val verb = if (clip.mode == ClipboardMode.MOVE) "mover" else "copiar"
-                PortusActionBanner(
-                    text = "${countLabel(clip.paths.size, "elemento", "elementos")} para $verb aquí",
-                    leading = if (clip.mode == ClipboardMode.MOVE) PortusIcons.ArrowRight else PortusIcons.Copy,
-                ) {
-                    TextButton(onClick = { onIntent(BrowserIntent.CancelClipboard) }) {
-                        Text("Cancelar", color = colors.textMuted, fontSize = 12.sp)
-                    }
-                    PortusMiniPill(
-                        label = "Pegar",
-                        active = true,
-                        onClick = { if (!state.isMutating) onIntent(BrowserIntent.PasteClipboard) },
-                    )
-                }
-            }
-        }
-
-        // File list (columns == 1) or grid (columns >= 2), with pinch-to-zoom between modes
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .pinchGridColumns(
-                    onZoomIn = { onIntent(BrowserIntent.PinchZoomIn) },
-                    onZoomOut = { onIntent(BrowserIntent.PinchZoomOut) },
-                ),
-        ) {
-            PullToRefreshBox(
-                isRefreshing = state.isRefreshing,
-                onRefresh = { onIntent(BrowserIntent.Refresh) },
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                // A new folder slides in from the side it was reached from; a new layout fades in place.
-                PortusScreenSwitch(
-                    targetState = state,
-                    contentKey = { it.currentPath to (it.gridColumns <= 1) },
-                    direction = { from, to -> to.currentPath.depth().compareTo(from.currentPath.depth()) },
-                    label = "folder",
-                    modifier = Modifier.fillMaxSize(),
-                ) { shown ->
-                    when {
-                        shown.isLoading && shown.items.isEmpty() -> {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(color = colors.accent)
-                            }
-                        }
-                        shown.items.isEmpty() -> EmptyFolder(state = shown, onIntent = onIntent)
-                        shown.gridColumns <= 1 -> InstrumentFileList(state = shown, onIntent = onIntent)
-                        else -> FileGrid(state = shown, onIntent = onIntent)
-                    }
-                }
-            }
+        if (state.canBrowse) {
+            BrowserFolderBody(state = state, onIntent = onIntent)
+        } else {
+            // No connection: nothing of the folder seen before, only what happened and the way back.
+            SessionOfflineState(
+                hostName = state.activeHostName.orEmpty(),
+                link = state.link,
+                onReconnect = { onIntent(BrowserIntent.Reconnect) },
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 
@@ -295,6 +257,69 @@ fun BrowserScreen(
 
     state.dialog?.let { dialog ->
         BrowserActionDialog(dialog = dialog, onIntent = onIntent)
+    }
+}
+
+/** The open folder: the paste banner and the list or grid. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ColumnScope.BrowserFolderBody(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
+    val colors = PortusThemeTokens.colors
+    // Clipboard paste banner
+    PortusAppear(value = state.clipboard?.takeIf { state.canPasteHere }) { clip ->
+        run {
+            val verb = if (clip.mode == ClipboardMode.MOVE) "mover" else "copiar"
+            PortusActionBanner(
+                text = "${countLabel(clip.paths.size, "elemento", "elementos")} para $verb aquí",
+                leading = if (clip.mode == ClipboardMode.MOVE) PortusIcons.ArrowRight else PortusIcons.Copy,
+            ) {
+                TextButton(onClick = { onIntent(BrowserIntent.CancelClipboard) }) {
+                    Text("Cancelar", color = colors.textMuted, fontSize = 12.sp)
+                }
+                PortusMiniPill(
+                    label = "Pegar",
+                    active = true,
+                    onClick = { if (!state.isMutating) onIntent(BrowserIntent.PasteClipboard) },
+                )
+            }
+        }
+    }
+
+    // File list (columns == 1) or grid (columns >= 2), with pinch-to-zoom between modes
+    Box(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth()
+            .pinchGridColumns(
+                onZoomIn = { onIntent(BrowserIntent.PinchZoomIn) },
+                onZoomOut = { onIntent(BrowserIntent.PinchZoomOut) },
+            ),
+    ) {
+        PullToRefreshBox(
+            isRefreshing = state.isRefreshing,
+            onRefresh = { onIntent(BrowserIntent.Refresh) },
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            // A new folder slides in from the side it was reached from; a new layout fades in place.
+            PortusScreenSwitch(
+                targetState = state,
+                contentKey = { it.currentPath to (it.gridColumns <= 1) },
+                direction = { from, to -> to.currentPath.depth().compareTo(from.currentPath.depth()) },
+                label = "folder",
+                modifier = Modifier.fillMaxSize(),
+            ) { shown ->
+                when {
+                    shown.isLoading && shown.items.isEmpty() -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = colors.accent)
+                        }
+                    }
+                    shown.items.isEmpty() -> EmptyFolder(state = shown, onIntent = onIntent)
+                    shown.gridColumns <= 1 -> InstrumentFileList(state = shown, onIntent = onIntent)
+                    else -> FileGrid(state = shown, onIntent = onIntent)
+                }
+            }
+        }
     }
 }
 
@@ -377,13 +402,15 @@ private fun BrowserTopBar(
                     onClick = { onTransfersIntent(TransfersIntent.OpenSheet) },
                 )
             }
-            PortusCircleButton(
-                icon = PortusIcons.Search,
-                contentDescription = "Buscar",
-                containerColor = if (state.searchOpen) colors.accent else colors.surface,
-                contentColor = if (state.searchOpen) colors.onAccent else colors.textPrimary,
-                onClick = { onIntent(BrowserIntent.ToggleSearch) },
-            )
+            if (state.canBrowse) {
+                PortusCircleButton(
+                    icon = PortusIcons.Search,
+                    contentDescription = "Buscar",
+                    containerColor = if (state.searchOpen) colors.accent else colors.surface,
+                    contentColor = if (state.searchOpen) colors.onAccent else colors.textPrimary,
+                    onClick = { onIntent(BrowserIntent.ToggleSearch) },
+                )
+            }
             Box {
                 PortusCircleButton(
                     icon = PortusIcons.MoreHorizontal,
@@ -394,32 +421,12 @@ private fun BrowserTopBar(
                     expanded = moreOpen,
                     onDismissRequest = { moreOpen = false },
                 ) {
-                    BrowserMenuAction("Nueva carpeta", PortusIcons.FolderPlus) {
-                        moreOpen = false
-                        onIntent(BrowserIntent.OpenCreateFolder)
-                    }
-                    BrowserMenuAction("Subir archivos", PortusIcons.Upload) {
-                        moreOpen = false
-                        onPickFilesToUpload()
-                    }
-                    BrowserMenuAction("Accesos rápidos", PortusIcons.Bookmark) {
-                        moreOpen = false
-                        onIntent(BrowserIntent.OpenBookmarks)
-                    }
-                    BrowserMenuAction("Ir a ruta…", PortusIcons.Edit) {
-                        moreOpen = false
-                        onIntent(BrowserIntent.OpenEditPath)
-                    }
-                    if (!state.isAtDefaultPath) {
-                        BrowserMenuAction("Ruta inicial", PortusIcons.Home) {
-                            moreOpen = false
-                            onIntent(BrowserIntent.NavigateToDefaultPath)
-                        }
-                    }
-                    BrowserMenuAction("Selección múltiple", PortusIcons.CheckSquare) {
-                        moreOpen = false
-                        onIntent(BrowserIntent.ToggleSelectionMode)
-                    }
+                    if (state.canBrowse) BrowserFolderMenuActions(
+                        state = state,
+                        onIntent = onIntent,
+                        onPickFilesToUpload = onPickFilesToUpload,
+                        onClose = { moreOpen = false },
+                    )
                     BrowserMenuAction("Sesiones y servidores", PortusIcons.Server) {
                         moreOpen = false
                         onIntent(BrowserIntent.OpenHostPicker)
@@ -439,6 +446,42 @@ private fun BrowserTopBar(
                 }
             }
         }
+    }
+}
+
+/** What the "more" menu offers for the folder on screen (only while connected). */
+@Composable
+private fun BrowserFolderMenuActions(
+    state: BrowserState,
+    onIntent: (BrowserIntent) -> Unit,
+    onPickFilesToUpload: () -> Unit,
+    onClose: () -> Unit,
+) {
+    BrowserMenuAction("Nueva carpeta", PortusIcons.FolderPlus) {
+        onClose()
+        onIntent(BrowserIntent.OpenCreateFolder)
+    }
+    BrowserMenuAction("Subir archivos", PortusIcons.Upload) {
+        onClose()
+        onPickFilesToUpload()
+    }
+    BrowserMenuAction("Accesos rápidos", PortusIcons.Bookmark) {
+        onClose()
+        onIntent(BrowserIntent.OpenBookmarks)
+    }
+    BrowserMenuAction("Ir a ruta…", PortusIcons.Edit) {
+        onClose()
+        onIntent(BrowserIntent.OpenEditPath)
+    }
+    if (!state.isAtDefaultPath) {
+        BrowserMenuAction("Ruta inicial", PortusIcons.Home) {
+            onClose()
+            onIntent(BrowserIntent.NavigateToDefaultPath)
+        }
+    }
+    BrowserMenuAction("Selección múltiple", PortusIcons.CheckSquare) {
+        onClose()
+        onIntent(BrowserIntent.ToggleSelectionMode)
     }
 }
 
@@ -1510,6 +1553,73 @@ private fun NoSessionEmptyState(
             onClick = onGoToHosts,
         )
     }
+}
+
+/**
+ * The open tab's server is not connected: the explorer says what happened instead of showing the
+ * folder it read before, and offers the way back (reconnecting keeps the user here).
+ */
+@Composable
+private fun SessionOfflineState(
+    hostName: String,
+    link: SessionLinkUi,
+    onReconnect: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = PortusThemeTokens.colors
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 28.dp)
+            .padding(bottom = 84.dp),
+    ) {
+        when (link) {
+            SessionLinkUi.Connecting -> {
+                CircularProgressIndicator(color = colors.accent, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
+                Spacer(Modifier.height(16.dp))
+                PortusMicroLabel(text = "conectando con $hostName")
+            }
+            is SessionLinkUi.Lost -> OfflineNotice(lost = true, hostName = hostName, reason = link.reason, onReconnect = onReconnect)
+            is SessionLinkUi.Failed -> OfflineNotice(lost = false, hostName = hostName, reason = link.reason, onReconnect = onReconnect)
+            SessionLinkUi.Connected -> Unit
+        }
+    }
+}
+
+/** Why the tab has no connection ([lost]: it had one) and the button to get it back. */
+@Composable
+private fun OfflineNotice(lost: Boolean, hostName: String, reason: UiMessage, onReconnect: () -> Unit) {
+    val colors = PortusThemeTokens.colors
+    val tone = if (lost) colors.warn else colors.textDim
+    Icon(imageVector = PortusIcons.CloudOff, contentDescription = null, tint = tone, modifier = Modifier.size(36.dp))
+    Spacer(Modifier.height(12.dp))
+    PortusMicroLabel(text = if (lost) "conexión perdida" else "sin conexión", color = tone)
+    Spacer(Modifier.height(14.dp))
+    Text(
+        text = if (lost) "Se perdió la conexión con $hostName y no se pudo recuperar." else "No se pudo conectar con $hostName.",
+        fontFamily = InstrumentSansFamily,
+        fontSize = 14.5.sp,
+        color = colors.textPrimary,
+        textAlign = TextAlign.Center,
+    )
+    Spacer(Modifier.height(6.dp))
+    Text(
+        text = reason.toSpanishText(),
+        fontFamily = InstrumentSansFamily,
+        fontSize = 13.sp,
+        color = colors.textMuted,
+        textAlign = TextAlign.Center,
+    )
+    Spacer(Modifier.height(22.dp))
+    PortusPillButton(
+        label = if (lost) "Reconectar" else "Conectar",
+        icon = if (lost) PortusIcons.RotateCcw else PortusIcons.ArrowRight,
+        containerColor = colors.accent,
+        contentColor = colors.onAccent,
+        onClick = onReconnect,
+    )
 }
 
 /**

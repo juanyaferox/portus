@@ -23,6 +23,8 @@ data class HostCardUi(
     val initialPath: String?,
     val bookmarks: List<BookmarkChipUi>,
     val lastConnectedAtEpochMillis: Long? = null,
+    /** Its session dropped and reconnecting failed: the card offers to reconnect. */
+    val connectionLost: Boolean = false,
 )
 
 data class HostEditorFormUi(
@@ -76,11 +78,23 @@ sealed interface HostsIntent {
     data class UpdateAccentKey(val value: String) : HostsIntent
     data class SaveEditor(val connectAfterSave: Boolean = true) : HostsIntent
 
-    data class Connect(val hostId: String, val targetPath: String? = null) : HostsIntent
+    /**
+     * Connects [hostId]. A bare connect stays on Servers, where the card turns into "explorar";
+     * [openExplorer] lands on the explorer once connected (a bookmark, the explorer's own host
+     * picker or its reconnect button). A host already connected always opens the explorer.
+     */
+    data class Connect(
+        val hostId: String,
+        val targetPath: String? = null,
+        val openExplorer: Boolean = targetPath != null,
+    ) : HostsIntent
     data class Disconnect(val hostId: String) : HostsIntent
     data object ConfirmDisconnect : HostsIntent
     data object DismissDisconnect : HostsIntent
     data object AutoConnectOnLaunch : HostsIntent
+
+    /** The app is on screen: check the open sessions still reach their servers (fully with [roundTrip]). */
+    data class CheckConnections(val roundTrip: Boolean) : HostsIntent
     data object AcceptTofuAndConnect : HostsIntent
     data object DismissTofu : HostsIntent
 

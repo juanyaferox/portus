@@ -164,7 +164,11 @@ fun HostsScreen(
                         host = host,
                         onConnect = { onIntent(HostsIntent.Connect(host.id)) },
                         onEdit = { onIntent(HostsIntent.OpenEditHost(host.id)) },
-                        onDisconnect = if (host.isConnected) ({ onIntent(HostsIntent.Disconnect(host.id)) }) else null,
+                        onDisconnect = if (host.isConnected || host.connectionLost) {
+                            { onIntent(HostsIntent.Disconnect(host.id)) }
+                        } else {
+                            null
+                        },
                         onDelete = { onIntent(HostsIntent.RequestDeleteHost(host.id)) },
                         modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp),
                     )
@@ -337,6 +341,7 @@ private fun HostModuleWidget(
     val statusLabel = when {
         host.isConnected -> "conectado"
         host.isConnecting -> "conectando"
+        host.connectionLost -> "conexión perdida"
         else -> "sin conexión"
     }
     val nameFontSize = when {
@@ -369,13 +374,17 @@ private fun HostModuleWidget(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     PortusSignalDot(
-                        active = host.isConnected || host.isConnecting,
-                        activeColor = hostSignal,
+                        active = host.isConnected || host.isConnecting || host.connectionLost,
+                        activeColor = if (host.connectionLost && !host.isConnecting) colors.warn else hostSignal,
                         size = 8.dp,
                     )
                     PortusMicroLabel(
                         text = statusLabel,
-                        color = if (host.isConnected) hostSignal else colors.textDim,
+                        color = when {
+                            host.isConnected -> hostSignal
+                            host.connectionLost && !host.isConnecting -> colors.warn
+                            else -> colors.textDim
+                        },
                     )
                     Spacer(Modifier.width(4.dp))
                     Box {
@@ -468,8 +477,16 @@ private fun HostModuleWidget(
                             )
                         } else {
                             Icon(
-                                imageVector = if (host.isConnected) PortusIcons.ArrowUpRight else PortusIcons.ArrowRight,
-                                contentDescription = if (host.isConnected) "Explorar ${host.name}" else "Conectar a ${host.name}",
+                                imageVector = when {
+                                    host.isConnected -> PortusIcons.ArrowUpRight
+                                    host.connectionLost -> PortusIcons.RotateCcw
+                                    else -> PortusIcons.ArrowRight
+                                },
+                                contentDescription = when {
+                                    host.isConnected -> "Explorar ${host.name}"
+                                    host.connectionLost -> "Reconectar a ${host.name}"
+                                    else -> "Conectar a ${host.name}"
+                                },
                                 tint = knobInk,
                                 modifier = Modifier.size(28.dp),
                             )
@@ -481,6 +498,7 @@ private fun HostModuleWidget(
                     text = when {
                         host.isConnecting -> "conectando"
                         host.isConnected -> "explorar"
+                        host.connectionLost -> "reconectar"
                         else -> "conectar"
                     },
                     color = when {

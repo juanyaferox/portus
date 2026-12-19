@@ -25,10 +25,12 @@ import sh.portus.domain.contract.FakeSftpSession
 import sh.portus.domain.contract.SequentialIdGenerator
 import sh.portus.domain.contract.TestDispatcherProvider
 import sh.portus.domain.model.HostAddress
+import sh.portus.domain.model.HostId
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.SaveHostRequest
 import sh.portus.domain.port.outbound.HostReachabilityProbe
@@ -43,10 +45,12 @@ import sh.portus.presentation.browser.BrowserEffect
 import sh.portus.presentation.browser.BrowserIntent
 import sh.portus.presentation.browser.BrowserStore
 import sh.portus.presentation.browser.ClipboardMode
+import sh.portus.presentation.browser.SessionLinkUi
 import sh.portus.presentation.browser.ViewerRequest
 import sh.portus.presentation.transfers.TransferStatusUi
 import sh.portus.presentation.transfers.TransfersIntent
 import sh.portus.presentation.transfers.TransfersStore
+import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.ThemeVariant
 import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.hosts.HostsEffect
@@ -450,11 +454,22 @@ class PresentationStoresTest {
         assertTrue(effects.none { it is HostsEffect.ShowMessage }, "launch connect must not announce itself: $effects")
     }
 
-    /** A connect the user asked for lands on the explorer, which says it all: no toast on top. */
-    private fun assertConnectOpensTheExplorerQuietly(effects: List<HostsEffect>, hostId: String) {
-        assertTrue(effects.any { it is HostsEffect.NavigateToBrowser && it.hostId == hostId }, "goes to the explorer: $effects")
+    /** A successful connect is never announced; [opensExplorer] says whether it also lands on the explorer. */
+    private fun assertQuietConnect(effects: List<HostsEffect>, hostId: String, opensExplorer: Boolean) {
+        val opened = effects.any { it is HostsEffect.NavigateToBrowser && it.hostId == hostId }
+        assertEquals(opensExplorer, opened, "lands on the explorer: $effects")
         assertTrue(effects.none { it is HostsEffect.ShowMessage }, "a successful connect needs no toast: $effects")
     }
+
+    /** Everything [flow] emits from now on, collected in the stores' scope. */
+    private fun <T> Harness.record(flow: kotlinx.coroutines.flow.Flow<T>): MutableList<T> {
+        val seen = mutableListOf<T>()
+        storeScope.launch { flow.collect { seen += it } }
+        storeScope.advanceUntilIdle()
+        return seen
+    }
+
+    private fun Harness.card(hostId: String) = hostsStore.state.value.hosts.single { it.id == hostId }
 
     private suspend fun Harness.saveNas(): String = (manageHosts.saveHost(
         SaveHostRequest(
@@ -468,27 +483,54 @@ class PresentationStoresTest {
     ) as sh.portus.domain.model.DomainResult.Success).value.id.value
 
     @Test
-    fun `Connecting by hand opens the explorer without announcing it`() = runTest {
+    fun `Connecting by hand stays on Servers, and the connected card then opens the explorer`() = runTest {
         val h = Harness(this)
         try {
             val id = h.saveNas()
             h.knownHosts.trust(KnownHost("10.8.0.10", 22, h.engine.serverFingerprint, 1L))
             h.storeScope.advanceUntilIdle()
-            val effects = mutableListOf<HostsEffect>()
-            val job = h.storeScope.launch { h.hostsStore.effects.collect { effects += it } }
+            val effects = h.record(h.hostsStore.effects)
 
             h.hostsStore.dispatch(HostsIntent.Connect(id))
             h.storeScope.advanceUntilIdle()
+            assertQuietConnect(effects, id, opensExplorer = false)
+            assertTrue(h.card(id).isConnected, "the card now says explorar")
+            assertEquals("/srv", h.browserStore.state.value.currentPath, "the explorer has the session ready")
 
-            assertConnectOpensTheExplorerQuietly(effects, id)
-            job.cancel()
+            effects.clear()
+            h.hostsStore.dispatch(HostsIntent.Connect(id))
+            h.storeScope.advanceUntilIdle()
+            assertQuietConnect(effects, id, opensExplorer = true)
         } finally {
             h.close()
         }
     }
 
     @Test
-    fun `Trusting a new host key connects without announcing it`() = runTest {
+    fun `A bookmark, or the explorer asking, connects and opens the explorer`() = runTest {
+        val h = Harness(this)
+        try {
+            val id = h.saveNas()
+            h.knownHosts.trust(KnownHost("10.8.0.10", 22, h.engine.serverFingerprint, 1L))
+            h.storeScope.advanceUntilIdle()
+            val effects = h.record(h.hostsStore.effects)
+
+            h.hostsStore.dispatch(HostsIntent.Connect(id, "/srv/conf.d"))
+            h.storeScope.advanceUntilIdle()
+            assertQuietConnect(effects, id, opensExplorer = true)
+
+            h.manageSessions.disconnect(HostId(id))
+            effects.clear()
+            h.hostsStore.dispatch(HostsIntent.Connect(id, openExplorer = true))
+            h.storeScope.advanceUntilIdle()
+            assertQuietConnect(effects, id, opensExplorer = true)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Trusting a new host key connects without announcing it or leaving Servers`() = runTest {
         val h = Harness(this)
         try {
             val id = h.saveNas()
@@ -502,7 +544,8 @@ class PresentationStoresTest {
             h.hostsStore.dispatch(HostsIntent.AcceptTofuAndConnect)
             h.storeScope.advanceUntilIdle()
 
-            assertConnectOpensTheExplorerQuietly(effects, id)
+            assertQuietConnect(effects, id, opensExplorer = false)
+            assertTrue(h.card(id).isConnected)
             job.cancel()
         } finally {
             h.close()
@@ -528,6 +571,119 @@ class PresentationStoresTest {
         h.storeScope.advanceUntilIdle()
         assertEquals("/srv", h.browserStore.state.value.currentPath)
         return h
+    }
+
+    /** The connected session's server stops answering and can not be reached again. */
+    private fun Harness.serverGoesDown() {
+        engine.lastSession!!.failNextWith = SftpError.Disconnected("connection reset")
+        engine.reachable = false
+    }
+
+    @Test
+    fun `A server that went down while the app was away - the card offers to reconnect, a toast says so, the explorer drops its folder`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            val id = h.browserStore.state.value.activeHostId!!
+            assertTrue(h.browserStore.state.value.items.isNotEmpty())
+            val hostEffects = h.record(h.hostsStore.effects)
+            val browserEffects = h.record(h.browserStore.effects)
+
+            h.serverGoesDown()
+            h.hostsStore.dispatch(HostsIntent.CheckConnections(roundTrip = true))
+            h.storeScope.advanceUntilIdle()
+
+            assertTrue(h.card(id).connectionLost, "the card offers to reconnect")
+            assertFalse(h.card(id).isConnected)
+            assertEquals(listOf<HostsEffect>(HostsEffect.ShowMessage(UiMessage.ConnectionLost("nas"))), hostEffects)
+            val browser = h.browserStore.state.value
+            assertTrue(browser.link is SessionLinkUi.Lost, "the explorer knows: ${browser.link}")
+            assertFalse(browser.canBrowse)
+            assertTrue(browser.items.isEmpty(), "nothing stale is listed: ${browser.items.map { it.fullName }}")
+            assertTrue(browser.breadcrumbs.isEmpty())
+            assertTrue(browserEffects.none { it is BrowserEffect.ShowMessage }, "one toast is enough: $browserEffects")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Reconnecting while lost reports why it failed, and once the server is back the explorer lists again`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            val id = h.browserStore.state.value.activeHostId!!
+            h.serverGoesDown()
+            h.hostsStore.dispatch(HostsIntent.CheckConnections(roundTrip = true))
+            h.storeScope.advanceUntilIdle()
+            val hostEffects = h.record(h.hostsStore.effects)
+            val browserEffects = h.record(h.browserStore.effects)
+
+            h.hostsStore.dispatch(HostsIntent.Connect(id))
+            h.storeScope.advanceUntilIdle()
+            val message = (hostEffects.single() as HostsEffect.ShowMessage).message
+            assertEquals(ErrorKind.UNREACHABLE, (message as UiMessage.ConnectionError).kind, "not a second loss: $hostEffects")
+            assertTrue(h.card(id).connectionLost)
+
+            h.engine.reachable = true
+            hostEffects.clear()
+            h.browserStore.dispatch(BrowserIntent.Reconnect)
+            h.storeScope.advanceUntilIdle()
+            assertEquals(listOf<BrowserEffect>(BrowserEffect.ConnectHost(id)), browserEffects)
+            // What the app root does with ConnectHost.
+            h.hostsStore.dispatch(HostsIntent.Connect(id, openExplorer = true))
+            h.storeScope.advanceUntilIdle()
+
+            assertQuietConnect(hostEffects, id, opensExplorer = true)
+            assertFalse(h.card(id).connectionLost)
+            assertEquals(SessionLinkUi.Connected, h.browserStore.state.value.link)
+            assertTrue(h.browserStore.state.value.items.isNotEmpty(), "the folder is listed again")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `The launch connect to a server used before that is down offers to reconnect, says so and stays on Servers`() = runTest {
+        val h = Harness(this)
+        try {
+            val id = h.saveNas()
+            h.knownHosts.trust(KnownHost("10.8.0.10", 22, h.engine.serverFingerprint, 1L))
+            // Connected last time the app ran.
+            h.manageSessions.connect(HostId(id))
+            h.manageSessions.disconnect(HostId(id))
+            h.storeScope.advanceUntilIdle()
+            val effects = h.record(h.hostsStore.effects)
+
+            h.engine.reachable = false
+            h.hostsStore.dispatch(HostsIntent.AutoConnectOnLaunch)
+            h.storeScope.advanceUntilIdle()
+
+            assertEquals(listOf<HostsEffect>(HostsEffect.ShowMessage(UiMessage.ConnectionLost("nas"))), effects)
+            assertTrue(h.card(id).connectionLost)
+            assertTrue(h.browserStore.state.value.link is SessionLinkUi.Lost)
+            assertTrue(h.browserStore.state.value.items.isEmpty())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `The launch connect to a server never connected that is off stays quiet`() = runTest {
+        val h = Harness(this)
+        try {
+            val id = h.saveNas()
+            h.knownHosts.trust(KnownHost("10.8.0.10", 22, h.engine.serverFingerprint, 1L))
+            h.storeScope.advanceUntilIdle()
+            val effects = h.record(h.hostsStore.effects)
+
+            h.engine.reachable = false
+            h.hostsStore.dispatch(HostsIntent.AutoConnectOnLaunch)
+            h.storeScope.advanceUntilIdle()
+
+            assertTrue(effects.isEmpty(), "no news: $effects")
+            assertFalse(h.card(id).connectionLost)
+        } finally {
+            h.close()
+        }
     }
 
     private fun Harness.go(intent: BrowserIntent): String {

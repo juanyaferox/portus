@@ -1,6 +1,7 @@
 package sh.portus.domain.contract
 
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -329,6 +330,9 @@ class FakeSftpSession(
     val fileContents: LinkedHashMap<RemotePath, ByteArray> get() = fs.contents
     var failNextWith: SftpError? = null
 
+    /** The link died without a word: requests get no reply (they hang until cancelled). */
+    var stalled: Boolean = false
+
     private var alive: Boolean = true
     override val isAlive: Boolean get() = alive
 
@@ -500,6 +504,7 @@ class FakeSftpSession(
     }
 
     override suspend fun realPath(path: RemotePath): DomainResult<RemotePath, SftpError> {
+        if (stalled) awaitCancellation()
         checkFailure()?.let { return DomainResult.err(it) }
         val node = nodes[path] ?: return DomainResult.err(SftpError.NotFound(path))
         return if (node is RemoteNode.Symlink) {
@@ -641,12 +646,16 @@ class FakeSftpEngine(
     var connectCalls: Int = 0
     var lastSession: FakeSftpSession? = null
 
+    /** False while the server is down (or the VPN off): every connect fails as unreachable. */
+    var reachable: Boolean = true
+
     override suspend fun connect(
         target: ConnectionTarget,
         credentials: ResolvedCredentials,
         hostKeyVerifier: HostKeyVerifier,
     ): DomainResult<SftpSession, SftpError> {
         connectCalls++
+        if (!reachable) return DomainResult.err(SftpError.Unreachable(target.address.normalizedHost, target.address.port))
         when (val verify = hostKeyVerifier.verify(target.address.normalizedHost, target.address.port, serverFingerprint)) {
             HostKeyVerificationResult.Trusted -> Unit
             is HostKeyVerificationResult.Unknown -> {

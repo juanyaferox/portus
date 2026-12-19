@@ -168,6 +168,15 @@ class ManageSessionsService(
 
     override suspend fun findAutoConnectHost(probeTimeoutMillis: Long): HostProfile? =
         coordinator.findAutoConnectHost(probeTimeoutMillis)
+
+    override suspend fun restore(
+        hostId: HostId,
+        targetPath: RemotePath?,
+    ): DomainResult<ActiveSessionInfo, SftpError> = coordinator.connect(hostId, targetPath, restoring = true)
+
+    override suspend fun checkSessions(roundTrip: Boolean) = coordinator.checkSessions(roundTrip)
+
+    override fun observeConnectionLosses(): Flow<ActiveSessionInfo> = coordinator.connectionLosses
 }
 
 class BrowseRemoteService(

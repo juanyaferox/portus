@@ -79,6 +79,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import org.koin.androidx.compose.koinViewModel
@@ -122,6 +124,9 @@ import sh.portus.ui.compose.viewmodel.LockViewModel
 import sh.portus.ui.compose.viewmodel.SettingsViewModel
 import sh.portus.ui.compose.viewmodel.TransfersViewModel
 import sh.portus.ui.compose.viewmodel.ViewerViewModel
+
+/** How often, while the app is on screen, the open sessions' links are looked at. */
+private const val CONNECTION_WATCH_MILLIS = 15_000L
 
 private enum class PortusTab(
     val label: String,
@@ -262,12 +267,24 @@ fun PortusAppRoot(
         hostsViewModel.dispatch(HostsIntent.AutoConnectOnLaunch)
     }
 
+    // The servers may go down while nobody looks: each time the app comes back they must answer,
+    // and while it is on screen what the links already know is looked at now and then (free).
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            hostsViewModel.dispatch(HostsIntent.CheckConnections(roundTrip = true))
+            while (true) {
+                delay(CONNECTION_WATCH_MILLIS)
+                hostsViewModel.dispatch(HostsIntent.CheckConnections(roundTrip = false))
+            }
+        }
+    }
+
     LaunchedEffect(incomingShares) {
         incomingShares.collect { refs ->
             if (refs.isEmpty()) return@collect
             transfersViewModel.dispatch(TransfersIntent.StageSharedFiles(refs))
             viewerViewModel.dispatch(ViewerIntent.Close)
-            activeTab = if (latestBrowser.hasActiveSession) PortusTab.BROWSER else PortusTab.HOSTS
+            activeTab = if (latestBrowser.canBrowse) PortusTab.BROWSER else PortusTab.HOSTS
         }
     }
 
@@ -300,7 +317,7 @@ fun PortusAppRoot(
                         ViewerIntent.OpenPdf(request.hostId, request.remotePath, request.fileName, request.sizeBytes),
                     )
                 }
-                is BrowserEffect.ConnectHost -> hostsViewModel.dispatch(HostsIntent.Connect(effect.hostId))
+                is BrowserEffect.ConnectHost -> hostsViewModel.dispatch(HostsIntent.Connect(effect.hostId, openExplorer = true))
                 is BrowserEffect.CopyToClipboard -> platform.copyToClipboard(effect.label, effect.text)
             }
         }
@@ -342,7 +359,7 @@ fun PortusAppRoot(
     PortusTheme(style = themeStyle, accent = accent) {
         val colors = PortusThemeTokens.colors
         val inSelection = activeTab == PortusTab.BROWSER && browserState.selectionMode
-        val showUploadOrb = activeTab == PortusTab.BROWSER && browserState.hasActiveSession && !inSelection
+        val showUploadOrb = activeTab == PortusTab.BROWSER && browserState.canBrowse && !inSelection
 
         // The palette's canvas also paints the window, so a light palette opens without a dark flash.
         val view = LocalView.current

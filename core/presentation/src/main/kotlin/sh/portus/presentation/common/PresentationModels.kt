@@ -85,6 +85,9 @@ sealed interface UiMessage {
     data class BookmarkAdded(val label: String) : UiMessage
     data class BookmarkRemoved(val label: String) : UiMessage
     data class Disconnected(val hostName: String) : UiMessage
+
+    /** A session that was open dropped and could not be reconnected (the server went down, the VPN...). */
+    data class ConnectionLost(val hostName: String) : UiMessage
     data class FolderCreated(val name: String) : UiMessage
     data class Renamed(val oldName: String, val newName: String) : UiMessage
     data class Deleted(val count: Int) : UiMessage
@@ -116,4 +119,6 @@ data class TofuPromptUi(
     val expectedSha256: String? = null,
     val isKeyChanged: Boolean = false,
     val pendingTargetPath: String? = null,
+    /** Whether trusting it lands on the explorer (as the connect that asked for it would have). */
+    val opensExplorer: Boolean = false,
 )

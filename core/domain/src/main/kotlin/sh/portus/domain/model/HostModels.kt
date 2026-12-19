@@ -99,7 +99,11 @@ data class ConnectionTarget(
 sealed interface SessionStatus {
     data object Connecting : SessionStatus
     data object Connected : SessionStatus
-    data object Disconnected : SessionStatus
+
+    /** The session was open (or was being picked up at launch) and could not be reconnected. */
+    data class Lost(val error: SftpError) : SessionStatus
+
+    /** A connect that never got through (wrong password, unknown host key...). */
     data class Failed(val error: SftpError) : SessionStatus
 }
 

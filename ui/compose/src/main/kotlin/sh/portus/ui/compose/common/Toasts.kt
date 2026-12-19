@@ -76,6 +76,7 @@ fun UiMessage.toastTone(): ToastTone = when (this) {
         else -> ToastTone.ERROR
     }
     is UiMessage.ValidationError -> ToastTone.ERROR
+    is UiMessage.ConnectionLost,
     is UiMessage.NoViewerApp,
     is UiMessage.UploadsSkipped,
     UiMessage.NothingSelectedToUpload,

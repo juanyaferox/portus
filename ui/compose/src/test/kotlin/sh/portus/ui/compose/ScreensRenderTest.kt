@@ -77,12 +77,14 @@ import sh.portus.designsystem.compose.theme.PortusThemeTokens
 import sh.portus.presentation.browser.BreadcrumbSegmentUi
 import sh.portus.presentation.browser.BrowserState
 import sh.portus.presentation.browser.FileItemUi
+import sh.portus.presentation.browser.SessionLinkUi
 import sh.portus.presentation.browser.SessionTabUi
 import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.FileVisualKind
 import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.hosts.BookmarkChipUi
 import sh.portus.presentation.hosts.HostCardUi
+import sh.portus.presentation.hosts.HostsIntent
 import sh.portus.presentation.hosts.HostsState
 import sh.portus.presentation.lock.LockState
 import sh.portus.presentation.settings.KnownHostItemUi
@@ -1244,6 +1246,62 @@ class ScreensRenderTest {
         compose.onNodeWithText("01").assertExists()
         compose.onNodeWithText("PC").assertExists()
         compose.onNodeWithText("nas-casa").assertExists()
+    }
+
+    @Test
+    fun hostWhoseConnectionWasLostOffersToReconnect() {
+        val intents = mutableListOf<HostsIntent>()
+        render("hosts-lost") {
+            HostsScreen(
+                state = HostsState(
+                    hosts = listOf(
+                        HostCardUi(
+                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@feroxmain.duckdns.org:2222",
+                            username = "ferox", accentKey = "emerald", usesSshKey = false, isConnected = false,
+                            isConnecting = false, initialPath = "~/portus", bookmarks = emptyList(),
+                            lastConnectedAtEpochMillis = System.currentTimeMillis() - 600_000L,
+                            connectionLost = true,
+                        ),
+                    ),
+                    activeSessionCount = 0,
+                    isLoading = false,
+                ),
+                onIntent = { intents += it },
+            )
+        }
+        compose.onNodeWithText("CONEXIÓN PERDIDA").assertIsDisplayed()
+        compose.onNodeWithText("RECONECTAR").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Reconectar a PC").assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        assertEquals(listOf<Any>(HostsIntent.Connect("1")), intents.toList())
+    }
+
+    @Test
+    fun explorerWithoutItsConnectionListsNothingAndOffersToReconnect() {
+        val intents = mutableListOf<sh.portus.presentation.browser.BrowserIntent>()
+        render("browser-lost") {
+            BrowserScreen(
+                // Even with a folder still in the state, nothing of it may show.
+                state = sampleBrowser(columns = 1).let { base ->
+                    base.copy(
+                        tabs = base.tabs.map { it.copy(isConnected = false) },
+                        link = SessionLinkUi.Lost(UiMessage.ConnectionError(ErrorKind.UNREACHABLE, "10.8.0.5:22")),
+                    )
+                },
+                transfers = TransfersState(),
+                onIntent = { intents += it },
+                onTransfersIntent = {},
+                onGoToHosts = {},
+                onPickFilesToUpload = {},
+            )
+        }
+        compose.onNodeWithText("CONEXIÓN PERDIDA").assertIsDisplayed()
+        compose.onNodeWithText("conf.d/").assertDoesNotExist()
+        compose.onNodeWithText("LISTA").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Buscar").assertDoesNotExist()
+        compose.onNodeWithText("Reconectar").assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        assertEquals(listOf<Any>(sh.portus.presentation.browser.BrowserIntent.Reconnect), intents.toList())
     }
 
     @Test

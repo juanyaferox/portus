@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import sh.portus.domain.model.ActiveSessionInfo
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.FileKindClassifier
 import sh.portus.domain.model.GridColumns
@@ -170,10 +171,11 @@ class BrowserStore(
                 }
 
                 val activeInfo = nextActive?.let { sessions[HostId(it)] }
+                val link = linkOf(activeInfo)
                 val isNowConnected = activeInfo?.status is SessionStatus.Connected
                 val currentKey = nextActive?.let { it to isNowConnected }
                 val shouldLoad = nextActive != null && isNowConnected && currentKey != lastLoadedSessionKey
-                val openIds = sessions.keys.map { it.value }.toSet()
+                val openIds = connectedIds.toSet()
 
                 _state.update {
                     val path = activeInfo?.currentPath?.value ?: it.currentPath
@@ -185,6 +187,7 @@ class BrowserStore(
                         defaultPath = defPath,
                         canNavigateBack = computeCanNavigateBack(nextActive),
                         hostPicker = it.hostPicker?.let { buildHostPicker(openIds) },
+                        link = link,
                     )
                 }
 
@@ -205,6 +208,10 @@ class BrowserStore(
                             bookmarksSheet = null,
                         )
                     }
+                } else if (link != SessionLinkUi.Connected) {
+                    // The explorer hears of the drop: what it listed before is gone, not shown as current.
+                    lastLoadedSessionKey = currentKey
+                    dropListing()
                 } else if (shouldLoad) {
                     lastLoadedSessionKey = currentKey
                     loadDirectory(HostId(nextActive), activeInfo.currentPath, isRefresh = false)
@@ -224,6 +231,9 @@ class BrowserStore(
             BrowserIntent.NavigateUp -> navigateUp()
             BrowserIntent.NavigateToDefaultPath -> navigateToDefaultPath()
             BrowserIntent.Refresh -> refresh(isPullRefresh = true)
+            BrowserIntent.Reconnect -> _state.value.activeHostId?.let { hostId ->
+                scope.launch { _effects.emit(BrowserEffect.ConnectHost(hostId)) }
+            }
 
             is BrowserIntent.ClickItem -> onClickItem(intent.path)
             is BrowserIntent.LongPressItem -> onLongPressItem(intent.path)
@@ -379,6 +389,7 @@ class BrowserStore(
     private fun activateHost(hostId: String) {
         val sessions = manageSessions.observeSessions().value
         val target = sessions[HostId(hostId)] ?: return
+        val link = linkOf(target)
         _state.update { current ->
             current.copy(
                 activeHostId = hostId,
@@ -391,9 +402,47 @@ class BrowserStore(
                 dialog = null,
                 hostPicker = null,
                 bookmarksSheet = null,
+                link = link,
             )
         }
-        loadDirectory(HostId(hostId), target.currentPath, isRefresh = false)
+        lastLoadedSessionKey = hostId to (link == SessionLinkUi.Connected)
+        // A tab without a connection shows that (and offers to reconnect) instead of trying by itself.
+        if (link == SessionLinkUi.Connected) {
+            loadDirectory(HostId(hostId), target.currentPath, isRefresh = false)
+        } else {
+            dropListing()
+        }
+    }
+
+    private fun linkOf(info: ActiveSessionInfo?): SessionLinkUi = when (val status = info?.status) {
+        is SessionStatus.Lost -> SessionLinkUi.Lost(status.error.toUiMessage())
+        is SessionStatus.Failed -> SessionLinkUi.Failed(status.error.toUiMessage())
+        SessionStatus.Connecting -> SessionLinkUi.Connecting
+        SessionStatus.Connected, null -> SessionLinkUi.Connected
+    }
+
+    /** Forgets the folder on screen: its server is not connected, so it can not be shown as current. */
+    private fun dropListing() {
+        rawNodes = emptyList()
+        thumbnails?.cancelPending()
+        _state.update {
+            it.copy(
+                items = emptyList(),
+                breadcrumbs = emptyList(),
+                totalCount = 0,
+                hiddenCount = 0,
+                selectionMode = false,
+                selectedPaths = emptySet(),
+                selectionThumbnails = null,
+                inspector = null,
+                // Confirming to close the tab still makes sense; acting on its files does not.
+                dialog = it.dialog as? BrowserDialogUi.ConfirmDisconnect,
+                bookmarksSheet = null,
+                isLoading = false,
+                isRefreshing = false,
+                errorMessage = null,
+            )
+        }
     }
 
     private fun closeSessionTab(hostId: String) {
@@ -429,7 +478,11 @@ class BrowserStore(
     }
 
     private fun buildHostPicker(
-        openSessionIds: Set<String> = manageSessions.observeSessions().value.keys.map { it.value }.toSet(),
+        // Only a live session is "abierta": a lost or failed one is offered to connect again.
+        openSessionIds: Set<String> = manageSessions.observeSessions().value.values
+            .filter { it.status is SessionStatus.Connected }
+            .map { it.hostId.value }
+            .toSet(),
     ): List<HostPickUi> = hostsById.values.map { item ->
         val profile = item.profile
         HostPickUi(
@@ -459,6 +512,7 @@ class BrowserStore(
      * [path] has opened: a folder that fails, or that a newer navigation overtakes, was never visited.
      */
     private fun navigateTo(path: RemotePath, pushHistory: Boolean) {
+        if (!_state.value.canBrowse) return
         val hostId = _state.value.activeHostId ?: return
         val cameFrom = RemotePath.of(_state.value.currentPath).takeIf { pushHistory }
         _state.update {
@@ -503,6 +557,8 @@ class BrowserStore(
         hostId != null && historyByHost[hostId]?.isNotEmpty() == true
 
     private fun refresh(isPullRefresh: Boolean) {
+        // Without a connection there is nothing to refresh, and reloading would reconnect behind the user's back.
+        if (!_state.value.canBrowse) return
         val hostId = _state.value.activeHostId ?: return
         val path = RemotePath.of(_state.value.currentPath)
         loadDirectory(HostId(hostId), path, isRefresh = isPullRefresh)
@@ -544,6 +600,11 @@ class BrowserStore(
                     requestThumbnails()
                 }
                 is DomainResult.Failure -> {
+                    // The connection dropped: the explorer already shows that (see SessionLinkUi).
+                    if (manageSessions.observeSessions().value[hostId]?.status !is SessionStatus.Connected) {
+                        _state.update { it.copy(isLoading = false, isRefreshing = false) }
+                        return@launch
+                    }
                     val msg = res.error.toUiMessage()
                     _state.update {
                         it.copy(

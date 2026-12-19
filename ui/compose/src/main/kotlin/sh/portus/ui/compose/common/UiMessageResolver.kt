@@ -141,6 +141,7 @@ fun UiMessage.toSpanishText(): String = when (this) {
     is UiMessage.BookmarkAdded -> "Favorito «$label» guardado"
     is UiMessage.BookmarkRemoved -> "Favorito «$label» eliminado"
     is UiMessage.Disconnected -> "Desconectado de $hostName"
+    is UiMessage.ConnectionLost -> "Se perdió la conexión con $hostName"
     is UiMessage.FolderCreated -> "Carpeta «$name» creada"
     is UiMessage.Renamed -> "Renombrado: $oldName → $newName"
     is UiMessage.Deleted -> countLabel(count, "elemento eliminado", "elementos eliminados")
