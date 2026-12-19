@@ -79,7 +79,7 @@ flowchart TD
 ### 1. `:presentation` headless (anti-acoplamiento del stack UI)
 La mayor fuga de las apps Android es meter toda la lógica de pantalla dentro de `androidx.lifecycle.ViewModel` junto a Compose y `R.string`.
 * En Portus, **`:presentation`** es **Kotlin JVM puro** y alberga las máquinas de estado MVI (`HostsStore`, `BrowserStore`, `SettingsStore`, `TransfersStore`, `ViewerStore`, `LockStore`):
-  * Gestiona pestañas activas, historial de rutas, selección múltiple, flujo de confirmación TOFU, filtros, ordenación, vista lista/cuadrícula (`1..6`, base `1` = lista) y edición de máscara `chmod`.
+  * Gestiona pestañas activas, historial de rutas (lo que retrocede el «atrás» del sistema: una visita solo se guarda cuando la carpeta llega a abrirse; `NavigateUp` sube al padre), selección múltiple, flujo de confirmación TOFU, filtros, ordenación, vista lista/cuadrícula (`1..6`, base `1` = lista) y edición de máscara `chmod`.
   * También gestiona la proyección de la cola de transferencias (velocidad, ETA, resumen), los conflictos de subida y el visor de texto: ventanas HEAD/TAIL, búsqueda y resaltado con `SyntaxHighlighter`, que es Kotlin puro y por tanto testeable sin UI.
   * Emite estados inmutables (`StateFlow<State>`) y efectos puntuales (`SharedFlow<Effect>`) con claves semánticas (`UiMessage`, `FileKind`, `ThemeMode`), **nunca** `R.string`, `Color` ni `Context`.
 * **`:ui-compose`** es un adaptador tonto: depende **únicamente de `:presentation` y `:designsystem-compose`** (ni siquiera importa `:domain`, así que ningún Composable ni `ViewModel` puede saltarse el flujo llamando a un repositorio). Sus `ViewModel` son *shims* de 5 líneas cuya única función es retener el `Store` ante rotaciones y cancelar su `CoroutineScope` en `onCleared()`.
