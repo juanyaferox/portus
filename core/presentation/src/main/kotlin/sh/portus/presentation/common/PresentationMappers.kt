@@ -77,6 +77,7 @@ internal fun SftpError.toUiMessage(): UiMessage.ConnectionError = when (this) {
     is SftpError.PermissionDenied -> UiMessage.ConnectionError(ErrorKind.PERMISSION_DENIED, detail ?: path?.value)
     is SftpError.NotFound -> UiMessage.ConnectionError(ErrorKind.NOT_FOUND, path?.value)
     is SftpError.AlreadyExists -> UiMessage.ConnectionError(ErrorKind.ALREADY_EXISTS, path.value)
+    is SftpError.NotADirectory -> UiMessage.ConnectionError(ErrorKind.NOT_A_DIRECTORY, path.name)
     is SftpError.InvalidPath -> UiMessage.ConnectionError(ErrorKind.INVALID_PATH, raw)
     is SftpError.Disconnected -> UiMessage.ConnectionError(ErrorKind.DISCONNECTED, detail)
     SftpError.Cancelled -> UiMessage.ConnectionError(ErrorKind.CANCELLED)
@@ -92,6 +93,7 @@ internal fun SftpError.toShortSpanish(): String = when (this) {
     is SftpError.PermissionDenied -> "Permiso denegado"
     is SftpError.NotFound -> "No encontrado"
     is SftpError.AlreadyExists -> "Ya existe en el destino"
+    is SftpError.NotADirectory -> "No es una carpeta"
     is SftpError.InvalidPath -> "Ruta no válida"
     is SftpError.Disconnected -> "Conexión perdida"
     SftpError.Cancelled -> "Cancelado"

@@ -186,6 +186,7 @@ fun UiMessage.toSpanishText(): String = when (this) {
         ErrorKind.PERMISSION_DENIED -> "Permiso denegado en ${detail ?: "la ruta"}"
         ErrorKind.NOT_FOUND -> "Ruta no encontrada: ${detail.orEmpty()}"
         ErrorKind.ALREADY_EXISTS -> "Ya existe: ${detail.orEmpty()}"
+        ErrorKind.NOT_A_DIRECTORY -> "«${detail.orEmpty()}» es un archivo, no una carpeta"
         ErrorKind.INVALID_PATH -> "Ruta no válida: ${detail.orEmpty()}"
         ErrorKind.DISCONNECTED -> "Conexión SFTP cerrada"
         ErrorKind.CANCELLED -> "Operación cancelada"

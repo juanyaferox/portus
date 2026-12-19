@@ -47,6 +47,7 @@ import sh.portus.presentation.browser.ViewerRequest
 import sh.portus.presentation.transfers.TransferStatusUi
 import sh.portus.presentation.transfers.TransfersIntent
 import sh.portus.presentation.transfers.TransfersStore
+import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.ThemeVariant
 import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.hosts.HostsEffect
@@ -600,6 +601,29 @@ class PresentationStoresTest {
         try {
             assertEquals("/srv", h.go(BrowserIntent.NavigateToPath("/srv/missing")))
             assertFalse(h.browserStore.state.value.canNavigateBack, "the user never left /srv")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `A file path typed in Ir a ruta is refused instead of opened as a folder`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            val effects = mutableListOf<BrowserEffect>()
+            val job = h.storeScope.launch { h.browserStore.effects.collect { effects += it } }
+            h.go(BrowserIntent.OpenEditPath)
+            h.go(BrowserIntent.UpdateDialogInput("/srv/nginx.conf"))
+
+            assertEquals("/srv", h.go(BrowserIntent.ConfirmDialog), "the explorer stays in the folder it was in")
+            assertEquals(
+                BrowserEffect.ShowMessage(UiMessage.ConnectionError(ErrorKind.NOT_A_DIRECTORY, "nginx.conf")),
+                effects.last(),
+            )
+            val state = h.browserStore.state.value
+            assertFalse(state.canNavigateBack, "a refused path is not a visit")
+            assertTrue(state.items.any { it.path == "/srv/nginx.conf" }, "the listing is still /srv's: ${state.items}")
+            job.cancel()
         } finally {
             h.close()
         }

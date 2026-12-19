@@ -72,7 +72,7 @@ fun PortusToastHost(toasts: ToastController, modifier: Modifier = Modifier) {
 fun UiMessage.toastTone(): ToastTone = when (this) {
     is UiMessage.ConnectionError -> when (kind) {
         ErrorKind.CANCELLED -> ToastTone.INFO
-        ErrorKind.DISCONNECTED -> ToastTone.WARNING
+        ErrorKind.DISCONNECTED, ErrorKind.NOT_A_DIRECTORY -> ToastTone.WARNING
         else -> ToastTone.ERROR
     }
     is UiMessage.ValidationError -> ToastTone.ERROR

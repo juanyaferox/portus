@@ -512,7 +512,7 @@ class FakeSftpSession(
     override suspend fun listDirectory(path: RemotePath): DomainResult<List<RemoteNode>, SftpError> {
         checkFailure()?.let { return DomainResult.err(it) }
         val target = nodes[path] ?: return DomainResult.err(SftpError.NotFound(path))
-        if (!target.isNavigableDirectory) return DomainResult.err(SftpError.InvalidPath(path.value))
+        if (!target.isNavigableDirectory) return DomainResult.err(SftpError.NotADirectory(path))
         val children = nodes.values.filter { it.path != path && it.path.parent() == path }
         return DomainResult.ok(children)
     }

@@ -73,6 +73,9 @@ enum class ErrorKind {
     PERMISSION_DENIED,
     NOT_FOUND,
     ALREADY_EXISTS,
+
+    /** A folder was expected and the path is a file (e.g. a file path typed in «Ir a ruta»). */
+    NOT_A_DIRECTORY,
     INVALID_PATH,
     DISCONNECTED,
     CANCELLED,
