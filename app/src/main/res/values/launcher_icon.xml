@@ -2,7 +2,7 @@
 <!-- Launcher icon «Matriz P» (design-system/mockups/app-icon-pixels.html, option B): the P in square
      pixels like the Doto counters, in the signal accent, over the 6 dp dot grid of the backdrop. The pixels
      share the grid's pitch, half a step off it, so every dot falls in a gap between four.
-     Six foregrounds, one per accent, over one shared background and one monochrome layer. -->
+     One launcher alias per accent (AndroidManifest.xml); LauncherIconSwitcher enables the one in use. -->
 <resources>
     <color name="launcher_canvas">#0B0B0A</color>
     <color name="launcher_grid">#34342F</color>
