@@ -236,6 +236,14 @@ fun SettingsScreen(
                         }
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "El icono de la app toma este color al salir de Portus. En algunos launchers hay que volver a ponerlo en la pantalla de inicio.",
+                    fontFamily = InstrumentSansFamily,
+                    fontSize = 12.sp,
+                    color = PortusThemeTokens.colors.textMuted,
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                )
             }
 
             item(key = "viewer") {
