@@ -51,7 +51,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -60,7 +59,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -160,19 +158,17 @@ fun PortusAppRoot(
     val themeStyle = settingsState.themeVariant.toDesignStyle(systemDark)
     val accent = settingsState.accent.toDesignAccent()
     var activeTab by rememberSaveable { mutableStateOf(PortusTab.HOSTS) }
-    val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
-    val scope = rememberCoroutineScope()
     val viewerScrollRequests = remember { MutableSharedFlow<Int>(extraBufferCapacity = 8) }
     val latestBrowser by rememberUpdatedState(browserState)
 
-    val toasts = remember(snackbarHostState, scope) { ToastController(snackbarHostState, scope) }
+    val toasts = remember { ToastController() }
 
     // Before any screen is composed, so the screens' and the viewer's own back handlers win over it.
     val exitGuard = rememberExplorerHomeBack(
         onExplorer = activeTab == PortusTab.BROWSER,
         onGoToExplorer = { activeTab = PortusTab.BROWSER },
-        onExitArmed = { snackbarHostState.currentSnackbarData?.dismiss() },
+        onExitArmed = { toasts.dismiss() },
     )
 
     fun showMessage(message: UiMessage) = toasts.show(message)
@@ -441,12 +437,13 @@ fun PortusAppRoot(
                 )
             }
 
+            // Toasts and the exit hint share the spot 12 dp above the dock.
             PortusToastHost(
-                hostState = snackbarHostState,
+                toasts = toasts,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = 98.dp),
+                    .padding(start = 16.dp, end = 16.dp, bottom = DockClearance + 12.dp),
             )
 
             ExitHint(

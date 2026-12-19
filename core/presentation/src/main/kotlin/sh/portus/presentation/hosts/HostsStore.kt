@@ -254,10 +254,10 @@ class HostsStore(
             val id = HostId(hostId)
             val path = targetPath?.let { RemotePath.of(it) }
             when (val res = manageSessions.connect(id, path)) {
-                // At launch the session just gets ready (the explorer picks it up by itself):
-                // the user stays where they are and nothing is announced.
+                // Success is never announced: a connect the user asked for lands on the explorer,
+                // which says it all; at launch the session just gets ready (the explorer picks it up
+                // by itself) and the user stays where they are.
                 is DomainResult.Success -> if (!isAutoConnect) {
-                    _effects.emit(HostsEffect.ShowMessage(UiMessage.Connected(res.value.hostName)))
                     _effects.emit(HostsEffect.NavigateToBrowser(res.value.hostId.value))
                 }
                 is DomainResult.Failure -> {
@@ -278,10 +278,7 @@ class HostsStore(
             val fp = HostKeyFingerprint(prompt.algorithm, prompt.sha256)
             val path = prompt.pendingTargetPath?.let { RemotePath.of(it) }
             when (val res = manageSessions.trustHostKeyAndConnect(HostId(prompt.hostId), fp, path)) {
-                is DomainResult.Success -> {
-                    _effects.emit(HostsEffect.ShowMessage(UiMessage.Connected(res.value.hostName)))
-                    _effects.emit(HostsEffect.NavigateToBrowser(res.value.hostId.value))
-                }
+                is DomainResult.Success -> _effects.emit(HostsEffect.NavigateToBrowser(res.value.hostId.value))
                 is DomainResult.Failure -> handleConnectionError(prompt.hostId, prompt.pendingTargetPath, res.error)
             }
         }

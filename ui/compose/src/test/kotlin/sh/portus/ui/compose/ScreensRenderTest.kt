@@ -69,6 +69,7 @@ import sh.portus.designsystem.compose.components.PortusDockKey
 import sh.portus.designsystem.compose.components.PortusExitHint
 import sh.portus.designsystem.compose.components.PrintedFileName
 import sh.portus.designsystem.compose.components.PortusToast
+import sh.portus.designsystem.compose.components.ToastTone
 import sh.portus.designsystem.compose.theme.PortusAccent
 import sh.portus.designsystem.compose.theme.PortusTheme
 import sh.portus.designsystem.compose.theme.PortusThemeStyle
@@ -98,7 +99,6 @@ import sh.portus.presentation.viewer.ViewerStore
 import sh.portus.ui.compose.browser.BrowserScreen
 import sh.portus.ui.compose.browser.BrowserSelectionActionBar
 import sh.portus.ui.compose.common.toSpanishText
-import sh.portus.ui.compose.common.toastIcon
 import sh.portus.ui.compose.common.toastTone
 import sh.portus.ui.compose.hosts.HostsScreen
 import sh.portus.ui.compose.lock.LockScreen
@@ -1270,7 +1270,12 @@ class ScreensRenderTest {
     }
 
     @Test
-    fun toastsForEachTone() {
+    fun toastsForEachToneDark() = renderToasts(PortusThemeStyle.CARBON)
+
+    @Test
+    fun toastsForEachToneLight() = renderToasts(PortusThemeStyle.LIGHT)
+
+    private fun renderToasts(style: PortusThemeStyle) {
         val messages = listOf(
             UiMessage.FolderCreated("backups"),
             UiMessage.TransfersQueued(3, "Descargas/Portus"),
@@ -1278,23 +1283,24 @@ class ScreensRenderTest {
             UiMessage.ConnectionError(ErrorKind.UNREACHABLE, "10.8.0.5"),
             UiMessage.Renamed("nginx.conf", "nginx.conf.bak"),
         )
-        render("toasts") {
+        render("toasts-${style.name.lowercase()}", style = style) {
             Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize().background(PortusThemeTokens.colors.canvas).padding(vertical = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 24.dp),
             ) {
                 messages.forEach { m ->
                     PortusToast(
                         message = m.toSpanishText(),
-                        icon = m.toastIcon(),
                         tone = m.toastTone(),
                         onDismiss = {},
-                        modifier = Modifier.padding(horizontal = 12.dp),
+                        closable = m.toastTone() == ToastTone.ERROR,
                     )
                 }
             }
         }
         compose.onNodeWithText("Carpeta «backups» creada").assertExists()
+        compose.onAllNodesWithContentDescription("Cerrar aviso").assertCountEquals(1)
     }
 
     @Test

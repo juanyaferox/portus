@@ -140,7 +140,6 @@ fun UiMessage.toSpanishText(): String = when (this) {
     is UiMessage.HostDeleted -> "Servidor «$name» eliminado"
     is UiMessage.BookmarkAdded -> "Favorito «$label» guardado"
     is UiMessage.BookmarkRemoved -> "Favorito «$label» eliminado"
-    is UiMessage.Connected -> "Conectado a $hostName"
     is UiMessage.Disconnected -> "Desconectado de $hostName"
     is UiMessage.FolderCreated -> "Carpeta «$name» creada"
     is UiMessage.Renamed -> "Renombrado: $oldName → $newName"

@@ -84,7 +84,6 @@ sealed interface UiMessage {
     data class HostDeleted(val name: String) : UiMessage
     data class BookmarkAdded(val label: String) : UiMessage
     data class BookmarkRemoved(val label: String) : UiMessage
-    data class Connected(val hostName: String) : UiMessage
     data class Disconnected(val hostName: String) : UiMessage
     data class FolderCreated(val name: String) : UiMessage
     data class Renamed(val oldName: String, val newName: String) : UiMessage
