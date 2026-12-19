@@ -42,6 +42,11 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
+import sh.portus.designsystem.compose.icons.PortusIcons
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -1008,10 +1013,47 @@ class ScreensRenderTest {
     @Test
     @Config(sdk = [34])
     fun aMenuIsAcrylicOverWhatIsRightBehindIt() {
-        // Its own copy of what lies behind it, lined up, shows through a 65 % tint (the blur
-        // itself is not drawn by the test renderer).
+        // Its own copy of what lies behind it, lined up, shows through a 50 % tint (the blur
+        // itself is not drawn by the test renderer): half the stripe's red, half the panel's.
         val red = menuPanelRedOverAStripe("menu-acrylic")
-        assertTrue("the stripe shows through the panel: red $red", red > 90)
+        val halfAndHalf = (255 + 0x1F) / 2 // the stripe's red and Carbon's elevated surface, 0x1F1F1C
+        assertEquals("the stripe shows through half the panel: red $red", halfAndHalf.toFloat(), red.toFloat(), 8f)
+    }
+
+    @Test
+    fun aMenuIsAsWideAsItsLongestOptionWithEvenMarginsOnBothSides() {
+        render("menu-fit") {
+            Box(Modifier.fillMaxSize()) {
+                PortusMenuSurface(Modifier.offset(x = 24.dp, y = 200.dp).testTag("menu")) {
+                    PortusMenuItem("Nueva carpeta", onClick = {}, icon = PortusIcons.FolderPlus)
+                    PortusMenuItem("Sesiones y servidores", onClick = {}, icon = PortusIcons.Server)
+                }
+            }
+        }
+        val dp = compose.density.density
+        val panel = compose.onNodeWithTag("menu").fetchSemanticsNode().boundsInRoot
+        val label = compose.onNodeWithText("Sesiones y servidores", useUnmergedTree = true).fetchSemanticsNode()
+        val layouts = mutableListOf<TextLayoutResult>()
+        label.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+        val lastLetter = label.boundsInRoot.left + layouts.single().getLineRight(0)
+        // The icon (18 dp) and its gap (12 dp) sit between the panel's left edge and the label.
+        val beforeIcon = (label.boundsInRoot.left - panel.left) / dp - 18 - 12
+        val afterLabel = (panel.right - lastLetter) / dp
+        assertEquals("left $beforeIcon dp, right $afterLabel dp", beforeIcon, afterLabel, 1f)
+    }
+
+    @Test
+    fun aMenuOfOneWordOptionsStillKeepsAMinimumWidth() {
+        render("menu-short") {
+            Box(Modifier.fillMaxSize()) {
+                PortusMenuSurface(Modifier.offset(x = 24.dp, y = 200.dp).testTag("menu")) {
+                    PortusMenuItem("Editar", onClick = {}, icon = PortusIcons.Edit)
+                    PortusMenuItem("Borrar", onClick = {}, icon = PortusIcons.Trash, danger = true)
+                }
+            }
+        }
+        val panel = compose.onNodeWithTag("menu").fetchSemanticsNode().boundsInRoot
+        assertEquals(144f, panel.width / compose.density.density, 0.5f)
     }
 
     @Test

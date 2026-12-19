@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -72,9 +73,10 @@ private val MenuItemShape = RoundedCornerShape(18.dp)
 /**
  * The look of every Portus menu, in the dock's language: full rounding, a 6 dp inset, an optional
  * micro-label [title] and pill-shaped items, on an acrylic panel with a hairline of light: what lies
- * right behind it (as [portusMenuBackdropSource] recorded it) blurred under a 65 % tint, while the
+ * right behind it (as [portusMenuBackdropSource] recorded it) blurred under a 50 % tint, while the
  * rest of the screen stays sharp. Without blur (before Android 12, or with nothing recorded) the
- * panel is nearly opaque instead, so nothing behind it competes with the options.
+ * panel is nearly opaque instead, so nothing behind it competes with the options. The panel is as
+ * wide as its longest option, which leaves the same margin after its text as before its icon.
  */
 @Composable
 fun PortusMenuSurface(
@@ -88,7 +90,8 @@ fun PortusMenuSurface(
     var origin by remember { mutableStateOf(Offset.Zero) }
     Column(
         modifier = modifier
-            .widthIn(min = 208.dp, max = 288.dp)
+            .widthIn(min = MenuMinWidth, max = MenuMaxWidth)
+            .width(IntrinsicSize.Max)
             .onGloballyPositioned { origin = it.positionOnScreen() }
             .clip(MenuShape)
             .then(
@@ -177,6 +180,12 @@ fun PortusMenuDivider() {
     PortusDottedDivider(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
 }
 
+/** The narrowest a menu gets, so a menu of one-word options does not shrink into a pill. */
+private val MenuMinWidth = 144.dp
+
+/** The widest a menu gets: longer options wrap. */
+private val MenuMaxWidth = 288.dp
+
 /** Room around the surface inside the popup window, so nothing at its edge gets clipped. */
 private val ShadowRoom = 12.dp
 
@@ -184,7 +193,7 @@ private val ShadowRoom = 12.dp
 private val AcrylicBlur = 24.dp
 
 /** The tint over that blur: enough to read the options, little enough to see colour through. */
-private const val AcrylicTint = 0.65f
+private const val AcrylicTint = 0.50f
 
 /** The tint with nothing blurred behind it. */
 private const val OpaqueTint = 0.94f
