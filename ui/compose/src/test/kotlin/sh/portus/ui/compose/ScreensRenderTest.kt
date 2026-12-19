@@ -530,53 +530,74 @@ class ScreensRenderTest {
     }
 
     @Test
-    fun aPhotoFillsItsWholeCell() {
+    fun aPhotoSitsInAWindowAndItsTextsOnTheCell() {
         val base = sampleBrowser(columns = 4).copy(showItemIndex = false)
         val blue = plainPhoto("blue", android.graphics.Color.rgb(30, 64, 175))
-        renderWithPhoto("browser-grid-photo-poster", base.copy(items = base.items.map { if (it.fullName == "photo.jpg") it.copy(thumbnailPath = blue) else it }))
-        val screen = drawnScreen()
-        val cell = compose.onNode(hasText("photo.jpg", substring = true)).fetchSemanticsNode().boundsInRoot
-        val dp = compose.density.density
-        // A dark blue photo: light ink needs no veil over it, so it shows from edge to edge.
-        for (y in listOf(cell.top + 2 * dp, cell.center.y, cell.bottom - 2 * dp)) {
-            assertTrue("photo at y=$y", screen.blueness(cell.center.x, y) > 100)
-        }
-    }
-
-    /** A picture of thin black and white stripes: as busy behind a text as a screenshot is. */
-    private fun stripedPhoto(): String {
-        val file = File(File(compose.activity.cacheDir, "test_thumbs").apply { mkdirs() }, "stripes.webp")
-        val bmp = Bitmap.createBitmap(683, 512, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        canvas.drawColor(android.graphics.Color.WHITE)
-        val ink = android.graphics.Paint().apply { color = android.graphics.Color.BLACK }
-        for (x in 0 until 683 step 8) canvas.drawRect(x.toFloat(), 0f, x + 4f, 512f, ink)
-        file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        bmp.recycle()
-        return file.absolutePath
-    }
-
-    /** How much the green channel swings along a horizontal segment: stripes swing, a blur does not. */
-    private fun Bitmap.swing(y: Float, from: Float, to: Float): Int {
-        val greens = (from.toInt() until to.toInt()).map { android.graphics.Color.green(getPixel(it, y.toInt())) }
-        return greens.max() - greens.min()
-    }
-
-    @Test
-    fun aBusyPhotoIsFrostedBehindItsTextsAndSharpInBetween() {
-        val base = sampleBrowser(columns = 4).copy(showItemIndex = false)
-        val stripes = stripedPhoto()
-        renderWithPhoto("browser-grid-photo-frost", base.copy(items = base.items.map { if (it.fullName == "photo.jpg") it.copy(thumbnailPath = stripes) else it }))
+        renderWithPhoto("browser-grid-photo-window", base.copy(items = base.items.map { if (it.fullName == "photo.jpg") it.copy(thumbnailPath = blue) else it }))
         val screen = drawnScreen()
         val cell = compose.onNode(hasText("photo.jpg", substring = true)).fetchSemanticsNode().boundsInRoot
         val size = nameBounds("8.4 MB")
+        val name = nameBounds("photo.jpg")
         val dp = compose.density.density
-        // Beside the size, where the selection check would go, the stripes are blurred away...
-        val besideSize = screen.swing(size.center.y, cell.right - 24 * dp, cell.right - 10 * dp)
-        assertTrue("stripes behind the size swing by $besideSize", besideSize < 16)
-        // ...while across the middle of the cell the photo stays sharp.
-        val middle = screen.swing(cell.center.y, cell.left + 10 * dp, cell.right - 10 * dp)
-        assertTrue("the middle swings by $middle", middle > 150)
+        // The photo shows in a window between the size and the name...
+        val windowMiddle = (size.bottom + name.top) / 2
+        assertTrue("photo in the window", screen.blueness(cell.center.x, windowMiddle) > 100)
+        // ...and nowhere else: the texts and the cell's edges stay on the cell's own background.
+        for ((what, x, y) in listOf(
+            Triple("beside the size", cell.right - 16 * dp, size.center.y),
+            Triple("at the top edge", cell.center.x, cell.top + 3 * dp),
+            Triple("left of the window", cell.left + 4 * dp, windowMiddle),
+            Triple("in the name block", cell.center.x, name.bottom - 2 * dp),
+            Triple("at the bottom edge", cell.center.x, cell.bottom - 3 * dp),
+        )) {
+            assertTrue("no photo $what", screen.blueness(x, y) < 10)
+        }
+    }
+
+    @Test
+    fun aPhotoWindowLeavesTheSameGapToItsSizeAndToItsName() = assertWindowGapsMatch(columns = 4, numbered = false)
+
+    @Test
+    fun aPhotoWindowLeavesTheSameGapToItsNumberAndToItsName() = assertWindowGapsMatch(columns = 4, numbered = true)
+
+    @Test
+    fun aPhotoWindowLeavesTheSameGapAtTwoColumns() = assertWindowGapsMatch(columns = 2, numbered = false)
+
+    /**
+     * Around a photo's window the cell's own background shows as much between the window and the
+     * ink of the line above it (the size, or the number) as between the window and its name's ink,
+     * whether the name takes one line or two.
+     */
+    private fun assertWindowGapsMatch(columns: Int, numbered: Boolean) {
+        val base = sampleBrowser(columns).copy(showItemIndex = numbered)
+        val blue = plainPhoto("blue", android.graphics.Color.rgb(30, 64, 175))
+        val shotName = "Screenshot_20261218-174512.png"
+        val photo = base.items.first { it.fullName == "photo.jpg" }.copy(thumbnailPath = blue)
+        val shot = photo.copy(path = "/srv/$shotName", fullName = shotName, displayName = shotName, sizeFormatted = "5.2 MB")
+        // First, so they are on screen even at two columns.
+        val items = listOf(photo, shot) + base.items.filter { it.fullName != "photo.jpg" }
+        renderWithPhoto("browser-grid-photo-gaps-$columns" + if (numbered) "-numbered" else "", base.copy(items = items, totalCount = items.size))
+        capture("browser-grid-photo-gaps-$columns" + if (numbered) "-numbered" else "")
+        val screen = drawnScreen()
+        val dp = compose.density.density
+        for (name in listOf("photo.jpg", shotName)) {
+            val cell = compose.onNode(hasText(name, substring = true)).fetchSemanticsNode().boundsInRoot
+            val x = cell.center.x
+            val windowRows = (cell.top.toInt() until cell.bottom.toInt()).filter { screen.blueness(x, it.toFloat()) > 100 }
+            val windowTop = windowRows.first()
+            val windowBottom = windowRows.last()
+            val background = luminanceOf(screen.getPixel((cell.left + 3 * dp).toInt(), windowTop))
+            fun hasInk(y: Int) = ((cell.left + 4 * dp).toInt() until (cell.right - 4 * dp).toInt()).any { px ->
+                val c = screen.getPixel(px, y)
+                kotlin.math.abs(luminanceOf(c) - background) > 0.02f && screen.blueness(px.toFloat(), y.toFloat()) < 15
+            }
+            val inkAbove = (cell.top.toInt() + (4 * dp).toInt() until windowTop).last { hasInk(it) }
+            val inkBelow = (windowBottom + 1 until cell.bottom.toInt()).first { hasInk(it) }
+            val above = (windowTop - inkAbove - 1) / dp
+            val below = (inkBelow - windowBottom - 1) / dp
+            assertTrue("'$name' leaves room around its window: above $above dp, below $below dp", above >= 4 && below >= 4)
+            assertEquals("'$name' gap above ($above dp) and below ($below dp) its window", above, below, 1f)
+        }
     }
 
     @Test
@@ -593,9 +614,10 @@ class ScreensRenderTest {
         renderWithPhoto("browser-grid-photo-tall", base.copy(items = base.items.map { if (it.fullName == "photo.jpg") it.copy(thumbnailPath = file.absolutePath) else it }))
         val screen = drawnScreen()
         val cell = compose.onNode(hasText("photo.jpg", substring = true)).fetchSemanticsNode().boundsInRoot
-        // Cropped around its centre the middle of the cell would be blue; from the top it is the red header.
-        val middle = screen.getPixel(cell.center.x.toInt(), cell.center.y.toInt())
-        assertTrue("middle of the cell is ${Integer.toHexString(middle)}", android.graphics.Color.red(middle) > 150 && android.graphics.Color.blue(middle) < 80)
+        val windowMiddle = (nameBounds("8.4 MB").bottom + nameBounds("photo.jpg").top) / 2
+        // Cropped around its centre the window would show the blue list; from the top it shows the red header.
+        val middle = screen.getPixel(cell.center.x.toInt(), windowMiddle.toInt())
+        assertTrue("middle of the window is ${Integer.toHexString(middle)}", android.graphics.Color.red(middle) > 150 && android.graphics.Color.blue(middle) < 80)
     }
 
     @Test
