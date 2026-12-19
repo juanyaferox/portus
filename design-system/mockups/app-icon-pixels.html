@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Portus · La P en cuadrados</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Doto:wght@900&family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  html.standalone{background:#0B0B0A;--foreground:#EDEDE6;--muted-foreground:#A09F97;--card:#161614;--secondary:#1F1F1C;--ring:#D4FF3A;--radius:16px}
+  html.standalone body{margin:0;padding:24px}
+  .app{--acc:#FF4D6D;--f-ui:"Instrument Sans",var(--font-sans,system-ui,sans-serif);--f-mono:"JetBrains Mono",var(--font-mono,ui-monospace,monospace);font-family:var(--f-ui);color:var(--foreground);max-width:1100px;margin:0 auto}
+  .micro{font:500 10.5px/1.2 var(--f-mono);letter-spacing:.14em;text-transform:uppercase;color:var(--muted-foreground);margin:0}
+  section + section{margin-top:22px}
+  .bar{display:flex;flex-wrap:wrap;gap:14px 22px;align-items:center;justify-content:space-between}
+  .ctl{display:flex;align-items:center;gap:10px}
+  .swatches{display:flex;gap:7px}
+  .sw{all:unset;cursor:pointer;width:24px;height:24px;border-radius:50%;box-shadow:inset 0 0 0 2px rgba(0,0,0,.25);position:relative}
+  .sw:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+  .sw[aria-pressed=true]::after{content:"";position:absolute;inset:-4px;border-radius:50%;border:2px solid var(--foreground)}
+  .ref{display:flex;align-items:baseline;gap:10px}
+  .ref b{font:900 30px/1 "Doto",var(--f-mono);color:var(--acc);letter-spacing:.04em}
+
+  .ico{flex:none;overflow:hidden;line-height:0;clip-path:var(--sq)}
+  .ico svg{display:block;width:100%;height:100%}
+  .c{fill:#0B0B0A}.e{fill:#2A2A26}.a{fill:var(--acc)}.g{fill:#34342F}.w{fill:#fff}
+  .st{fill:none;stroke-linecap:round;stroke-linejoin:round}.st.w{stroke:#fff}
+
+  .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+  .col{background:var(--card);border-radius:var(--radius);padding:16px;display:flex;flex-direction:column;align-items:center;gap:12px;position:relative}
+  .col .ico{width:120px;height:120px}
+  .txt{align-self:stretch}
+  .txt .idx{font:600 11px/1 var(--f-mono);letter-spacing:.06em;color:var(--muted-foreground)}
+  .txt h3{margin:4px 0 0;font:600 14px/1.2 var(--f-ui)}
+  .txt p{margin:4px 0 0;font:400 12px/1.4 var(--f-ui);color:var(--muted-foreground)}
+  .tag{position:absolute;top:12px;right:12px;font:600 9.5px/1 var(--f-mono);letter-spacing:.1em;background:var(--foreground);color:var(--background,#0B0B0A);padding:4px 6px;border-radius:999px}
+
+  .home{border-radius:var(--radius);padding:18px 10px 16px;background:radial-gradient(120% 100% at 20% 0%,#2C2E22 0%,#141412 60%,#0B0B0A 100%);color:#EDEDE6;margin-top:10px}
+  .row{display:grid;grid-template-columns:repeat(4,1fr);justify-items:center;row-gap:16px}
+  .app-i{display:flex;flex-direction:column;align-items:center;gap:6px;min-width:0}
+  .app-i .ico{width:58px;height:58px}
+  .app-i span{font:500 11px/1.1 var(--f-ui);text-shadow:0 1px 2px rgba(0,0,0,.6);white-space:nowrap}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <section class="bar">
+    <div class="ctl"><p class="micro">Acento</p><div class="swatches" id="accSw"></div></div>
+    <div class="ref"><p class="micro">Dígitos Doto de la app</p><b>02 01</b></div>
+  </section>
+  <section>
+    <div class="cols" id="cols"></div>
+  </section>
+  <section>
+    <p class="micro">En la pantalla de inicio · tamaño real (58 dp)</p>
+    <div class="home"><div class="row" id="home"></div></div>
+  </section>
+</div>
+
+<script>
+(() => {
+  if (!getComputedStyle(document.documentElement).getPropertyValue('--background').trim()) {
+    document.documentElement.classList.add('standalone');
+  }
+
+  /* ---------- tiny SVG helpers (108 dp adaptive canvas) ---------- */
+  const n = v => +v.toFixed(2);
+  const R = (x, y, w, h, rx, cls, ex = '') => `<rect x="${n(x)}" y="${n(y)}" width="${n(w)}" height="${n(h)}" rx="${n(rx)}" class="${cls}" ${ex}/>`;
+  const C = (cx, cy, r, cls, ex = '') => `<circle cx="${n(cx)}" cy="${n(cy)}" r="${n(r)}" class="${cls}" ${ex}/>`;
+  const P = (d, cls, ex = '') => `<path d="${d}" class="${cls}" ${ex}/>`;
+  const BG = (cls = 'c bg') => R(0, 0, 108, 108, 0, cls);
+
+  /* The installed icon: the P on the backdrop's 6 dp pitch, half a step off its dots (81 % size). */
+  const PGLYPH = ['####.', '#...#', '#...#', '####.', '#....', '#....', '#....'];
+  const PITCH = 6, X0 = 54 - 2.5 * PITCH, Y0 = 54 - 3.5 * PITCH;
+  const cells = [];
+  PGLYPH.forEach((row, r) => [...row].forEach((ch, c) =>
+    cells.push({ x: X0 + c * PITCH + PITCH / 2, y: Y0 + r * PITCH + PITCH / 2, lit: ch === '#' })));
+
+  /* Backdrop dots; `hideAtLitCorners` drops the ones a tight square would only half cover. */
+  function grid(hideAtLitCorners = false) {
+    let s = '';
+    for (let y = 3; y <= 105; y += 6) for (let x = 3; x <= 105; x += 6) {
+      if (hideAtLitCorners && cells.some(c => c.lit && Math.abs(c.x - x) < 3.1 && Math.abs(c.y - y) < 3.1)) continue;
+      s += C(x, y, .75, 'g off');
+    }
+    return s;
+  }
+  function leds(withOff) {
+    return cells.filter(c => c.lit || withOff).map(c => C(c.x, c.y, PITCH * 2.8 / 7.4, c.lit ? 'a fg' : 'e off')).join('');
+  }
+  function squares(side, rx, withOff) {
+    return cells.filter(c => c.lit || withOff)
+      .map(c => R(c.x - side / 2, c.y - side / 2, side, side, rx, c.lit ? 'a fg' : 'e off')).join('');
+  }
+
+  const ICONS = [
+    { id: 'Ahora', name: 'LEDs', desc: 'La que tienes instalada.',
+      svg: BG() + grid() + leds(true) },
+    { id: 'A', name: 'Cuadrados con panel', desc: 'Los píxeles de Doto; los apagados siguen dibujando el panel.',
+      svg: BG() + grid() + squares(4.6, .5, true) },
+    { id: 'B', name: 'Cuadrados sueltos', top: true, desc: 'Como los contadores de Servidores: solo la P, sobre la rejilla.',
+      svg: BG() + grid() + squares(4.6, .5, false) },
+    { id: 'C', name: 'Cuadrados juntos', desc: 'Casi sin hueco: una P de píxel macizo, la que más pesa en pequeño.',
+      svg: BG() + grid(true) + squares(5.4, .4, false) },
+  ];
+
+  /* Neutral neighbours (no real brands), drawn at a typical launcher glyph size. */
+  const OTHERS = [
+    { name: 'Teléfono', svg: R(0, 0, 108, 108, 0, 'bg', 'fill="#3E7B58"') + C(54, 54, 13, 'st w', 'stroke-width="5.5"') },
+    { name: 'Mensajes', svg: R(0, 0, 108, 108, 0, 'bg', 'fill="#3F63B5"') + R(39, 41, 30, 24, 8, 'w') + P('M45 63 L42 71 L52 64 Z', 'w') },
+    { name: 'Cámara', svg: R(0, 0, 108, 108, 0, 'bg', 'fill="#5C5C58"') + R(36, 42, 36, 26, 7, 'st w', 'stroke-width="5"') + C(54, 55, 6, 'w') },
+    { name: 'Web', svg: R(0, 0, 108, 108, 0, 'bg', 'fill="#C8643A"') + C(54, 54, 15, 'st w', 'stroke-width="5"') + P('M39 54 H69 M54 39 C46 46 46 62 54 69 C62 62 62 46 54 39', 'st w', 'stroke-width="3.5"') },
+  ];
+const ACCENTS = [
+    ['Lima', '#D4FF3A'], ['Cian', '#38F2D6'], ['Cobalto', '#7C9BFF'],
+    ['Violeta', '#B892FF'], ['Ámbar', '#FF6B2B'], ['Rojo', '#FF4D6D'],
+  ];
+
+  const ico = icon => `<div class="ico"><svg viewBox="18 18 72 72" aria-hidden="true" focusable="false">${icon.svg}</svg></div>`;
+
+  const app = document.getElementById('app');
+  const pts = [];
+  for (let i = 0; i < 160; i++) {
+    const t = i / 160 * 2 * Math.PI, c = Math.cos(t), s = Math.sin(t), e = 2 / 4.2;
+    pts.push(`${(50 + 50 * Math.sign(c) * Math.abs(c) ** e).toFixed(2)}% ${(50 + 50 * Math.sign(s) * Math.abs(s) ** e).toFixed(2)}%`);
+  }
+  app.style.setProperty('--sq', `polygon(${pts.join(',')})`);
+
+  document.getElementById('cols').innerHTML = ICONS.map(ic => `
+    <div class="col">
+      ${ic.top ? '<span class="tag">RECOMENDADA</span>' : ''}
+      ${ico(ic)}
+      <div class="txt"><div class="idx">${ic.id}</div><h3>${ic.name}</h3><p>${ic.desc}</p></div>
+    </div>`).join('');
+
+  const appCell = (icon, label) => `<div class="app-i">${ico(icon)}<span>${label}</span></div>`;
+  document.getElementById('home').innerHTML =
+    ICONS.map(ic => appCell(ic, ic.id === 'Ahora' ? 'Ahora' : ic.id)).join('') + OTHERS.map(o => appCell(o, o.name)).join('');
+
+  const accSw = document.getElementById('accSw');
+  accSw.innerHTML = ACCENTS.map(([name, hex]) => `<button class="sw" style="background:${hex}" data-hex="${hex}" aria-label="Acento ${name}" aria-pressed="false"></button>`).join('');
+  const pickAcc = hex => { app.style.setProperty('--acc', hex); accSw.querySelectorAll('.sw').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.hex === hex))); };
+  accSw.addEventListener('click', e => { const b = e.target.closest('.sw'); if (b) pickAcc(b.dataset.hex); });
+  pickAcc('#FF4D6D');
+})();
+</script>
+</body>
+</html>
