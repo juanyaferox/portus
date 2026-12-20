@@ -39,6 +39,9 @@ data class HostEditorFormUi(
     val sshPassphrase: String = "",
     val initialPath: String = "",
     val accentKey: String = "emerald",
+    /** «Copiar en el servidor»: only true once the connected server was checked to allow `cp`. */
+    val copyOnServer: Boolean = false,
+    val checkingServerCopy: Boolean = false,
     val validationError: ValidationReason? = null,
     val isSaving: Boolean = false,
 ) {
@@ -76,6 +79,9 @@ sealed interface HostsIntent {
     data class UpdateSshPassphrase(val value: String) : HostsIntent
     data class UpdateInitialPath(val value: String) : HostsIntent
     data class UpdateAccentKey(val value: String) : HostsIntent
+
+    /** Turning it on checks the server first; turning it off is immediate. */
+    data class SetCopyOnServer(val enabled: Boolean) : HostsIntent
     data class SaveEditor(val connectAfterSave: Boolean = true) : HostsIntent
 
     /**

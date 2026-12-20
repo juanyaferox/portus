@@ -15,7 +15,9 @@ import sh.portus.domain.model.ActiveSessionInfo
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.FileKindClassifier
 import sh.portus.domain.model.GridColumns
+import sh.portus.domain.model.CopyReport
 import sh.portus.domain.model.HostId
+import sh.portus.domain.model.map
 import sh.portus.domain.model.HostWithBookmarks
 import sh.portus.domain.model.PermissionBit
 import sh.portus.domain.model.PermissionScope
@@ -927,16 +929,17 @@ class BrowserStore(
         scope.launch {
             val res = when (clip.mode) {
                 ClipboardMode.COPY -> mutateRemote.copyAll(HostId(hostId), sources, destDir)
-                ClipboardMode.MOVE -> mutateRemote.moveAll(HostId(hostId), sources, destDir)
+                ClipboardMode.MOVE -> mutateRemote.moveAll(HostId(hostId), sources, destDir).map { CopyReport(it) }
             }
             _state.update { it.copy(isMutating = false) }
             when (res) {
                 is DomainResult.Success -> {
                     _state.update { it.copy(clipboard = null) }
-                    val msg = if (clip.mode == ClipboardMode.MOVE) {
-                        UiMessage.Moved(res.value)
-                    } else {
-                        UiMessage.Copied(res.value)
+                    // A copy that had to go through the phone says that, which also tells it was copied.
+                    val msg = when {
+                        res.value.serverCopyTurnedOff -> UiMessage.ServerCopyTurnedOff(_state.value.activeHostName ?: hostId)
+                        clip.mode == ClipboardMode.MOVE -> UiMessage.Moved(res.value.count)
+                        else -> UiMessage.Copied(res.value.count)
                     }
                     _effects.emit(BrowserEffect.ShowMessage(msg))
                     refresh(isPullRefresh = false)

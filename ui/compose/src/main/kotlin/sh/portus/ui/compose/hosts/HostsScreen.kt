@@ -757,42 +757,25 @@ internal fun HostEditorSheetContent(
 
             LedPicker(selected = form.accentKey, onSelect = { onIntent(HostsIntent.UpdateAccentKey(it)) })
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(colors.surface)
-                    .clickable(role = Role.Switch) { onIntent(HostsIntent.ToggleAuthMode(!form.useSshKey)) }
-                    .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Usar clave SSH",
-                        fontFamily = InstrumentSansFamily,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.textPrimary,
-                    )
-                    Text(
-                        text = if (form.useSshKey) "Entra con una clave privada" else "Entra con la contraseña",
-                        fontFamily = InstrumentSansFamily,
-                        fontSize = 12.sp,
-                        color = colors.textMuted,
-                    )
-                }
-                Switch(
-                    checked = form.useSshKey,
-                    onCheckedChange = { onIntent(HostsIntent.ToggleAuthMode(it)) },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = colors.onAccent,
-                        checkedTrackColor = colors.accent,
-                        uncheckedThumbColor = colors.textMuted,
-                        uncheckedTrackColor = colors.canvas,
-                        uncheckedBorderColor = Color.Transparent,
-                    ),
-                )
-            }
+            EditorSwitchRow(
+                title = "Usar clave SSH",
+                subtitle = if (form.useSshKey) "Entra con una clave privada" else "Entra con la contraseña",
+                checked = form.useSshKey,
+                onCheckedChange = { onIntent(HostsIntent.ToggleAuthMode(it)) },
+            )
+
+            // Turning it on checks the connected server first; it waits while that runs.
+            EditorSwitchRow(
+                title = "Copiar en el servidor",
+                subtitle = when {
+                    form.checkingServerCopy -> "Comprobando que el servidor deja usar cp…"
+                    form.copyOnServer -> "Las copias las hace el propio servidor con cp"
+                    else -> "Las copias pasan por el móvil"
+                },
+                checked = form.copyOnServer,
+                enabled = !form.checkingServerCopy,
+                onCheckedChange = { onIntent(HostsIntent.SetCopyOnServer(it)) },
+            )
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -822,6 +805,55 @@ internal fun HostEditorSheetContent(
 
 /** Where in the server form a validation message is printed: under the field it is about. */
 private enum class EditorField { NAME, ADDRESS, USER, PASSWORD, KEY }
+
+/** A setting of the server in the editor: a title, what it does now, and its switch. */
+@Composable
+private fun EditorSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+) {
+    val colors = PortusThemeTokens.colors
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.surface)
+            .clickable(enabled = enabled, role = Role.Switch) { onCheckedChange(!checked) }
+            .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontFamily = InstrumentSansFamily,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.textPrimary,
+            )
+            Text(
+                text = subtitle,
+                fontFamily = InstrumentSansFamily,
+                fontSize = 12.sp,
+                color = colors.textMuted,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = colors.onAccent,
+                checkedTrackColor = colors.accent,
+                uncheckedThumbColor = colors.textMuted,
+                uncheckedTrackColor = colors.canvas,
+                uncheckedBorderColor = Color.Transparent,
+            ),
+        )
+    }
+}
 
 private fun ValidationReason.field(): EditorField = when (this) {
     ValidationReason.EMPTY_NAME, ValidationReason.INVALID_NAME -> EditorField.NAME

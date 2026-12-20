@@ -106,7 +106,7 @@ class PresentationStoresTest {
         val manageHosts = ManageHostsService(hosts, bookmarks, vault, coordinator, SequentialIdGenerator())
         val manageSessions = ManageSessionsService(coordinator)
         val browseRemote = BrowseRemoteService(coordinator)
-        val mutateRemote = MutateRemoteNodeService(coordinator)
+        val mutateRemote = MutateRemoteNodeService(coordinator, hosts)
         val transferRemote = TransferRemoteFileService(
             coordinator = coordinator,
             localFileGateway = localFiles,
@@ -725,6 +725,92 @@ class PresentationStoresTest {
 
             assertTrue(effects.isEmpty(), "no news: $effects")
             assertEquals(HostCardStatus.Idle, h.card(id).status)
+        } finally {
+            h.close()
+        }
+    }
+
+    private fun Harness.openEditor(id: String) {
+        hostsStore.dispatch(HostsIntent.OpenEditHost(id))
+        storeScope.advanceUntilIdle()
+    }
+
+    @Test
+    fun `Turning on copy on the server first checks that the connected server allows cp`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            val id = h.browserStore.state.value.activeHostId!!
+            h.engine.lastSession!!.shellCopyAllowed = true
+            h.openEditor(id)
+            assertFalse(h.hostsStore.state.value.editor!!.copyOnServer, "off by default")
+
+            h.hostsStore.dispatch(HostsIntent.SetCopyOnServer(true))
+            h.storeScope.advanceUntilIdle()
+            assertTrue(h.hostsStore.state.value.editor!!.copyOnServer)
+
+            h.hostsStore.dispatch(HostsIntent.SaveEditor(connectAfterSave = false))
+            h.storeScope.advanceUntilIdle()
+            assertTrue(h.manageHosts.getHost(HostId(id))!!.copyOnServer, "saved with the server")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Copy on the server stays off without a connection to check with, and says so`() = runTest {
+        val h = Harness(this)
+        try {
+            val id = h.saveNas()
+            h.storeScope.advanceUntilIdle()
+            h.openEditor(id)
+            val effects = h.record(h.hostsStore.effects)
+
+            h.hostsStore.dispatch(HostsIntent.SetCopyOnServer(true))
+            h.storeScope.advanceUntilIdle()
+
+            assertFalse(h.hostsStore.state.value.editor!!.copyOnServer)
+            assertEquals(listOf<HostsEffect>(HostsEffect.ShowMessage(UiMessage.ServerCopyNeedsConnection("nas"))), effects)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Copy on the server stays off when the server does not let the account run cp, and says so`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            val id = h.browserStore.state.value.activeHostId!!
+            h.engine.lastSession!!.shellCopyAllowed = false
+            h.openEditor(id)
+            val effects = h.record(h.hostsStore.effects)
+
+            h.hostsStore.dispatch(HostsIntent.SetCopyOnServer(true))
+            h.storeScope.advanceUntilIdle()
+
+            assertFalse(h.hostsStore.state.value.editor!!.copyOnServer)
+            assertEquals(listOf<HostsEffect>(HostsEffect.ShowMessage(UiMessage.ServerCopyNotAllowed("nas"))), effects)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `When cp fails on paste the copy goes through the phone, it says so and the setting turns off`() = runTest {
+        val h = connectedBrowser(this, "/srv/backup")
+        try {
+            val id = h.browserStore.state.value.activeHostId!!
+            h.hosts.upsert(h.hosts.getById(HostId(id))!!.copy(copyOnServer = true))
+            h.engine.lastSession!!.shellCopyAllowed = false
+            val effects = h.record(h.browserStore.effects)
+
+            h.browserStore.dispatch(BrowserIntent.StageClipboard(listOf("/srv/nginx.conf"), ClipboardMode.COPY))
+            h.go(BrowserIntent.ClickItem("/srv/backup"))
+            h.browserStore.dispatch(BrowserIntent.PasteClipboard)
+            h.storeScope.advanceUntilIdle()
+
+            assertTrue(RemotePath.of("/srv/backup/nginx.conf") in h.engine.lastSession!!.nodes, "copied anyway")
+            assertTrue(BrowserEffect.ShowMessage(UiMessage.ServerCopyTurnedOff("nas")) in effects, "says so: $effects")
+            assertFalse(h.manageHosts.getHost(HostId(id))!!.copyOnServer)
         } finally {
             h.close()
         }

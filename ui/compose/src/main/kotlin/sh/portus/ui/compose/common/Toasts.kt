@@ -93,6 +93,8 @@ fun UiMessage.toastTone(): ToastTone = when (this) {
     }
     is UiMessage.ValidationError -> ToastTone.ERROR
     is UiMessage.ConnectionLost,
+    is UiMessage.ServerCopyNotAllowed,
+    is UiMessage.ServerCopyTurnedOff,
     is UiMessage.NoViewerApp,
     is UiMessage.UploadsSkipped,
     UiMessage.NothingSelectedToUpload,
@@ -103,6 +105,7 @@ fun UiMessage.toastTone(): ToastTone = when (this) {
     is UiMessage.UploadsQueued,
     is UiMessage.SharedFilesReady,
     is UiMessage.ClipboardReady,
+    is UiMessage.ServerCopyNeedsConnection,
     is UiMessage.Disconnected,
     is UiMessage.BookmarkRemoved,
     -> ToastTone.INFO

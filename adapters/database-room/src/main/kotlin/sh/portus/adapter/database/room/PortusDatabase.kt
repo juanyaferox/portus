@@ -7,6 +7,8 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Entity(tableName = "hosts")
 data class HostEntity(
@@ -21,6 +23,7 @@ data class HostEntity(
     @ColumnInfo(name = "initial_path") val initialPath: String?,
     @ColumnInfo(name = "accent_color_key") val accentColorKey: String,
     @ColumnInfo(name = "last_connected_at") val lastConnectedAtEpochMillis: Long?,
+    @ColumnInfo(name = "copy_on_server", defaultValue = "0") val copyOnServer: Boolean = false,
 )
 
 @Entity(
@@ -56,10 +59,25 @@ data class KnownHostEntity(
 
 @Database(
     entities = [HostEntity::class, BookmarkEntity::class, KnownHostEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class PortusDatabase : RoomDatabase() {
+    companion object {
+        /**
+         * Every schema change needs its migration here: the builder falls back to a destructive
+         * one, which would wipe the saved servers.
+         */
+        val MIGRATIONS: Array<Migration> = arrayOf(
+            // 2: «copiar en el servidor», off for every server saved before.
+            object : Migration(1, 2) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE `hosts` ADD COLUMN `copy_on_server` INTEGER NOT NULL DEFAULT 0")
+                }
+            },
+        )
+    }
+
     abstract fun hostDao(): HostDao
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun knownHostDao(): KnownHostDao

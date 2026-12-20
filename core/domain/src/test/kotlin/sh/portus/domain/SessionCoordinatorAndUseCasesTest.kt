@@ -28,6 +28,7 @@ import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SessionStatus
 import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.map
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.SaveHostRequest
 import sh.portus.domain.service.BrowseRemoteService
@@ -113,7 +114,7 @@ class SessionCoordinatorAndUseCasesTest {
         val manageHosts = ManageHostsService(hostRepo, bookmarks, vault, coordinator, SequentialIdGenerator())
         val manageSessions = ManageSessionsService(coordinator)
         val browser = BrowseRemoteService(coordinator)
-        val mutate = MutateRemoteNodeService(coordinator)
+        val mutate = MutateRemoteNodeService(coordinator, hostRepo)
 
         val profile = (manageHosts.saveHost(
             SaveHostRequest(
@@ -142,7 +143,7 @@ class SessionCoordinatorAndUseCasesTest {
         assertEquals(DomainResult.ok(1), chmodded)
         val renamed = mutate.rename(profile.id, RemotePath.of("/srv/ssl"), "certs")
         assertEquals(DomainResult.ok(RemotePath.of("/srv/certs")), renamed)
-        val copied = mutate.copyAll(profile.id, listOf(RemotePath.of("/srv/nginx.conf")), RemotePath.of("/srv/certs"))
+        val copied = mutate.copyAll(profile.id, listOf(RemotePath.of("/srv/nginx.conf")), RemotePath.of("/srv/certs")).map { it.count }
         assertEquals(DomainResult.ok(1), copied)
         val deleted = mutate.deleteAll(profile.id, listOf(RemotePath.of("/srv/certs")))
         assertEquals(DomainResult.ok(1), deleted)
