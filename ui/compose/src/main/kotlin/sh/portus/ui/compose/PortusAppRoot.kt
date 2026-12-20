@@ -8,6 +8,7 @@ import sh.portus.designsystem.compose.components.DockClearance
 import sh.portus.designsystem.compose.components.PortusSheet
 import androidx.compose.animation.EnterTransition
 import sh.portus.designsystem.compose.components.PortusMotion
+import sh.portus.designsystem.compose.components.PortusInflate
 import sh.portus.designsystem.compose.components.PortusOverlay
 import sh.portus.designsystem.compose.components.PortusDockKey
 import sh.portus.designsystem.compose.components.PortusDockCapsule
@@ -15,8 +16,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.scaleIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.core.tween
@@ -549,11 +548,8 @@ private fun PortusBottomDock(
                 }
             }
             Spacer(Modifier.weight(1f))
-            AnimatedVisibility(
-                visible = showUploadKey && !inSelection,
-                enter = fadeIn(tween(180, delayMillis = 120)) + scaleIn(initialScale = 0.85f),
-                exit = fadeOut(tween(90)) + scaleOut(targetScale = 0.85f),
-            ) {
+            // It inflates from a point when it comes and deflates when it goes (another screen, selecting).
+            PortusInflate(visible = showUploadKey && !inSelection) {
                 PortusDockCapsule {
                     PortusDockKey(
                         icon = PortusIcons.Upload,
