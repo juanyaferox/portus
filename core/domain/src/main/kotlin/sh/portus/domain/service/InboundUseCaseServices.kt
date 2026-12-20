@@ -239,17 +239,24 @@ class MutateRemoteNodeService(
         parent: RemotePath,
         name: String,
     ): DomainResult<RemotePath, SftpError> {
+        val target = childOf(parent, name) ?: return DomainResult.err(SftpError.InvalidPath(name))
+        return coordinator.withActiveSession(hostId) { session -> session.mkdir(target).map { target } }
+    }
+
+    override suspend fun createFile(
+        hostId: HostId,
+        parent: RemotePath,
+        name: String,
+    ): DomainResult<RemotePath, SftpError> {
+        val target = childOf(parent, name) ?: return DomainResult.err(SftpError.InvalidPath(name))
+        return coordinator.withActiveSession(hostId) { session -> session.createFile(target).map { target } }
+    }
+
+    /** [name] as one entry of [parent], trimmed; null when it is no name (empty, a path, «.» or «..»). */
+    private fun childOf(parent: RemotePath, name: String): RemotePath? {
         val clean = name.trim()
-        if (clean.isEmpty() || clean.contains('/') || clean == "." || clean == "..") {
-            return DomainResult.err(SftpError.InvalidPath(name))
-        }
-        val target = parent.resolve(clean)
-        return coordinator.withActiveSession(hostId) { session ->
-            when (val res = session.mkdir(target)) {
-                is DomainResult.Success -> DomainResult.ok(target)
-                is DomainResult.Failure -> res
-            }
-        }
+        if (clean.isEmpty() || clean.contains('/') || clean == "." || clean == "..") return null
+        return parent.resolve(clean)
     }
 
     override suspend fun rename(

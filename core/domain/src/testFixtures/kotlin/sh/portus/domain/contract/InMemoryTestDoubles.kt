@@ -599,6 +599,15 @@ class FakeSftpSession(
         return DomainResult.ok(Unit)
     }
 
+    override suspend fun createFile(path: RemotePath): DomainResult<Unit, SftpError> {
+        checkFailure()?.let { return DomainResult.err(it) }
+        if (path in nodes) return DomainResult.err(SftpError.AlreadyExists(path))
+        if (path.parent() !in nodes) return DomainResult.err(SftpError.NotFound(path.parent()))
+        nodes[path] = fileNode(path, sizeBytes = 0)
+        fileContents[path] = ByteArray(0)
+        return DomainResult.ok(Unit)
+    }
+
     override suspend fun rename(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> {
         checkFailure()?.let { return DomainResult.err(it) }
         val existing = nodes[from] ?: return DomainResult.err(SftpError.NotFound(from))

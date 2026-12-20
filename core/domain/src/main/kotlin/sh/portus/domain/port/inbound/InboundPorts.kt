@@ -123,6 +123,9 @@ interface BrowseRemoteUseCase {
 
 interface MutateRemoteNodeUseCase {
     suspend fun createDirectory(hostId: HostId, parent: RemotePath, name: String): DomainResult<RemotePath, SftpError>
+
+    /** «Archivo vacío»: an empty file [name] in [parent], never over an existing one. */
+    suspend fun createFile(hostId: HostId, parent: RemotePath, name: String): DomainResult<RemotePath, SftpError>
     suspend fun rename(hostId: HostId, from: RemotePath, newName: String): DomainResult<RemotePath, SftpError>
     suspend fun deleteAll(hostId: HostId, paths: List<RemotePath>): DomainResult<Int, SftpError>
     suspend fun chmodAll(

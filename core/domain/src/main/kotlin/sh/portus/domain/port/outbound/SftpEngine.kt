@@ -49,6 +49,9 @@ interface SftpBrowserOps {
     suspend fun listDirectory(path: RemotePath): DomainResult<List<RemoteNode>, SftpError>
     suspend fun stat(path: RemotePath): DomainResult<RemoteNode, SftpError>
     suspend fun mkdir(path: RemotePath): DomainResult<Unit, SftpError>
+
+    /** Creates an empty file at [path]; fails with [SftpError.AlreadyExists] and leaves it if one is there. */
+    suspend fun createFile(path: RemotePath): DomainResult<Unit, SftpError>
     suspend fun rename(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError>
     suspend fun delete(path: RemotePath, recursive: Boolean = true): DomainResult<Unit, SftpError>
     suspend fun chmod(path: RemotePath, permissions: PosixPermissions): DomainResult<Unit, SftpError>

@@ -19,6 +19,7 @@ import sh.portus.domain.model.LastSession
 import sh.portus.domain.model.LastSessionState
 import sh.portus.domain.model.LockGracePeriod
 import sh.portus.domain.model.PosixPermissions
+import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.ResolvedCredentials
 import sh.portus.domain.model.SftpError
@@ -122,6 +123,18 @@ object SftpEngineContractSuite {
             contractCheck((st as DomainResult.Success).value.permissions == chmodTarget) {
                 "Expected permissions ${chmodTarget.toOctalString()}, got ${st.value.permissions.toOctalString()}"
             }
+
+            val emptyFile = writableRoot.resolve("tck-empty.txt")
+            contractCheck(session.createFile(emptyFile).isSuccess) { "createFile($emptyFile) failed" }
+            val made = session.stat(emptyFile)
+            contractCheck(made is DomainResult.Success && made.value is RemoteNode.File && made.value.sizeBytes == 0L) {
+                "createFile must leave an empty file, got $made"
+            }
+            val again = session.createFile(emptyFile)
+            contractCheck(again is DomainResult.Failure && again.error is SftpError.AlreadyExists) {
+                "createFile over an existing name must fail with AlreadyExists and leave it, got $again"
+            }
+            contractCheck(session.delete(emptyFile, recursive = false).isSuccess) { "delete($emptyFile) failed" }
 
             val copiedDir = writableRoot.resolve("tck-copy")
             contractCheck(session.copy(renamedDir, copiedDir).isSuccess) { "copy failed" }

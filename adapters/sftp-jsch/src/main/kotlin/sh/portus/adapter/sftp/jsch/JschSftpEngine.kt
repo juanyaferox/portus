@@ -35,6 +35,7 @@ import sh.portus.domain.port.outbound.SftpSession
 import sh.portus.domain.port.outbound.ServerShellOps
 import sh.portus.domain.port.outbound.SftpTransferOps
 import sh.portus.domain.port.outbound.UploadSource
+import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.net.ConnectException
@@ -582,6 +583,18 @@ internal class JschSftpSession(
 
     override suspend fun mkdir(path: RemotePath): DomainResult<Unit, SftpError> = execute(path) {
         channel.mkdir(path.value)
+    }
+
+    override suspend fun createFile(path: RemotePath): DomainResult<Unit, SftpError> = execute(path) {
+        // SFTP v3 through JSch has no exclusive create: look first, and never write over a name.
+        val taken = try {
+            channel.lstat(path.value)
+            true
+        } catch (e: SftpException) {
+            if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) false else throw e
+        }
+        if (taken) throw ExpectedFailure(SftpError.AlreadyExists(path))
+        channel.put(ByteArrayInputStream(ByteArray(0)), path.value, ChannelSftp.OVERWRITE)
     }
 
     override suspend fun rename(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> = execute(to) {
