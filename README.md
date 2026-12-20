@@ -32,6 +32,11 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * Solo en vertical: la app no gira aunque el móvil tenga la rotación automática activada.
   * Para salir hacen falta dos «atrás»: el primero muestra «Vuelve a pulsar atrás para salir» sobre el dock durante 2 s, con cuatro píxeles que se apagan.
 * **Avisos discretos:** un solo aviso sobre el dock, del ancho de su texto, de esquinas cortas, con una marca de píxeles en el color de su tono (✓ hecho, i información, ! advertencia, × error) y cuatro píxeles que se apagan mientras corre su tiempo. Todos se van solos: las confirmaciones a los 4 s y los avisos y errores a los 7 s; un toque los cierra antes. Conectar a un servidor no muestra aviso: ya lo dice el explorador al abrirse.
+  * Subir y descargar no avisan al empezar (la tira del explorador ya enseña el progreso). Avisan una vez, cuando termina lo que se pidió de golpe: ««foto.jpg» subido a /srv», «4 archivos descargados en Descargas/Portus». Si algo falló, el aviso dice cuántos (advertencia) o, si falló todo, es un error.
+  * Solo una descarga grande avisa también mientras corre: «Descargando «conf.d» en .zip → Descargas/Portus. Tardará un poco: te aviso al terminar».
+    * Es grande si pasa de 50 MB: un archivo, de entrada, por su tamaño; varios, sumados.
+    * Una carpeta, cuyo tamaño no se sabe de antemano, avisa en cuanto su recorrido para el `.zip` pasa de 50 MB o de 1000 archivos.
+    * Lo ligero solo avisa al terminar.
 * **Errores con motivo, nunca técnicos:** cada fallo se cuenta en una frase corta que dice qué pasó y por qué («PC no responde. Comprueba la VPN o la red.»). Solo se nombra lo que el usuario reconoce (el servidor, el archivo, la ruta); ningún mensaje de excepción, código SFTP ni huella llega a un aviso, a la cola o a la notificación del sistema.
 * **Conexión perdida:** al volver a la app se comprueba que cada sesión siga respondiendo, y mientras está en pantalla se mira cada 15 s si el enlace sigue vivo. Si se cortó pero el servidor sigue ahí, se reconecta sola y sin avisar. Si el servidor no responde (o estaba conectado al cerrar la app y al abrirla está caído):
   * Su tarjeta muestra «conexión perdida» y el botón pasa a **reconectar** (↺).
@@ -63,7 +68,7 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * Descargas: se recuerdan los rangos ya escritos (`ByteRangeSet`) y solo se piden los huecos.
   * Subidas: se escriben en `.nombre.portus-part` y se reanudan desde el tamaño remoto (con margen de seguridad). Al terminar se publican con un *rename* atómico (`posix-rename@openssh.com`).
 * **Carpetas en `.zip`:** «bajar» con una carpeta seleccionada guarda `carpeta.zip` en Descargas/Portus, con sus subcarpetas, fechas y permisos. Los archivos sueltos de la misma selección se bajan tal cual.
-  * El aviso «Preparando carpeta.zip…» advierte de que una carpeta grande tarda en empezar. Mientras Portus la recorre, la fila de la cola y la notificación dicen cuántos archivos y bytes lleva («preparando»). Después muestran el progreso normal.
+  * Mientras Portus la recorre, la fila de la cola y la notificación dicen cuántos archivos y bytes lleva («preparando»). Después muestran el progreso normal.
   * El `.zip` lo escribe el móvil: el servidor no necesita `zip` ni `tar`, basta SFTP. Fotos, vídeos y otros formatos ya comprimidos se guardan sin volver a comprimir. El resto va con *deflate*. Con más de 4 GB se usa ZIP64.
   * Un corte de conexión repite solo el archivo que se estaba empaquetando. Los anteriores no se vuelven a pedir.
   * Los archivos y subcarpetas sin permiso de lectura se dejan fuera. La fila terminada y la notificación dicen cuántos se omitieron. Los enlaces a carpetas no se siguen (un enlace a `/` metería medio servidor en el `.zip`); los enlaces a archivos se guardan con el contenido del archivo.
@@ -72,7 +77,7 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
 * **Subir carpeta** (en «Más» de la barra «+»): se elige una carpeta del móvil y se sube entera, con sus subcarpetas, aunque estén vacías.
   * Si en el servidor ya hay una con ese nombre, se sube al lado como `carpeta (1)`; nunca se mezcla con la existente.
   * Primero se crean las carpetas en el servidor y después se encolan los archivos, cada uno con su fila en la cola. Cada archivo se abre al empezar su subida, no todos a la vez.
-  * El aviso dice cuántos archivos se encolaron; una carpeta sin archivos solo se crea.
+  * Al terminar, un solo aviso por la carpeta entera: «Carpeta «fotos» subida a /srv: 12 archivos», o cuántos fallaron. Una carpeta sin archivos solo se crea.
 * Cerrar una sesión cancela sus transferencias tras confirmarlo. La reconexión es *single-flight*: una sola por servidor aunque varias transferencias la pidan a la vez.
 
 ## Fase 4 — Pulido avanzado

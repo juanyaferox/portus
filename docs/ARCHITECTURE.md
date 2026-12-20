@@ -79,6 +79,7 @@ flowchart TD
 ### 1. `:presentation` headless (anti-acoplamiento del stack UI)
 La mayor fuga de las apps Android es meter toda la lógica de pantalla dentro de `androidx.lifecycle.ViewModel` junto a Compose y `R.string`.
 * En Portus, **`:presentation`** es **Kotlin JVM puro** y alberga las máquinas de estado MVI (`HostsStore`, `BrowserStore`, `SettingsStore`, `TransfersStore`, `ViewerStore`, `LockStore`):
+  * Avisos de transferencias (`TransferBatches`): cada acción sigue los ids que le devolvió el dominio y habla una vez, cuando la última termina (`TransfersFinished`). Nada al encolar; solo una descarga grande avisa mientras corre (`DownloadUnderway`, umbrales `BIG_DOWNLOAD_BYTES` y `BIG_DOWNLOAD_FILES`).
   * La barra «+» (`addBarOpen`) y la hoja de pegar (`pasteSheetOpen`, de la que sale `pasteSheet`) son estado del `BrowserStore`: la barra no convive con la selección (entrar en selección la cierra) y la hoja solo se abre con algo que pegar en este servidor.
   * Gestiona pestañas activas, historial de rutas (lo que retrocede el «atrás» del sistema: una visita solo se guarda cuando la carpeta llega a abrirse; `NavigateUp` sube al padre), selección múltiple, flujo de confirmación TOFU, filtros, ordenación, vista lista/cuadrícula (`1..6`, base `1` = lista) y edición de máscara `chmod`.
   * También gestiona la proyección de la cola de transferencias (velocidad, ETA, resumen), los conflictos de subida y el visor de texto: ventanas HEAD/TAIL, búsqueda y resaltado con `SyntaxHighlighter`, que es Kotlin puro y por tanto testeable sin UI.
@@ -121,6 +122,7 @@ Cada adaptador Android declara **sus propios permisos** en su `AndroidManifest.x
 * Value Objects con invariantes: `RemotePath` (POSIX normalizado), `PosixPermissions` (`0..0777`), `HostAddress` (host + puerto `1..65535`), `GridColumns` (`1..6`, por defecto `1` = lista), `ConcurrentTransfers` (`1..5`), `LockGracePeriod`.
 * Puertos auxiliares deterministas: `ClockPort`, `IdGenerator`, `DispatcherProvider`.
 * «Copiar en el servidor» (`HostProfile.copyOnServer`): `MutateRemoteNodeService.copyAll` copia con `ServerShellOps` cuando el servidor lo tiene activo. Cada llamada va en un `try/catch` que deja pasar la cancelación; si `cp` falla, esa copia y las siguientes siguen por el móvil, el ajuste se apaga y `CopyReport.serverCopyTurnedOff` lo cuenta. Un destino que ya existe se deja a la copia por el móvil, como siempre, sin apagar nada. `ManageHostsUseCase.checkServerCopy` solo pregunta a una sesión ya abierta.
+* `enqueueDownloads`, `enqueueUploads` y `uploadFolder` devuelven los `TransferId` que encolaron, para que quien los pidió pueda seguirlos hasta el final.
 * Segregación de interfaces (ISP): `SftpBrowserOps` (navegación) separado de `SftpTransferOps` (streaming, rangos, subidas reanudables).
 * `SftpBrowserOps.createFile` crea un archivo vacío y falla con `AlreadyExists` si el nombre está ocupado: nunca vacía un archivo que ya existe. `MutateRemoteNodeUseCase.createFile` comparte con `createDirectory` la comprobación del nombre.
 * «Subir carpeta» (`TransferRemoteFileUseCase.uploadFolder`):
