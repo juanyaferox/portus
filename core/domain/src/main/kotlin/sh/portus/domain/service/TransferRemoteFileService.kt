@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -25,6 +26,7 @@ import sh.portus.domain.model.FileKindClassifier
 import sh.portus.domain.model.FolderUpload
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.LocalFileRef
+import sh.portus.domain.model.LocalFolderEntry
 import sh.portus.domain.model.LocalSourceInfo
 import sh.portus.domain.model.PlannedUpload
 import sh.portus.domain.model.RemoteNode
@@ -274,8 +276,18 @@ class TransferRemoteFileService(
         destinationDir: RemotePath,
         folderRef: String,
     ): DomainResult<FolderUpload, SftpError> {
-        val folder = localSourceGateway.describeFolder(folderRef)
-            ?: return DomainResult.err(SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE))
+        val unreadable = DomainResult.err(SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE))
+        val folderName = localSourceGateway.folderName(folderRef) ?: return unreadable
+        val entries = try {
+            localSourceGateway.walkFolder(folderRef).toList()
+        } catch (io: IOException) {
+            return unreadable
+        }
+        val folder = object {
+            val name = folderName
+            val folders = entries.filterIsInstance<LocalFolderEntry.Folder>().map { it.relativePath }
+            val files = entries.filterIsInstance<LocalFolderEntry.File>().map { it.file }
+        }
         val taken = when (val listing = coordinator.withActiveSession(hostId) { it.listDirectory(destinationDir) }) {
             is DomainResult.Failure -> return listing
             is DomainResult.Success -> listing.value.mapTo(HashSet()) { it.name }

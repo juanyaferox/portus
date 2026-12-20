@@ -175,16 +175,20 @@ data class UploadPlan(
 }
 
 /**
- * A folder picked on the phone, walked whole: its [name], every subfolder inside it ([folders],
- * empty ones too, as paths inside it with parents before children) and every file ([files]).
+ * What walking a folder picked on the phone hands out, as it is found: every subfolder (empty ones
+ * too) and every file, each with its path inside the picked folder, a folder before what it holds.
  */
-data class LocalFolder(
-    val name: String,
-    val folders: List<String>,
-    val files: List<LocalFolderFile>,
-)
+sealed interface LocalFolderEntry {
+    val relativePath: String
 
-/** A file of a [LocalFolder]: its reference, its path inside the folder («2026/foto.jpg») and size. */
+    data class Folder(override val relativePath: String) : LocalFolderEntry
+
+    data class File(val file: LocalFolderFile) : LocalFolderEntry {
+        override val relativePath: String get() = file.relativePath
+    }
+}
+
+/** A file of a picked folder: its reference, its path inside the folder («2026/foto.jpg») and size. */
 data class LocalFolderFile(
     val ref: String,
     val relativePath: String,

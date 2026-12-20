@@ -13,9 +13,14 @@ import android.system.Os
 import android.system.OsConstants
 import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withContext
 import sh.portus.domain.model.DomainResult
-import sh.portus.domain.model.LocalFolder
+import sh.portus.domain.model.LocalFolderEntry
 import sh.portus.domain.model.LocalSourceInfo
 import sh.portus.domain.model.LocalFolderFile
 import sh.portus.domain.model.FailureReason
@@ -78,45 +83,69 @@ class AndroidLocalSourceGateway(
         }
     }
 
-    override suspend fun describeFolder(folderRef: String): LocalFolder? = withContext(Dispatchers.IO) {
+    override suspend fun folderName(folderRef: String): String? = withContext(Dispatchers.IO) {
         // A revoked grant, a vanished folder or a reference that is no tree all read as «can not read it».
-        runCatching { walkTree(folderRef.toUri()) }.getOrNull()
+        runCatching { nameOfTree(folderRef.toUri()) }.getOrNull()
     }
 
-    /** The picked SAF tree, breadth first: every folder comes before the ones inside it. */
-    private fun walkTree(tree: Uri): LocalFolder? {
-        val rootId = DocumentsContract.getTreeDocumentId(tree)
-        val rootUri = DocumentsContract.buildDocumentUriUsingTree(tree, rootId)
-        // The Bundle form of query: what DocumentsProvider implements (minSdk 26 has it).
-        val name = resolver.query(rootUri, arrayOf(Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE), null as Bundle?, null)?.use { c ->
-            if (c.moveToFirst() && c.text(Document.COLUMN_MIME_TYPE) == Document.MIME_TYPE_DIR) c.text(Document.COLUMN_DISPLAY_NAME) else null
-        } ?: return null
-
-        val folders = mutableListOf<String>()
-        val files = mutableListOf<LocalFolderFile>()
+    /**
+     * The picked SAF tree, breadth first: one listing per folder, and what each listing finds is
+     * handed out before the next folder is listed, so a big tree starts going up at once.
+     */
+    override fun walkFolder(folderRef: String): Flow<LocalFolderEntry> = flow {
+        val tree = folderRef.toUri()
+        val rootId = runCatching { DocumentsContract.getTreeDocumentId(tree).takeIf { nameOfTree(tree) != null } }.getOrNull()
+            ?: throw IOException("Not a readable picked folder: $folderRef")
         val pending = ArrayDeque(listOf(rootId to ""))
         while (pending.isNotEmpty()) {
             val (docId, prefix) = pending.removeFirst()
-            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
-            val listed = resolver.query(children, CHILD_COLUMNS, null as Bundle?, null)?.use { c ->
+            val found = listChildren(tree, docId, prefix) ?: throw IOException("Can not list ${prefix.ifEmpty { "/" }}")
+            for (entry in found) {
+                if (entry is ListedEntry.Dir) pending += entry.docId to entry.entry.relativePath
+                emit(entry.entry)
+            }
+        }
+    }.flowOn(Dispatchers.IO).buffer(Channel.RENDEZVOUS)
+
+    private sealed interface ListedEntry {
+        val entry: LocalFolderEntry
+
+        class Dir(val docId: String, override val entry: LocalFolderEntry.Folder) : ListedEntry
+        class Doc(override val entry: LocalFolderEntry.File) : ListedEntry
+    }
+
+    /** The folder's own display name, if [tree] is a readable folder. */
+    private fun nameOfTree(tree: Uri): String? {
+        val rootUri = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        // The Bundle form of query: what DocumentsProvider implements (minSdk 26 has it).
+        return resolver.query(rootUri, arrayOf(Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE), null as Bundle?, null)?.use { c ->
+            if (c.moveToFirst() && c.text(Document.COLUMN_MIME_TYPE) == Document.MIME_TYPE_DIR) c.text(Document.COLUMN_DISPLAY_NAME) else null
+        }
+    }
+
+    /** One folder's children, or null when it can not be listed. Columns are read by name. */
+    private fun listChildren(tree: Uri, docId: String, prefix: String): List<ListedEntry>? {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+        return runCatching {
+            resolver.query(children, CHILD_COLUMNS, null as Bundle?, null)?.use { c ->
+                val listed = ArrayList<ListedEntry>(c.count.coerceAtLeast(0))
                 while (c.moveToNext()) {
                     val childId = c.text(Document.COLUMN_DOCUMENT_ID) ?: continue
                     val childName = c.text(Document.COLUMN_DISPLAY_NAME)?.takeIf { it.isNotBlank() } ?: continue
                     val mime = c.text(Document.COLUMN_MIME_TYPE)
                     val path = if (prefix.isEmpty()) childName else "$prefix/$childName"
-                    if (mime == Document.MIME_TYPE_DIR) {
-                        folders += path
-                        pending += childId to path
+                    listed += if (mime == Document.MIME_TYPE_DIR) {
+                        ListedEntry.Dir(childId, LocalFolderEntry.Folder(path))
                     } else {
                         val sizeAt = c.getColumnIndex(Document.COLUMN_SIZE)
                         val size = if (sizeAt < 0 || c.isNull(sizeAt)) -1L else c.getLong(sizeAt)
-                        files += LocalFolderFile(DocumentsContract.buildDocumentUriUsingTree(tree, childId).toString(), path, size, mime)
+                        val ref = DocumentsContract.buildDocumentUriUsingTree(tree, childId).toString()
+                        ListedEntry.Doc(LocalFolderEntry.File(LocalFolderFile(ref, path, size, mime)))
                     }
                 }
+                listed
             }
-            if (listed == null) return null
-        }
-        return LocalFolder(name, folders, files)
+        }.getOrNull()
     }
 
     private fun describeOne(ref: String): LocalSourceInfo? {

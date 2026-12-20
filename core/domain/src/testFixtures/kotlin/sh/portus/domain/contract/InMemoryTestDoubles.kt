@@ -25,7 +25,7 @@ import sh.portus.domain.model.LastSession
 import sh.portus.domain.model.LocalFileRef
 import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.LocalFolderFile
-import sh.portus.domain.model.LocalFolder
+import sh.portus.domain.model.LocalFolderEntry
 import sh.portus.domain.model.LocalSourceInfo
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemoteNode
@@ -57,6 +57,7 @@ import sh.portus.domain.port.outbound.SftpTransferOps
 import sh.portus.domain.port.outbound.ThumbnailStore
 import sh.portus.domain.port.outbound.UploadSource
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -767,7 +768,10 @@ class FakeSftpEngine(
 /** In-memory local content for upload tests. */
 class FakeLocalSourceGateway : LocalSourceGateway {
     private val files = LinkedHashMap<String, Pair<String, ByteArray>>()
-    private val folders = LinkedHashMap<String, LocalFolder>()
+    private val folders = LinkedHashMap<String, Pair<String, List<LocalFolderEntry>>>()
+
+    /** Runs before each entry of a folder walk is handed out: a test can hold the walk there. */
+    var walkGate: (suspend (LocalFolderEntry) -> Unit)? = null
     var openCount: Int = 0
         private set
     var closeCount: Int = 0
@@ -794,8 +798,10 @@ class FakeLocalSourceGateway : LocalSourceGateway {
         }
         val all = (parents + emptyFolders.flatMap { path -> path.split('/').let { p -> p.indices.map { p.take(it + 1).joinToString("/") } } })
             .distinct()
-            .sortedBy { it.count { c -> c == '/' } }
-        folders[ref] = LocalFolder(name, all, fileEntries)
+        // Breadth first, like the real walk: what sits at one depth, then the next.
+        val entries = (all.map { LocalFolderEntry.Folder(it) } + fileEntries.map { LocalFolderEntry.File(it) })
+            .sortedBy { it.relativePath.count { c -> c == '/' } }
+        folders[ref] = name to entries
     }
 
     /** The file at [ref] goes away (deleted on the phone, or its grant revoked). */
@@ -803,7 +809,15 @@ class FakeLocalSourceGateway : LocalSourceGateway {
         files.remove(ref)
     }
 
-    override suspend fun describeFolder(folderRef: String): LocalFolder? = folders[folderRef]
+    override suspend fun folderName(folderRef: String): String? = folders[folderRef]?.first
+
+    override fun walkFolder(folderRef: String): Flow<LocalFolderEntry> = flow {
+        val (_, entries) = folders[folderRef] ?: throw IOException("No such folder: $folderRef")
+        for (entry in entries) {
+            walkGate?.invoke(entry)
+            emit(entry)
+        }
+    }
 
     override suspend fun describe(refs: List<String>): List<LocalSourceInfo> = refs.mapNotNull { ref ->
         files[ref]?.let { (name, bytes) -> LocalSourceInfo(ref, name, bytes.size.toLong(), null) }
