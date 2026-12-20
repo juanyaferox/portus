@@ -38,7 +38,15 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * Sale el aviso «Se perdió la conexión con X», una sola vez por corte.
   * El explorador no enseña la carpeta de antes: dice «conexión perdida», el motivo y un botón «Reconectar» que te deja en el explorador.
   * Cada vez que vuelves a la app se reintenta solo y sin avisar; cuando el servidor responde, el explorador vuelve a la carpeta en la que estaba.
-  * Selección múltiple con barra contextual inferior: **copiar, mover, renombrar, crear carpeta, borrar y editor visual `chmod` 3×3** sincronizado con octal y `rwxr-xr-x`.
+  * Selección múltiple con barra contextual inferior: **copiar, mover, renombrar, borrar y editor visual `chmod` 3×3** sincronizado con octal y `rwxr-xr-x`.
+  * **Botón «+»** junto al dock, solo en el explorador y con el servidor conectado. Al tocarlo, el dock se convierte en la barra **Subir · Carpeta · Pegar · Más**, con una «×» donde estaba el «+». La «×» o el «atrás» la cierran; cambiar de pantalla o perder la conexión también.
+    * **Subir** abre el selector del sistema; **Carpeta** pide el nombre de una carpeta nueva.
+    * **Más** ofrece **Subir carpeta** (una carpeta del móvil entera, con sus subcarpetas) y **Archivo vacío** (pide el nombre; si ya existe, no lo toca y lo dice).
+    * Crear y subir solo están aquí: el menú «más» de la cabecera ya no los repite.
+  * **Pegar** está siempre en la barra y se apaga si no hay nada copiado en este servidor o mientras se pega. Abre una hoja con lo que se va a pegar:
+    * «Copiar N elementos» o «Mover N elementos», hacia «servidor:/ruta».
+    * El número en grande, el total (los archivos por tamaño, las carpetas contadas aparte) y los nombres en una línea.
+    * **Pegar aquí** pega; **Descartar** vacía el portapapeles; la «×» (o bajar la hoja) cierra sin perder lo copiado.
   * **Copiar en el servidor** (en la ficha de cada servidor, apagado por defecto): las copias dentro del servidor las hace el propio servidor con `cp`, sin pasar los datos por el móvil.
     * Al activarlo se comprueba con la sesión abierta que la cuenta puede usar `cp`. Sin conexión, o si la cuenta es solo SFTP, no se activa y lo dice.
     * Si una copia con `cp` falla (por ejemplo, porque han quitado el permiso), esa copia sigue por el móvil, lo avisa y el ajuste se desactiva.
@@ -60,7 +68,11 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * Un corte de conexión repite solo el archivo que se estaba empaquetando. Los anteriores no se vuelven a pedir.
   * Los archivos y subcarpetas sin permiso de lectura se dejan fuera. La fila terminada y la notificación dicen cuántos se omitieron. Los enlaces a carpetas no se siguen (un enlace a `/` metería medio servidor en el `.zip`); los enlaces a archivos se guardan con el contenido del archivo.
 * **Instalar APK:** abrir un `.apk` lo pasa al instalador del sistema. La primera vez Android pide permitir «Instalar apps desconocidas» desde Portus.
-* **Subidas desde el selector del sistema (SAF)** con el botón flotante del explorador, y **desde otras apps** con «Compartir → Subir con Portus» (uno o varios archivos). Si el nombre ya existe se puede **reemplazar, mantener ambos** (`nombre (1).ext`) u **omitir**.
+* **Subidas desde el selector del sistema (SAF)** con «Subir» en la barra «+» del explorador, y **desde otras apps** con «Compartir → Subir con Portus» (uno o varios archivos). Si el nombre ya existe se puede **reemplazar, mantener ambos** (`nombre (1).ext`) u **omitir**.
+* **Subir carpeta** (en «Más» de la barra «+»): se elige una carpeta del móvil y se sube entera, con sus subcarpetas, aunque estén vacías.
+  * Si en el servidor ya hay una con ese nombre, se sube al lado como `carpeta (1)`; nunca se mezcla con la existente.
+  * Primero se crean las carpetas en el servidor y después se encolan los archivos, cada uno con su fila en la cola. Cada archivo se abre al empezar su subida, no todos a la vez.
+  * El aviso dice cuántos archivos se encolaron; una carpeta sin archivos solo se crea.
 * Cerrar una sesión cancela sus transferencias tras confirmarlo. La reconexión es *single-flight*: una sola por servidor aunque varias transferencias la pidan a la vez.
 
 ## Fase 4 — Pulido avanzado

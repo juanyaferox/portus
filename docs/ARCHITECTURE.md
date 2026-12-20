@@ -79,6 +79,7 @@ flowchart TD
 ### 1. `:presentation` headless (anti-acoplamiento del stack UI)
 La mayor fuga de las apps Android es meter toda la lógica de pantalla dentro de `androidx.lifecycle.ViewModel` junto a Compose y `R.string`.
 * En Portus, **`:presentation`** es **Kotlin JVM puro** y alberga las máquinas de estado MVI (`HostsStore`, `BrowserStore`, `SettingsStore`, `TransfersStore`, `ViewerStore`, `LockStore`):
+  * La barra «+» (`addBarOpen`) y la hoja de pegar (`pasteSheetOpen`, de la que sale `pasteSheet`) son estado del `BrowserStore`: la barra no convive con la selección (entrar en selección la cierra) y la hoja solo se abre con algo que pegar en este servidor.
   * Gestiona pestañas activas, historial de rutas (lo que retrocede el «atrás» del sistema: una visita solo se guarda cuando la carpeta llega a abrirse; `NavigateUp` sube al padre), selección múltiple, flujo de confirmación TOFU, filtros, ordenación, vista lista/cuadrícula (`1..6`, base `1` = lista) y edición de máscara `chmod`.
   * También gestiona la proyección de la cola de transferencias (velocidad, ETA, resumen), los conflictos de subida y el visor de texto: ventanas HEAD/TAIL, búsqueda y resaltado con `SyntaxHighlighter`, que es Kotlin puro y por tanto testeable sin UI.
   * Emite estados inmutables (`StateFlow<State>`) y efectos puntuales (`SharedFlow<Effect>`) con claves semánticas (`UiMessage`, `FileKind`, `ThemeMode`), **nunca** `R.string`, `Color` ni `Context`.
@@ -103,6 +104,7 @@ Cada tecnología externa vive en su propio módulo implementando **solo sus puer
 * `:adapter-prefs-datastore` → `PreferencesRepository`, `LastSessionStore` (cada uno en su archivo)
 * `:adapter-crypto-keystore` → `SecretVault`
 * `:adapter-local-files` → `LocalFileGateway`, `LocalSourceGateway` (SAF / compartir), `ThumbnailStore`, `TransferBackgroundBridge`
+  * `LocalSourceGateway.describeFolder` recorre a lo ancho una carpeta elegida con `OpenDocumentTree` y devuelve sus subcarpetas y archivos con su ruta relativa. Pide las columnas con la forma `Bundle` de `query` y las lee por nombre: hay proveedores que ignoran la proyección.
 * `:adapter-network-android` → `NetworkMonitor`
 
 Ningún adaptador conoce a otro adaptador. Gradle impide los imports cruzados en tiempo de compilación.
@@ -120,6 +122,10 @@ Cada adaptador Android declara **sus propios permisos** en su `AndroidManifest.x
 * Puertos auxiliares deterministas: `ClockPort`, `IdGenerator`, `DispatcherProvider`.
 * «Copiar en el servidor» (`HostProfile.copyOnServer`): `MutateRemoteNodeService.copyAll` copia con `ServerShellOps` cuando el servidor lo tiene activo. Cada llamada va en un `try/catch` que deja pasar la cancelación; si `cp` falla, esa copia y las siguientes siguen por el móvil, el ajuste se apaga y `CopyReport.serverCopyTurnedOff` lo cuenta. Un destino que ya existe se deja a la copia por el móvil, como siempre, sin apagar nada. `ManageHostsUseCase.checkServerCopy` solo pregunta a una sesión ya abierta.
 * Segregación de interfaces (ISP): `SftpBrowserOps` (navegación) separado de `SftpTransferOps` (streaming, rangos, subidas reanudables).
+* `SftpBrowserOps.createFile` crea un archivo vacío y falla con `AlreadyExists` si el nombre está ocupado: nunca vacía un archivo que ya existe. `MutateRemoteNodeUseCase.createFile` comparte con `createDirectory` la comprobación del nombre.
+* «Subir carpeta» (`TransferRemoteFileUseCase.uploadFolder`):
+  * Toma el primer nombre libre (`carpeta (1)`…), crea las carpetas remotas (una que ya existe como carpeta cuenta como creada) y encola una subida por archivo.
+  * Las tareas se encolan sin abrir su origen: cada una lo abre al empezar (`sourceFor`) y el motor lo cierra al acabar el trabajo, así una carpeta de miles de archivos no deja miles de descriptores abiertos.
 * `listDirectory` de un archivo falla con `NotADirectory`, nunca lista el archivo como hijo de sí mismo. JSch responde a `ls archivo` con ese archivo solo; el adaptador lo detecta y lo confirma con un `stat` (solo en ese caso). El TCK lo comprueba.
 * `AuthMethod` sellado desde día 1: `AuthMethod.Password` (flujo principal VPN + contraseña Linux) y `AuthMethod.SshKey` (opcional, sin tocar esquema ni dominio).
 
