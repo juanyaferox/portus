@@ -4,11 +4,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalAccessibilityManager
-import kotlinx.coroutines.delay
 import sh.portus.designsystem.compose.components.PortusMessageSlot
 import sh.portus.designsystem.compose.components.PortusToast
 import sh.portus.designsystem.compose.components.ToastTone
@@ -23,6 +24,10 @@ const val ALERT_TOAST_MILLIS = 7_000L
 
 /** One showing of a message: the same text shown again is a new toast with its full time. */
 class Toast internal constructor(val message: UiMessage) {
+    /** The share of its time left, 1 → 0: drives the countdown pixels. */
+    var remaining: Float by mutableFloatStateOf(1f)
+        internal set
+
     /** Every toast goes by itself; what went wrong just gets more time than what went right. */
     val millis: Long
         get() = when (message.toastTone()) {
@@ -56,14 +61,18 @@ fun PortusToastHost(toasts: ToastController, modifier: Modifier = Modifier) {
     val accessibility = LocalAccessibilityManager.current
     LaunchedEffect(current) {
         val toast = current ?: return@LaunchedEffect
-        delay(
-            accessibility?.calculateRecommendedTimeoutMillis(
-                toast.millis,
-                containsIcons = false,
-                containsText = true,
-                containsControls = false,
-            ) ?: toast.millis,
-        )
+        val millis = accessibility?.calculateRecommendedTimeoutMillis(
+            toast.millis,
+            containsIcons = false,
+            containsText = true,
+            containsControls = false,
+        ) ?: toast.millis
+        // Frame time, not an animation: the toast keeps its time even with system animations off.
+        val start = withFrameMillis { it }
+        do {
+            val elapsed = withFrameMillis { it } - start
+            toast.remaining = (1f - elapsed.toFloat() / millis).coerceAtLeast(0f)
+        } while (elapsed < millis)
         toasts.dismiss(toast)
     }
     PortusMessageSlot(value = current, modifier = modifier) { toast ->
@@ -71,6 +80,7 @@ fun PortusToastHost(toasts: ToastController, modifier: Modifier = Modifier) {
             message = toast.message.toSpanishText(),
             tone = toast.message.toastTone(),
             onDismiss = { toasts.dismiss(toast) },
+            remaining = { toast.remaining },
         )
     }
 }

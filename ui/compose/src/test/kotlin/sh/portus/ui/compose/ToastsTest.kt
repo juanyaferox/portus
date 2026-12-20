@@ -9,6 +9,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -74,6 +75,19 @@ class ToastsTest {
         assertTrue(shown(created))
 
         settle(TOAST_MILLIS + 400)
+        assertFalse(shown(created))
+    }
+
+    @Test
+    fun itsCountdownRunsDownOverItsTime() {
+        launch()
+        show(created)
+        val toast = toasts.current!!
+        settle(TOAST_MILLIS / 2 - 400)
+        assertTrue("half way, about half is left (${toast.remaining})", toast.remaining in 0.4f..0.6f)
+
+        settle(TOAST_MILLIS / 2 + 400)
+        assertEquals(0f, toast.remaining)
         assertFalse(shown(created))
     }
 

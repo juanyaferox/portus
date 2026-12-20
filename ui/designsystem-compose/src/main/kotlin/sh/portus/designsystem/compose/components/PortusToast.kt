@@ -1,10 +1,7 @@
 package sh.portus.designsystem.compose.components
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
@@ -14,7 +11,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import sh.portus.designsystem.compose.theme.PortusThemeTokens
 
-/** What a toast reports: drives its signal dot (accent, info, warning or danger). */
+/** What a toast reports: drives the colour and the shape of its pixel mark. */
 enum class ToastTone {
     SUCCESS,
     INFO,
@@ -22,10 +19,15 @@ enum class ToastTone {
     ERROR,
 }
 
+/** Toasts are modules with short corners, squarer than the exit hint's capsule. */
+private val ToastShape = RoundedCornerShape(12.dp)
+
 /**
- * A toast: the message capsule on the raised surface, as wide as its text, with a 6 dp signal dot
- * in the tone's colour before it (the text says what happened; the dot only echoes it). No icon
- * badge, a faint hairline and a soft shadow. Every toast goes by itself; tapping it closes it sooner.
+ * A toast («Píxel»): a module with short corners on the raised surface, a faint hairline and a soft
+ * shadow. Before the text, the tone's 5×5 pixel mark in its colour (a check for done, an i for
+ * news, ! for a warning, × for an error); after it, the four countdown pixels of the exit hint,
+ * which go dark as [remaining] (1 → 0, read at draw time only) runs out. The text says what
+ * happened; both marks are decoration. Every toast goes by itself; tapping it closes it sooner.
  */
 @Composable
 fun PortusToast(
@@ -33,6 +35,7 @@ fun PortusToast(
     tone: ToastTone,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    remaining: () -> Float = { 1f },
 ) {
     val colors = PortusThemeTokens.colors
     val signal = when (tone) {
@@ -45,16 +48,18 @@ fun PortusToast(
         message = message,
         container = colors.surfaceElevated,
         ink = colors.textPrimary,
+        shape = ToastShape,
         modifier = modifier
-            .shadow(elevation = 6.dp, shape = MessageShape, ambientColor = Color.Black, spotColor = Color.Black)
-            .border(1.dp, colors.textPrimary.copy(alpha = 0.08f), MessageShape)
-            .portusPressable(MessageShape, onClick = onDismiss, pressedScale = 0.97f)
+            .shadow(elevation = 6.dp, shape = ToastShape, ambientColor = Color.Black, spotColor = Color.Black)
+            .border(1.dp, colors.textPrimary.copy(alpha = 0.08f), ToastShape)
+            .portusPressable(ToastShape, onClick = onDismiss, pressedScale = 0.97f)
             .semantics {
                 dismiss {
                     onDismiss()
                     true
                 }
             },
-        leading = { Box(Modifier.size(6.dp).background(signal, CircleShape)) },
+        leading = { PortusPixelGlyph(rows = tone.glyph(), color = signal) },
+        trailing = { PortusCountdownPixels(remaining = remaining, ink = colors.textMuted) },
     )
 }
