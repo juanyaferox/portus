@@ -38,6 +38,11 @@ sealed interface SftpError {
         val path: RemotePath,
     ) : SftpError
 
+    /** A folder was expected (to list or to open) and [path] is a file. */
+    data class NotADirectory(
+        val path: RemotePath,
+    ) : SftpError
+
     data class InvalidPath(
         val raw: String,
     ) : SftpError

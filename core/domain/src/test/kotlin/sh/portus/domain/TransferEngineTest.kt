@@ -383,4 +383,175 @@ class TransferEngineTest {
             h.close()
         }
     }
+
+    private fun Harness.folder(path: String) {
+        fs.nodes[RemotePath.of(path)] = FakeSftpSession.dirNode(RemotePath.of(path))
+    }
+
+    /** name -> bytes, read through the central directory like a file manager does. */
+    private fun unzip(bytes: ByteArray): Map<String, List<Byte>> {
+        val file = java.io.File.createTempFile("portus-engine", ".zip")
+        try {
+            file.writeBytes(bytes)
+            val central = java.util.zip.ZipFile(file).use { zf ->
+                zf.entries().toList().associate { e -> e.name to zf.getInputStream(e).use { it.readBytes().toList() } }
+            }
+            val streamed = java.util.zip.ZipInputStream(bytes.inputStream()).use { zin ->
+                generateSequence { zin.nextEntry }.associate { it.name to zin.readBytes().toList() }
+            }
+            assertEquals(central, streamed, "local headers and central directory must agree")
+            return central
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun `a folder downloads as one zip that keeps its tree and contents`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            h.folder("/srv/fotos")
+            h.folder("/srv/fotos/viaje")
+            h.folder("/srv/fotos/vacia")
+            val photo = bytes(20_000, seed = 3)
+            val notes = "hola, esto se comprime\n".repeat(500).toByteArray()
+            val log = bytes(9_000, seed = 5)
+            h.fs.putFile(RemotePath.of("/srv/fotos/playa.jpg"), photo)
+            h.fs.putFile(RemotePath.of("/srv/fotos/notas.txt"), notes)
+            h.fs.putFile(RemotePath.of("/srv/fotos/viaje/ruta.log"), log)
+
+            assertEquals(DomainResult.ok(1), h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/fotos"))))
+            val queued = h.task("fotos.zip")
+            assertTrue(queued.isArchive)
+            h.scope.advanceUntilIdle()
+
+            val state = h.task("fotos.zip").state
+            assertTrue(state is TransferState.Completed, "state=$state")
+            val outcome = (state as TransferState.Completed).outcome as TransferOutcome.SavedLocally
+            assertEquals(0, outcome.skippedEntries)
+            assertEquals("application/zip", outcome.localFile.mimeType)
+
+            val zip = h.localFiles.downloadedFiles.getValue("fotos.zip")
+            assertTrue(zip.size < photo.size + notes.size + log.size, "text is deflated")
+            val entries = unzip(zip)
+            assertEquals(
+                listOf("fotos/", "fotos/notas.txt", "fotos/playa.jpg", "fotos/vacia/", "fotos/viaje/", "fotos/viaje/ruta.log"),
+                entries.keys.toList(),
+            )
+            assertEquals(photo.toList(), entries["fotos/playa.jpg"])
+            assertEquals(notes.toList(), entries["fotos/notas.txt"])
+            assertEquals(log.toList(), entries["fotos/viaje/ruta.log"])
+            assertEquals(photo.size + notes.size + log.size.toLong(), h.fs.bytesDownloaded, "each file is read once")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a dropped connection while packing a folder repeats only the file being packed`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            h.folder("/srv/datos")
+            val first = bytes(8 * 1024, seed = 11)
+            val second = bytes(64 * 1024, seed = 17)
+            h.fs.putFile(RemotePath.of("/srv/datos/a.bin"), first)
+            h.fs.putFile(RemotePath.of("/srv/datos/b.bin"), second)
+            h.fs.transferFaults += FakeRemoteFileSystem.TransferFault(afterBytes = 10L * 1024)
+
+            h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/datos")))
+            h.scope.advanceUntilIdle()
+
+            assertTrue(h.task("datos.zip").state is TransferState.Completed, "state=${h.task("datos.zip").state}")
+            val entries = unzip(h.localFiles.downloadedFiles.getValue("datos.zip"))
+            assertEquals(first.toList(), entries["datos/a.bin"])
+            assertEquals(second.toList(), entries["datos/b.bin"])
+            // a.bin once, the 8 KB of b.bin sent before the drop, then b.bin again from the start.
+            assertEquals(first.size + 8L * 1024 + second.size, h.fs.bytesDownloaded)
+            assertEquals(2, h.engine.connectCalls)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `pausing a folder archive and resuming it still produces a valid zip`() = runTest {
+        val h = Harness(this, maxConcurrent = 1)
+        try {
+            h.connect()
+            h.folder("/srv/obra")
+            val small = bytes(4 * 1024, seed = 2)
+            val big = bytes(48 * 1024, seed = 9)
+            h.fs.putFile(RemotePath.of("/srv/obra/a.txt"), small)
+            h.fs.putFile(RemotePath.of("/srv/obra/z.iso"), big)
+            val gate = Channel<Unit>(Channel.UNLIMITED)
+            h.fs.chunkGate = { path, _ -> if (path.name == "z.iso") gate.receive() }
+
+            h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/obra")))
+            repeat(3) { gate.send(Unit) }
+            h.scope.advanceUntilIdle()
+            assertTrue(h.task("obra.zip").state is TransferState.Running, "state=${h.task("obra.zip").state}")
+
+            h.service.pauseTransfer(h.task("obra.zip").id)
+            gate.send(Unit)
+            h.scope.advanceUntilIdle()
+            assertTrue(h.task("obra.zip").state is TransferState.Paused, "state=${h.task("obra.zip").state}")
+
+            h.service.resumeTransfer(h.task("obra.zip").id)
+            repeat(64) { gate.send(Unit) }
+            h.scope.advanceUntilIdle()
+
+            assertTrue(h.task("obra.zip").state is TransferState.Completed, "state=${h.task("obra.zip").state}")
+            val entries = unzip(h.localFiles.downloadedFiles.getValue("obra.zip"))
+            assertEquals(small.toList(), entries["obra/a.txt"])
+            assertEquals(big.toList(), entries["obra/z.iso"])
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `unreadable files and folders are left out of the zip and counted`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            h.folder("/srv/etc")
+            h.folder("/srv/etc/privada")
+            h.fs.putFile(RemotePath.of("/srv/etc/hosts"), "127.0.0.1 localhost\n".toByteArray())
+            h.fs.putFile(RemotePath.of("/srv/etc/shadow"), "root:x".toByteArray())
+            h.fs.putFile(RemotePath.of("/srv/etc/privada/clave"), "secreto".toByteArray())
+            h.fs.unreadable[RemotePath.of("/srv/etc/shadow")] = SftpError.PermissionDenied(RemotePath.of("/srv/etc/shadow"))
+            h.fs.unreadable[RemotePath.of("/srv/etc/privada")] = SftpError.PermissionDenied(RemotePath.of("/srv/etc/privada"))
+
+            h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/etc")))
+            h.scope.advanceUntilIdle()
+
+            val state = h.task("etc.zip").state
+            assertTrue(state is TransferState.Completed, "state=$state")
+            assertEquals(2, ((state as TransferState.Completed).outcome as TransferOutcome.SavedLocally).skippedEntries)
+            assertEquals(listOf("etc/", "etc/hosts"), unzip(h.localFiles.downloadedFiles.getValue("etc.zip")).keys.toList())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a folder that cannot be listed at all fails instead of saving an empty zip`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            h.folder("/srv/root")
+            h.fs.unreadable[RemotePath.of("/srv/root")] = SftpError.PermissionDenied(RemotePath.of("/srv/root"))
+
+            h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/root")))
+            h.scope.advanceUntilIdle()
+
+            val state = h.task("root.zip").state
+            assertTrue(state is TransferState.Failed && state.error is SftpError.PermissionDenied, "state=$state")
+            assertFalse(h.localFiles.downloadedFiles.containsKey("root.zip"))
+        } finally {
+            h.close()
+        }
+    }
 }

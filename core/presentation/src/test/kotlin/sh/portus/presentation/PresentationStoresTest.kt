@@ -804,4 +804,48 @@ class PresentationStoresTest {
             h.close()
         }
     }
+
+    @Test
+    fun `A file path typed in Ir a ruta is refused instead of opened as a folder`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            val effects = mutableListOf<BrowserEffect>()
+            val job = h.storeScope.launch { h.browserStore.effects.collect { effects += it } }
+            h.go(BrowserIntent.OpenEditPath)
+            h.go(BrowserIntent.UpdateDialogInput("/srv/nginx.conf"))
+
+            assertEquals("/srv", h.go(BrowserIntent.ConfirmDialog), "the explorer stays in the folder it was in")
+            assertEquals(
+                BrowserEffect.ShowMessage(UiMessage.ConnectionError(ErrorKind.NOT_A_DIRECTORY, "nginx.conf")),
+                effects.last(),
+            )
+            val state = h.browserStore.state.value
+            assertFalse(state.canNavigateBack, "a refused path is not a visit")
+            assertTrue(state.items.any { it.path == "/srv/nginx.conf" }, "the listing is still /srv's: ${state.items}")
+            job.cancel()
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Downloading a folder queues one zip and warns that preparing it can take a while`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            val effects = mutableListOf<BrowserEffect>()
+            val job = h.storeScope.launch { h.browserStore.effects.collect { effects += it } }
+            h.go(BrowserIntent.DownloadPaths(listOf("/srv/conf.d", "/srv/nginx.conf")))
+
+            assertEquals(
+                BrowserEffect.ShowMessage(UiMessage.ArchivesQueued(listOf("conf.d.zip"), 1, "Descargas/Portus")),
+                effects.last(),
+            )
+            val names = h.transfersStore.state.value.items.map { it.fileName }
+            assertEquals(setOf("conf.d.zip", "nginx.conf"), names.toSet())
+            assertTrue(h.localFiles.downloadedFiles.containsKey("conf.d.zip"), "the archive lands in Downloads")
+            job.cancel()
+        } finally {
+            h.close()
+        }
+    }
 }

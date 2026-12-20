@@ -395,7 +395,8 @@ private fun InstrumentTransferQueueRow(
     }
     val showDetailSubline = item.status == TransferStatusUi.RETRYING ||
         item.status == TransferStatusUi.FAILED ||
-        item.status == TransferStatusUi.PAUSED
+        item.status == TransferStatusUi.PAUSED ||
+        item.status == TransferStatusUi.PREPARING
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -417,6 +418,15 @@ private fun InstrumentTransferQueueRow(
                         text = item.detailText,
                         style = mono.meta,
                         color = statusColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                item.skippedNote?.let { note ->
+                    Text(
+                        text = note,
+                        style = mono.meta,
+                        color = colors.warn,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -450,6 +460,9 @@ private fun InstrumentTransferQueueRow(
                 }
                 TransferStatusUi.QUEUED -> {
                     Text("en espera", style = mono.meta, color = colors.textMuted)
+                }
+                TransferStatusUi.PREPARING -> {
+                    Text("preparando", style = mono.meta, color = colors.accent)
                 }
                 else -> Unit
             }

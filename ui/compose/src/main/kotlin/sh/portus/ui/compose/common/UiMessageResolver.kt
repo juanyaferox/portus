@@ -153,6 +153,12 @@ fun UiMessage.toSpanishText(): String = when (this) {
     } else {
         "$count descargas iniciadas → $destination"
     }
+    is UiMessage.ArchivesQueued -> {
+        val what = archiveNames.singleOrNull() ?: "${archiveNames.size} carpetas en .zip"
+        val more = if (otherDownloads > 0) " y ${countLabel(otherDownloads, "archivo", "archivos")}" else ""
+        val wait = if (archiveNames.size == 1) "Si la carpeta es grande" else "Si son grandes"
+        "Preparando $what$more → $destination. $wait, tardará un poco en empezar"
+    }
     is UiMessage.UploadsQueued -> if (count == 1) {
         "Subida iniciada → $destination"
     } else {
@@ -187,6 +193,7 @@ fun UiMessage.toSpanishText(): String = when (this) {
         ErrorKind.PERMISSION_DENIED -> "Permiso denegado en ${detail ?: "la ruta"}"
         ErrorKind.NOT_FOUND -> "Ruta no encontrada: ${detail.orEmpty()}"
         ErrorKind.ALREADY_EXISTS -> "Ya existe: ${detail.orEmpty()}"
+        ErrorKind.NOT_A_DIRECTORY -> "«${detail.orEmpty()}» es un archivo, no una carpeta"
         ErrorKind.INVALID_PATH -> "Ruta no válida: ${detail.orEmpty()}"
         ErrorKind.DISCONNECTED -> "Conexión SFTP cerrada"
         ErrorKind.CANCELLED -> "Operación cancelada"

@@ -19,6 +19,7 @@ import sh.portus.domain.model.LocalFileRef
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.RetryReason
 import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.TransferOutcome
 import sh.portus.domain.model.TransferPurpose
 import sh.portus.domain.model.TransferState
 import sh.portus.domain.model.TransferTask
@@ -265,10 +266,13 @@ class AndroidTransferBackgroundBridge(
         val isPreview = task.purpose == TransferPurpose.OPEN_PREVIEW
         val title = if (isPreview) "Listo para abrir" else "Descarga completada"
         val sizeText = ByteSizeFormatter.format(localFile.sizeBytes)
+        val skipped = ((task.state as? TransferState.Completed)?.outcome as? TransferOutcome.SavedLocally)
+            ?.skippedEntries ?: 0
+        val skippedText = if (skipped > 0) " · ${countEs(skipped, "omitido", "omitidos")} sin acceso" else ""
         val subtitle = if (isPreview) {
             "${localFile.fileName} ($sizeText) · Caché temporal · Toca para abrir"
         } else {
-            "${localFile.fileName} ($sizeText) · Descargas/Portus"
+            "${localFile.fileName} ($sizeText) · Descargas/Portus$skippedText"
         }
         val completedIcon = if (isPreview) R.drawable.ic_portus_notif_open else R.drawable.ic_portus_notif_done
 
@@ -338,6 +342,7 @@ class AndroidTransferBackgroundBridge(
             is SftpError.NotFound -> "Archivo no encontrado"
             is SftpError.Unreachable -> "Servidor inaccesible"
             is SftpError.AlreadyExists -> "Ya existe en el destino"
+            is SftpError.NotADirectory -> "No es una carpeta"
             is SftpError.Unknown -> error.detail
             else -> "Error en transferencia"
         }
@@ -375,13 +380,19 @@ class AndroidTransferBackgroundBridge(
 
         if (activeTasks.size == 1) {
             val single = activeTasks.first()
-            val verb = when (single.purpose) {
-                TransferPurpose.OPEN_PREVIEW -> "Abriendo"
-                TransferPurpose.UPLOAD -> "Subiendo"
-                TransferPurpose.DOWNLOAD -> "Descargando"
-            }
             val state = single.state
+            val verb = when {
+                state is TransferState.Preparing -> "Preparando"
+                single.purpose == TransferPurpose.OPEN_PREVIEW -> "Abriendo"
+                single.purpose == TransferPurpose.UPLOAD -> "Subiendo"
+                else -> "Descargando"
+            }
             val content = when {
+                state is TransferState.Preparing -> if (state.itemsFound == 0) {
+                    "Listando la carpeta…"
+                } else {
+                    "${countEs(state.itemsFound, "archivo", "archivos")} · ${ByteSizeFormatter.format(state.bytesFound)}"
+                }
                 state is TransferState.Retrying -> retryText(state)
                 state is TransferState.Queued -> "En cola…"
                 totalKnown > 0L -> {

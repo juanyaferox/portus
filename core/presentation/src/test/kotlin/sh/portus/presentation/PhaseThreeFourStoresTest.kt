@@ -379,6 +379,39 @@ class PhaseThreeFourStoresTest {
     }
 
     @Test
+    fun `a folder download says it is preparing the zip while it lists, then saves it`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            h.fs.nodes[RemotePath.of("/srv/conf.d/sites")] = FakeSftpSession.dirNode(RemotePath.of("/srv/conf.d/sites"))
+            h.fs.putFile(RemotePath.of("/srv/conf.d/a.conf"), ByteArray(3000) { 1 })
+            h.fs.putFile(RemotePath.of("/srv/conf.d/sites/b.conf"), ByteArray(1000) { 2 })
+            val gate = Channel<Unit>(Channel.UNLIMITED)
+            h.fs.listGate = { path -> if (path.name == "sites") gate.receive() }
+
+            h.browser.dispatch(BrowserIntent.DownloadPaths(listOf("/srv/conf.d")))
+            h.scope.advanceUntilIdle()
+            val preparing = h.transfersStore.state.value.items.single()
+            assertEquals("conf.d.zip", preparing.fileName)
+            assertEquals(TransferStatusUi.PREPARING, preparing.status)
+            assertTrue(preparing.detailText.startsWith("Preparando .zip · 1 archivo · "), preparing.detailText)
+            assertTrue(preparing.canCancel)
+            assertTrue(h.transfersStore.state.value.summary!!.startsWith("Preparando conf.d.zip"))
+
+            gate.send(Unit)
+            h.scope.advanceUntilIdle()
+            val done = h.transfersStore.state.value.items.single()
+            assertEquals(TransferStatusUi.COMPLETED, done.status, done.detailText)
+            assertEquals(null, done.skippedNote)
+            val zip = java.util.zip.ZipInputStream(h.localFiles.downloadedFiles.getValue("conf.d.zip").inputStream())
+            val names = generateSequence { zip.nextEntry }.map { it.name }.toList()
+            assertEquals(listOf("conf.d/", "conf.d/a.conf", "conf.d/sites/", "conf.d/sites/b.conf"), names)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
     fun `image and pdf cells show cached thumbnails unless thumbnails are disabled`() = runTest {
         val h = Harness(this)
         try {
