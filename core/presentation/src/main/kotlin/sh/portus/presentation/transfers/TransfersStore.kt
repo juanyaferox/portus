@@ -131,11 +131,7 @@ class TransfersStore(
                 is DomainResult.Failure -> emit(started.error.toUiMessage())
                 is DomainResult.Success -> {
                     val name = started.value.remoteFolder.name
-                    if (started.value.files == 0) {
-                        emit(UiMessage.FolderCreated(name))
-                    } else {
-                        batches.followUploads(started.value.transfers, destination = destinationPath, folderName = name, say = ::emit)
-                    }
+                    batches.followUploads(listOf(started.value.transfer), destination = destinationPath, folderName = name, say = ::emit)
                 }
             }
         }
