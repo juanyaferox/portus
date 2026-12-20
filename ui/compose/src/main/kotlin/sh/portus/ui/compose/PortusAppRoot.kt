@@ -9,7 +9,6 @@ import sh.portus.designsystem.compose.components.PortusSheet
 import androidx.compose.animation.EnterTransition
 import sh.portus.designsystem.compose.components.PortusMotion
 import sh.portus.designsystem.compose.components.PortusOverlay
-import sh.portus.designsystem.compose.components.PortusScreenSwitch
 import sh.portus.designsystem.compose.components.PortusDockKey
 import sh.portus.designsystem.compose.components.PortusDockCapsule
 import androidx.compose.foundation.layout.width
@@ -57,15 +56,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -81,6 +79,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
 import sh.portus.designsystem.compose.components.PortusBottomFade
 import sh.portus.designsystem.compose.icons.PortusIcons
@@ -126,15 +125,6 @@ import sh.portus.ui.compose.viewmodel.ViewerViewModel
 /** How often, while the app is on screen, the open sessions' links are looked at. */
 private const val CONNECTION_WATCH_MILLIS = 15_000L
 
-private enum class PortusTab(
-    val label: String,
-    val icon: ImageVector,
-) {
-    HOSTS("Servidores", PortusIcons.Server),
-    BROWSER("Explorar", PortusIcons.FolderOutline),
-    SETTINGS("Ajustes", PortusIcons.Settings),
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PortusAppRoot(
@@ -160,7 +150,11 @@ fun PortusAppRoot(
     val systemDark = isSystemInDarkTheme()
     val themeStyle = settingsState.themeVariant.toDesignStyle(systemDark)
     val accent = settingsState.accent.toDesignAccent()
-    var activeTab by rememberSaveable { mutableStateOf(PortusTab.HOSTS) }
+    // The pager is where the shown screen lives; everything else moves it through goTo.
+    val pages = rememberTabPages()
+    val activeTab = pages.tab
+    val navScope = rememberCoroutineScope()
+    val goTo: (PortusTab) -> Unit = { tab -> navScope.launch { pages.show(tab) } }
     val lifecycleOwner = LocalLifecycleOwner.current
     val viewerScrollRequests = remember { MutableSharedFlow<Int>(extraBufferCapacity = 8) }
     val latestBrowser by rememberUpdatedState(browserState)
@@ -170,7 +164,7 @@ fun PortusAppRoot(
     // Before any screen is composed, so the screens' and the viewer's own back handlers win over it.
     val exitGuard = rememberExplorerHomeBack(
         onExplorer = activeTab == PortusTab.BROWSER,
-        onGoToExplorer = { activeTab = PortusTab.BROWSER },
+        onGoToExplorer = { goTo(PortusTab.BROWSER) },
         onExitArmed = { toasts.dismiss() },
     )
 
@@ -282,7 +276,7 @@ fun PortusAppRoot(
             if (refs.isEmpty()) return@collect
             transfersViewModel.dispatch(TransfersIntent.StageSharedFiles(refs))
             viewerViewModel.dispatch(ViewerIntent.Close)
-            activeTab = if (latestBrowser.canBrowse) PortusTab.BROWSER else PortusTab.HOSTS
+            goTo(if (latestBrowser.canBrowse) PortusTab.BROWSER else PortusTab.HOSTS)
         }
     }
 
@@ -291,7 +285,7 @@ fun PortusAppRoot(
             when (effect) {
                 is HostsEffect.NavigateToBrowser -> {
                     browserViewModel.dispatch(BrowserIntent.ActivateHost(effect.hostId))
-                    activeTab = PortusTab.BROWSER
+                    goTo(PortusTab.BROWSER)
                 }
                 is HostsEffect.ShowMessage -> showMessage(effect.message)
             }
@@ -301,7 +295,7 @@ fun PortusAppRoot(
     LaunchedEffect(Unit) {
         browserViewModel.effects.collect { effect ->
             when (effect) {
-                BrowserEffect.NavigateToHosts -> activeTab = PortusTab.HOSTS
+                BrowserEffect.NavigateToHosts -> goTo(PortusTab.HOSTS)
                 is BrowserEffect.ShowMessage -> showMessage(effect.message)
                 is BrowserEffect.OpenLocalFile -> openExternally(effect.absolutePath, effect.fileName, effect.mimeType)
                 is BrowserEffect.OpenViewer -> when (val request = effect.request) {
@@ -378,10 +372,9 @@ fun PortusAppRoot(
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.statusBars),
             ) {
-                PortusScreenSwitch(
-                    targetState = activeTab,
-                    direction = { from, to -> to.ordinal.compareTo(from.ordinal) },
-                    label = "tab",
+                PortusTabPager(
+                    pages = pages,
+                    swipeEnabled = !inSelection && viewerState.content == null && !lockState.isLocked,
                     modifier = Modifier.fillMaxSize(),
                 ) { tab ->
                 when (tab) {
@@ -396,7 +389,7 @@ fun PortusAppRoot(
                         transfers = transfersState,
                         onIntent = browserViewModel::dispatch,
                         onTransfersIntent = transfersViewModel::dispatch,
-                        onGoToHosts = { activeTab = PortusTab.HOSTS },
+                        onGoToHosts = { goTo(PortusTab.HOSTS) },
                         onPickFilesToUpload = launchUploadPicker,
                     )
                     PortusTab.SETTINGS -> SettingsScreen(
@@ -419,7 +412,7 @@ fun PortusAppRoot(
                     transferBadge = transfersState.activeCount,
                     showUploadKey = showUploadOrb,
                     inSelection = inSelection,
-                    onSelectTab = { activeTab = it },
+                    onSelectTab = goTo,
                     onUploadClick = launchUploadPicker,
                     selectionActions = {
                         val singleItem = browserState.selectedPaths.singleOrNull()

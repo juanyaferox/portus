@@ -21,6 +21,7 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
 * **Navegación predecible:**
   * Al abrir la app se intenta conectar en segundo plano: no cambia de pantalla ni avisa. El explorador ya tiene la sesión cuando entras.
   * Conectar desde Servidores te deja en Servidores: la tarjeta pasa a «explorar» y es esa la que abre el explorador. Los accesos rápidos sí abren su carpeta directamente.
+  * Deslizando a los lados se pasa entre Servidores, Explorar y Ajustes, en el orden del dock y sin dar la vuelta en los extremos. Mientras seleccionas en el explorador no se desliza.
   * El «atrás» del sistema tiene al explorador como casa: desde Servidores o Ajustes lleva siempre al explorador.
   * En el explorador, el «atrás» del sistema vuelve a la carpeta abierta antes (también si la repites: X → Y → X vuelve a Y y luego a X), hasta la carpeta en la que empezó la sesión. Solo cuenta lo que llegó a abrirse.
   * La flecha junto a la ruta sube a la carpeta superior en la jerarquía, sin mirar el historial. En `/` se queda en su sitio, atenuada e inactiva, sin mensaje.
