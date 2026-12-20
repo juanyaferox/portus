@@ -173,6 +173,8 @@ class PortusTransferService : Service() {
 
 class AndroidTransferBackgroundBridge(
     private val context: Context,
+    /** Why a transfer failed, in the app's own words (the composition root passes presentation's). */
+    private val failureReason: (SftpError) -> String,
 ) : TransferBackgroundBridge {
 
     @Volatile
@@ -336,16 +338,7 @@ class AndroidTransferBackgroundBridge(
         PortusTransferService.ensureChannels(appContext)
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
-        val reason = when (error) {
-            is SftpError.Disconnected -> "Conexión SFTP interrumpida"
-            is SftpError.PermissionDenied -> "Permiso denegado"
-            is SftpError.NotFound -> "Archivo no encontrado"
-            is SftpError.Unreachable -> "Servidor inaccesible"
-            is SftpError.AlreadyExists -> "Ya existe en el destino"
-            is SftpError.NotADirectory -> "No es una carpeta"
-            is SftpError.Unknown -> error.detail
-            else -> "Error en transferencia"
-        }
+        val reason = failureReason(error)
 
         val verb = when (task.purpose) {
             TransferPurpose.UPLOAD -> "No se pudo subir"

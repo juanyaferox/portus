@@ -16,6 +16,7 @@ import sh.portus.domain.model.PreviewClassifier
 import sh.portus.domain.model.PreviewWindow
 import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.TextPreview
 import sh.portus.domain.model.ThumbnailKind
@@ -51,7 +52,7 @@ class PreviewRemoteFileService(
         maxBytes: Int,
     ): DomainResult<TextPreview, SftpError> = coordinator.withActiveSession(hostId) { session ->
         val ops = session.transferOps
-            ?: return@withActiveSession DomainResult.err(SftpError.Unknown("El motor SFTP no soporta vistas previas"))
+            ?: return@withActiveSession DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
 
         // Follow symlinks (e.g. sites-enabled/default -> ../sites-available/default) so size is the target's.
         val realPath = when (val rp = session.realPath(path)) {
@@ -263,7 +264,7 @@ class ThumbnailService(
                                 // Never reconnect for a thumbnail: a closed session must stay closed.
                                 coordinator.withConnectedSession(hostId) { session ->
                                     session.transferOps?.downloadTo(node.path, out)
-                                        ?: DomainResult.err(SftpError.Unknown("Sin soporte de transferencias"))
+                                        ?: DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
                                 }
                             }
                             when (stored) {

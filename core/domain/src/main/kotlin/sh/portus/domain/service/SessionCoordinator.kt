@@ -29,6 +29,7 @@ import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.ResolvedCredentials
 import sh.portus.domain.model.SessionStatus
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.outbound.ClockPort
 import sh.portus.domain.port.outbound.DispatcherProvider
@@ -105,7 +106,7 @@ class SessionCoordinator(
         restoring: Boolean,
     ): DomainResult<ActiveSessionInfo, SftpError> {
         val profile = hostRepository.getById(hostId)
-            ?: return DomainResult.err(SftpError.Unknown("Host no encontrado: ${hostId.value}"))
+            ?: return DomainResult.err(SftpError.Failed(FailureReason.HOST_MISSING))
 
         mutex.withLock {
             val existing = liveSessions[hostId]
@@ -140,7 +141,7 @@ class SessionCoordinator(
         )
 
         val credentials = resolveCredentials(profile)
-            ?: return fail(initialPath, SftpError.AuthFailed(profile.username, "No hay credenciales guardadas para este host"))
+            ?: return fail(initialPath, SftpError.Failed(FailureReason.NO_SAVED_CREDENTIALS))
 
         val verifier = HostKeyVerifier { host, port, actualFingerprint ->
             val known = knownHostRepository.find(host, port)
@@ -200,7 +201,7 @@ class SessionCoordinator(
         targetPath: RemotePath? = null,
     ): DomainResult<ActiveSessionInfo, SftpError> = withContext(dispatchers.io) {
         val profile = hostRepository.getById(hostId)
-            ?: return@withContext DomainResult.err(SftpError.Unknown("Host no encontrado: ${hostId.value}"))
+            ?: return@withContext DomainResult.err(SftpError.Failed(FailureReason.HOST_MISSING))
 
         knownHostRepository.trust(
             KnownHost(

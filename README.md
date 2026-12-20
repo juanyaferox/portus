@@ -26,7 +26,8 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * La flecha junto a la ruta sube a la carpeta superior en la jerarquía, sin mirar el historial. En `/` se queda en su sitio, atenuada e inactiva, sin mensaje.
   * «Ir a ruta» solo abre carpetas. Si la ruta escrita es un archivo, el explorador se queda donde estaba y avisa: «archivo.jpg» es un archivo, no una carpeta.
   * Para salir hacen falta dos «atrás»: el primero muestra «Vuelve a pulsar atrás para salir» sobre el dock durante 2 s, con cuatro píxeles que se apagan.
-* **Avisos discretos:** una sola cápsula sobre el dock, del ancho de su texto, con un punto de color (hecho, información, advertencia o error). Las confirmaciones se van solas a los 4 s y los errores se quedan hasta cerrarlos (✕ o un toque). Conectar a un servidor no muestra aviso: ya lo dice su tarjeta.
+* **Avisos discretos:** una sola cápsula sobre el dock, del ancho de su texto, con un punto de color (hecho, información, advertencia o error). Todos se van solos: las confirmaciones a los 4 s y los avisos y errores a los 7 s; un toque los cierra antes. Conectar a un servidor no muestra aviso: ya lo dice el explorador al abrirse.
+* **Errores con motivo, nunca técnicos:** cada fallo se cuenta en una frase corta que dice qué pasó y por qué («PC no responde. Comprueba la VPN o la red.»). Solo se nombra lo que el usuario reconoce (el servidor, el archivo, la ruta); ningún mensaje de excepción, código SFTP ni huella llega a un aviso, a la cola o a la notificación del sistema.
 * **Conexión perdida:** al volver a la app se comprueba que cada sesión siga respondiendo, y mientras está en pantalla se mira cada 15 s si el enlace sigue vivo. Si se cortó pero el servidor sigue ahí, se reconecta sola y sin avisar. Si el servidor no responde (o estaba conectado al cerrar la app y al abrirla está caído):
   * Su tarjeta muestra «conexión perdida» y el botón pasa a **reconectar** (↺).
   * Sale el aviso «Se perdió la conexión con X», una sola vez por corte.
@@ -37,7 +38,8 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
 ## Fase 3 — Transferencias robustas
 
 * **Cola concurrente** de descargas y subidas con límite ajustable en caliente (**1–5 simultáneas**, 3 por defecto). Las vistas previas no ocupan plaza.
-* **Velocidad en tiempo real (MB/s), ETA y progreso individual** en la tira del explorador, en la hoja «Cola» y en la notificación del **ForegroundService** (`dataSync`).
+* **Velocidad en tiempo real (MB/s), ETA y progreso individual** en la tira del explorador, en la hoja «Descargas» y en la notificación del **ForegroundService** (`dataSync`).
+* **«Descargas» siempre a mano** en el menú «más» del explorador, con la cola vacía o no: la hoja guarda el historial de lo terminado hasta limpiarlo y, si no hay nada, lo dice.
 * **Pausa, reanudación, cancelación y reintento** por transferencia o de golpe («Pausar todo», «Reanudar todo», «Cancelar todo», «Limpiar»); cada fila terminada se puede quitar por separado.
 * **Reconexión automática:** ante un corte de red o de VPN se reintenta con *backoff* exponencial (hasta 8 intentos). Sin red, la transferencia espera a que vuelva (hasta 10 min) y **continúa donde se quedó**:
   * Descargas: se recuerdan los rangos ya escritos (`ByteRangeSet`) y solo se piden los huecos.

@@ -208,6 +208,7 @@ fun PortusChmodMatrix(
     hasBit: (scopeRow: Int, permCol: Int) -> Boolean,
     onToggleBit: (scopeRow: Int, permCol: Int) -> Unit,
     modifier: Modifier = Modifier,
+    containerColor: Color = PortusThemeTokens.colors.canvas,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
@@ -218,7 +219,7 @@ fun PortusChmodMatrix(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(colors.canvas, shape)
+            .background(containerColor, shape)
             .padding(16.dp),
     ) {
         Row(

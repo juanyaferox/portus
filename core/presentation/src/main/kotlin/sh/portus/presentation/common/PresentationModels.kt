@@ -79,6 +79,15 @@ enum class ErrorKind {
     INVALID_PATH,
     DISCONNECTED,
     CANCELLED,
+    LOCAL_FILE_UNREADABLE,
+    LOCAL_SAVE_FAILED,
+    LOCAL_STORAGE_FULL,
+    REMOTE_FILE_CHANGED,
+    NOT_RESUMABLE,
+    NOT_SUPPORTED,
+    HOST_MISSING,
+    NO_SAVED_CREDENTIALS,
+    INCOMPLETE_HOST,
     UNKNOWN,
 }
 
@@ -119,7 +128,11 @@ sealed interface UiMessage {
     data object NothingSelectedToUpload : UiMessage
     data object DeviceAuthUnavailable : UiMessage
     data class ValidationError(val reason: ValidationReason) : UiMessage
-    data class ConnectionError(val kind: ErrorKind, val detail: String? = null) : UiMessage
+    /**
+     * Something failed. The UI words it from [kind] alone; [subject] is only what the user
+     * recognises (a server, a file, a path, a user name), never an exception or server message.
+     */
+    data class ConnectionError(val kind: ErrorKind, val subject: String? = null) : UiMessage
 }
 
 data class TofuPromptUi(

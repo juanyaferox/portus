@@ -67,9 +67,9 @@ import sh.portus.designsystem.compose.components.DockClearance
 import sh.portus.designsystem.compose.components.PortusDockCapsule
 import sh.portus.designsystem.compose.components.PortusDockKey
 import sh.portus.designsystem.compose.components.PortusExitHint
+import sh.portus.designsystem.compose.components.PortusSheetBody
 import sh.portus.designsystem.compose.components.PrintedFileName
 import sh.portus.designsystem.compose.components.PortusToast
-import sh.portus.designsystem.compose.components.ToastTone
 import sh.portus.designsystem.compose.theme.PortusAccent
 import sh.portus.designsystem.compose.theme.PortusTheme
 import sh.portus.designsystem.compose.theme.PortusThemeStyle
@@ -94,6 +94,7 @@ import sh.portus.presentation.transfers.PendingShareUi
 import sh.portus.presentation.transfers.TransferDirectionUi
 import sh.portus.presentation.transfers.TransferItemUi
 import sh.portus.presentation.transfers.TransferStatusUi
+import sh.portus.presentation.transfers.TransfersIntent
 import sh.portus.presentation.transfers.TransfersState
 import sh.portus.presentation.viewer.MediaKind
 import sh.portus.presentation.viewer.SyntaxLanguage
@@ -165,6 +166,26 @@ class ScreensRenderTest {
         compose.onNodeWithText("LISTA").assertIsDisplayed()
         compose.onNodeWithText("conf.d/").assertExists()
         compose.onNodeWithText("docker-compose.yml").assertExists()
+    }
+
+    @Test
+    fun theExplorerMenuAlwaysOffersDownloadsEvenWithAnEmptyQueue() {
+        val transfersIntents = mutableListOf<TransfersIntent>()
+        render("browser-more-menu") {
+            BrowserScreen(
+                state = sampleBrowser(columns = 1),
+                transfers = TransfersState(),
+                onIntent = {},
+                onTransfersIntent = { transfersIntents += it },
+                onGoToHosts = {},
+                onPickFilesToUpload = {},
+            )
+        }
+        compose.onNodeWithContentDescription("Más acciones").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Descargas").assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        assertEquals(listOf<TransfersIntent>(TransfersIntent.OpenSheet), transfersIntents)
     }
 
     @Test
@@ -932,8 +953,8 @@ class ScreensRenderTest {
     @Test
     fun transferQueueShowsEveryState() {
         render("transfers-sheet") {
-            Box(Modifier.fillMaxSize().background(PortusThemeTokens.colors.canvas)) {
-                TransfersSheetContent(state = sampleTransfers(), onIntent = {})
+            Box(Modifier.fillMaxSize().background(PortusThemeTokens.colors.canvas), contentAlignment = Alignment.BottomCenter) {
+                PortusSheetBody { TransfersSheetContent(state = sampleTransfers(), onIntent = {}) }
             }
         }
         compose.onNodeWithText("42").assertIsDisplayed()
@@ -1352,13 +1373,12 @@ class ScreensRenderTest {
                         message = m.toSpanishText(),
                         tone = m.toastTone(),
                         onDismiss = {},
-                        closable = m.toastTone() == ToastTone.ERROR,
                     )
                 }
             }
         }
         compose.onNodeWithText("Carpeta «backups» creada").assertExists()
-        compose.onAllNodesWithContentDescription("Cerrar aviso").assertCountEquals(1)
+        compose.onAllNodesWithContentDescription("Cerrar aviso").assertCountEquals(0)
     }
 
     @Test
@@ -1456,7 +1476,7 @@ class ScreensRenderTest {
             t("2", "IMG_2026.jpg", TransferDirectionUi.UPLOAD, TransferStatusUi.RETRYING, "Conexión perdida · reintento 2/8 · 41%", 0.41f, "→ nas-casa:/srv/fotos"),
             t("3", "movie.mkv", TransferDirectionUi.DOWNLOAD, TransferStatusUi.PAUSED, "En pausa · 1 GB / 3.9 GB", 0.26f, "nas-casa → Descargas/Portus"),
             t("4", "deploy.sh", TransferDirectionUi.UPLOAD, TransferStatusUi.COMPLETED, "Subido · 2 KB", 1f, "→ nas-casa:/srv"),
-            t("5", "secret.key", TransferDirectionUi.DOWNLOAD, TransferStatusUi.FAILED, "Permiso denegado", null, "nas-casa → Descargas/Portus"),
+            t("5", "secret.key", TransferDirectionUi.DOWNLOAD, TransferStatusUi.FAILED, "Sin permiso en esa carpeta", null, "nas-casa → Descargas/Portus"),
         )
         return TransfersState(
             items = items,

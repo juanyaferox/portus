@@ -1,0 +1,76 @@
+package sh.portus.presentation.common
+
+import sh.portus.domain.model.SftpError
+
+/**
+ * How one kind of failure is told, in its two lengths: a few words for a queue row, and one
+ * sentence saying why for a toast or the system notification. The sentence may name only what the
+ * user knows (`subject`: a server, file, path or user name), never an exception or server message.
+ */
+private class Wording(val short: String, val sentence: (subject: String?) -> String)
+
+/** The one table of failure wording: every place that tells the user why something failed reads it. */
+private fun ErrorKind.wording(): Wording = when (this) {
+    ErrorKind.UNREACHABLE -> Wording("El servidor no responde (¿VPN activa?)") {
+        "${it ?: "El servidor"} no responde. Comprueba la VPN o la red."
+    }
+    ErrorKind.AUTH_FAILED -> Wording("Usuario o contraseña rechazados") {
+        "El servidor rechazó el usuario o la contraseña."
+    }
+    ErrorKind.HOST_KEY_UNKNOWN -> Wording("Servidor sin verificar") {
+        "Hay que verificar la identidad de ${it ?: "este servidor"} antes de conectar."
+    }
+    ErrorKind.HOST_KEY_CHANGED -> Wording("La identidad del servidor cambió") {
+        "La identidad de ${it ?: "este servidor"} ha cambiado. No te conectes si no lo esperabas."
+    }
+    ErrorKind.PERMISSION_DENIED -> Wording("Sin permiso en esa carpeta") {
+        if (it != null) "Tu usuario no tiene permiso sobre «$it»." else "Tu usuario no tiene permiso para hacer eso en el servidor."
+    }
+    ErrorKind.NOT_FOUND -> Wording("Ya no existe en el servidor") {
+        if (it != null) "«$it» ya no existe en el servidor." else "Ya no existe en el servidor."
+    }
+    ErrorKind.ALREADY_EXISTS -> Wording("Ya existe en el destino") {
+        if (it != null) "Ya hay algo llamado «$it» ahí." else "Ya hay algo con ese nombre ahí."
+    }
+    ErrorKind.NOT_A_DIRECTORY -> Wording("No es una carpeta") {
+        if (it != null) "«$it» es un archivo, no una carpeta." else "Eso es un archivo, no una carpeta."
+    }
+    ErrorKind.INVALID_PATH -> Wording("Ruta no válida") {
+        "Esa ruta no es válida. Escríbela como /carpeta/subcarpeta."
+    }
+    ErrorKind.DISCONNECTED -> Wording("Se perdió la conexión") {
+        "Se perdió la conexión con el servidor. Vuelve a intentarlo."
+    }
+    ErrorKind.CANCELLED -> Wording("Cancelado") { "Operación cancelada." }
+    ErrorKind.LOCAL_FILE_UNREADABLE -> Wording("No se pudo leer del móvil") {
+        "No se pudo leer ${if (it != null) "«$it»" else "el archivo"} del móvil. Puede que ya no exista."
+    }
+    ErrorKind.LOCAL_SAVE_FAILED -> Wording("No se pudo guardar en el móvil") {
+        "No se pudo guardar el archivo en el móvil."
+    }
+    ErrorKind.LOCAL_STORAGE_FULL -> Wording("Sin espacio en el móvil") {
+        "No queda espacio en el móvil. Libera algo y vuelve a intentarlo."
+    }
+    ErrorKind.REMOTE_FILE_CHANGED -> Wording("Cambió en el servidor al bajarlo") {
+        "El archivo cambió en el servidor mientras se descargaba. Vuelve a descargarlo."
+    }
+    ErrorKind.NOT_RESUMABLE -> Wording("No se puede continuar: reintenta") {
+        "Esta descarga no puede continuar donde se quedó. Vuelve a empezarla."
+    }
+    ErrorKind.NOT_SUPPORTED -> Wording("El servidor no lo admite") { "Este servidor no admite esa operación." }
+    ErrorKind.HOST_MISSING -> Wording("Servidor ya no guardado") { "Ese servidor ya no está guardado." }
+    ErrorKind.NO_SAVED_CREDENTIALS -> Wording("Sin contraseña guardada") {
+        "No hay contraseña guardada para este servidor. Edítalo y vuelve a escribirla."
+    }
+    ErrorKind.INCOMPLETE_HOST -> Wording("Faltan datos del servidor") { "Faltan datos del servidor. Revisa el formulario." }
+    ErrorKind.UNKNOWN -> Wording("Algo falló: reintenta") { "Algo falló en el servidor. Vuelve a intentarlo." }
+}
+
+/** The sentence a toast shows for this failure. */
+fun UiMessage.ConnectionError.sentence(): String = kind.wording().sentence(subject)
+
+/** The same sentence straight from the domain error, for surfaces outside the screens (notifications). */
+fun SftpError.failureSentence(): String = toUiMessage().sentence()
+
+/** The few words a failed transfer shows in its queue row. */
+internal fun SftpError.toShortSpanish(): String = toUiMessage().kind.wording().short

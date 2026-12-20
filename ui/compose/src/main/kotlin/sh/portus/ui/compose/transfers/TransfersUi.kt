@@ -2,7 +2,6 @@ package sh.portus.ui.compose.transfers
 
 import androidx.compose.ui.text.TextStyle
 import sh.portus.designsystem.compose.components.PortusFileName
-import sh.portus.designsystem.compose.components.portusBackdrop
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,10 +20,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,7 +37,12 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import sh.portus.designsystem.compose.components.PortusActionBanner
-import sh.portus.designsystem.compose.components.PortusCircleButton
+import sh.portus.designsystem.compose.components.PortusDialog
+import sh.portus.designsystem.compose.components.PortusDialogText
+import sh.portus.designsystem.compose.components.PortusEmptyReadout
+import sh.portus.designsystem.compose.components.PortusSheetHeader
+import sh.portus.designsystem.compose.components.PortusWordButton
+import sh.portus.designsystem.compose.components.portusPressable
 import sh.portus.designsystem.compose.components.PortusDottedDivider
 import sh.portus.designsystem.compose.components.PortusMicroLabel
 import sh.portus.designsystem.compose.components.PortusMiniPill
@@ -133,47 +134,13 @@ fun TransfersSheetContent(
     val signalColor = if (state.isWaitingForNetwork) colors.warn else colors.accent
     val hasActiveOrPaused = state.activeCount > 0 || state.pausedCount > 0
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .portusBackdrop()
-            .navigationBarsPadding()
-            .padding(top = 14.dp, bottom = 22.dp),
-    ) {
-        // Top bar: signal dot + hero title + circular close button
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 16.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                PortusSignalDot(
-                    active = state.activeCount > 0,
-                    activeColor = signalColor,
-                    size = 8.dp,
-                )
-                Text(
-                    text = state.heroTitle ?: "Transferencias",
-                    fontFamily = InstrumentSansFamily,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            PortusCircleButton(
-                icon = PortusIcons.Close,
-                contentDescription = "Cerrar transferencias",
-                onClick = onClose,
-            )
-        }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        PortusSheetHeader(
+            eyebrow = "descargas y subidas",
+            title = state.heroTitle ?: "Descargas",
+            onClose = onClose,
+            closeDescription = "Cerrar transferencias",
+        )
 
         if (hasActiveOrPaused) {
             val pct = ((state.summaryProgress ?: 0f) * 100f).toInt().coerceIn(0, 100)
@@ -182,8 +149,7 @@ fun TransfersSheetContent(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 8.dp)
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
             ) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
@@ -220,31 +186,27 @@ fun TransfersSheetContent(
             PortusDottedDivider(modifier = Modifier.padding(horizontal = 20.dp))
         }
 
-        // Queue header + clear button
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
-        ) {
-            PortusMicroLabel(text = "cola · ${state.items.size}")
-            if (state.finishedCount > 0) {
-                TextButton(onClick = { onIntent(TransfersIntent.ClearFinished) }) {
-                    PortusMicroLabel(text = "limpiar", color = colors.textPrimary)
-                }
-            }
-        }
-
         if (state.items.isEmpty()) {
-            Text(
-                text = "No hay transferencias. Las descargas, subidas y vistas previas aparecerán aquí.",
-                fontFamily = InstrumentSansFamily,
-                fontSize = 14.sp,
-                color = colors.textMuted,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp),
+            // Reached from the menu with nothing queued: say so in the empty-readout language.
+            PortusEmptyReadout(
+                label = "sin transferencias",
+                text = "Las descargas, subidas y vistas previas aparecerán aquí y seguirán al terminar, hasta que las limpies.",
             )
         } else {
+            // Queue header + clear button
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+            ) {
+                PortusMicroLabel(text = "cola · ${state.items.size}")
+                if (state.finishedCount > 0) {
+                    PortusWordButton(label = "limpiar", onClick = { onIntent(TransfersIntent.ClearFinished) })
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -507,57 +469,53 @@ fun UploadConflictDialog(
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
-    val preview = conflict.conflictingNames.take(4).joinToString("\n") { "• $it" }
+    val preview = conflict.conflictingNames.take(4).joinToString("\n")
     val more = if (conflict.conflictingNames.size > 4) "\n… y ${conflict.conflictingNames.size - 4} más" else ""
-    AlertDialog(
+    val clashes = conflict.conflictingNames.size
+    PortusDialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        titleContentColor = colors.textPrimary,
-        textContentColor = colors.textMuted,
-        shape = RoundedCornerShape(28.dp),
-        icon = { Icon(PortusIcons.Upload, contentDescription = null, tint = colors.warn, modifier = Modifier.size(24.dp)) },
-        title = { Text("Ya existen en ${conflict.destinationPath}", fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val clashes = conflict.conflictingNames.size
-                Text(
-                    text = when {
-                        conflict.totalCount == 1 -> "Ya hay un elemento con ese nombre en el servidor:"
-                        clashes == 1 -> "1 de ${conflict.totalCount} archivos tiene el mismo nombre en el servidor:"
-                        else -> "$clashes de ${conflict.totalCount} archivos tienen el mismo nombre en el servidor:"
-                    },
-                    fontSize = 13.5.sp,
-                )
-                Text(text = "$preview$more", style = mono.meta.copy(fontSize = 12.sp), color = colors.textPrimary)
-                if (conflict.directoryConflicts > 0) {
-                    Text(
-                        text = "Los que coinciden con una carpeta se guardarán siempre con otro nombre.",
-                        fontSize = 12.sp,
-                        color = colors.textDim,
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                ConflictOption("Reemplazar", "Sustituye los archivos del servidor", colors.danger) { onChoice(ConflictChoice.REPLACE) }
-                ConflictOption("Mantener ambos", "Guarda los nuevos como «nombre (1).ext»", colors.accent) { onChoice(ConflictChoice.KEEP_BOTH) }
-                ConflictOption("Omitir", "Sube solo los que no existen", colors.textMuted) { onChoice(ConflictChoice.SKIP) }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar subida", color = colors.textMuted) }
-        },
-    )
+        eyebrow = conflict.destinationPath,
+        title = if (clashes == 1) "Ya existe en el servidor" else "$clashes ya existen en el servidor",
+        dismissLabel = "Cancelar subida",
+    ) {
+        PortusDialogText(
+            when {
+                conflict.totalCount == 1 -> "Ya hay un elemento con ese nombre en esa carpeta:"
+                clashes == 1 -> "1 de ${conflict.totalCount} archivos tiene el mismo nombre que uno del servidor:"
+                else -> "$clashes de ${conflict.totalCount} archivos tienen el mismo nombre que otros del servidor:"
+            },
+        )
+        Text(
+            text = "$preview$more",
+            style = mono.meta.copy(fontSize = 12.sp),
+            color = colors.textPrimary,
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.canvas, RoundedCornerShape(16.dp))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        )
+        if (conflict.directoryConflicts > 0) {
+            PortusDialogText(
+                text = "Los que coinciden con una carpeta se guardarán siempre con otro nombre.",
+                color = colors.textDim,
+            )
+        }
+        ConflictOption("Reemplazar", "Sustituye los archivos del servidor", colors.danger) { onChoice(ConflictChoice.REPLACE) }
+        ConflictOption("Mantener ambos", "Guarda los nuevos como «nombre (1).ext»", colors.accent) { onChoice(ConflictChoice.KEEP_BOTH) }
+        ConflictOption("Omitir", "Sube solo los que no existen", colors.textPrimary) { onChoice(ConflictChoice.SKIP) }
+    }
 }
 
 @Composable
 private fun ConflictOption(title: String, subtitle: String, tint: Color, onClick: () -> Unit) {
     val colors = PortusThemeTokens.colors
+    val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(colors.canvas)
-            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 52.dp)
+            .background(colors.canvas, shape)
+            .portusPressable(shape, onClick = onClick, pressedScale = 0.98f)
             .padding(horizontal = 14.dp, vertical = 11.dp),
     ) {
         Text(title, fontFamily = InstrumentSansFamily, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = tint)
@@ -582,9 +540,7 @@ fun PendingShareBanner(
         "$shared · ${pending.totalSizeLabel}. Conéctate y abre la carpeta destino.\n$names"
     }
     PortusActionBanner(text = text, leading = PortusIcons.Upload) {
-        TextButton(onClick = onDiscard) {
-            Text("Descartar", color = PortusThemeTokens.colors.textMuted, fontSize = 12.sp)
-        }
+        PortusWordButton(label = "Descartar", onClick = onDiscard)
         if (onUploadHere != null) {
             PortusMiniPill(
                 label = if (isBusy) "Comprobando…" else "Subir aquí",
