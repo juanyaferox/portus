@@ -135,10 +135,42 @@ fun ValidationReason.toSpanishText(): String = when (this) {
     ValidationReason.INVALID_NAME -> "Nombre no válido"
 }
 
+/** How one action's transfers went, once the last of them ended. */
+private fun UiMessage.TransfersFinished.sentence(): String {
+    val tried = done + failed
+    val failures = countLabel(failed, "falló", "fallaron")
+    if (isUpload && isFolder) {
+        return when {
+            failed == 0 -> "Carpeta «$name» subida a $destination: ${countLabel(done, "archivo", "archivos")}"
+            done == 0 -> "No se pudo subir ningún archivo de «$name» a $destination"
+            else -> "Carpeta «$name» subida a medias a $destination: $done de $tried archivos; $failures"
+        }
+    }
+    val skippedNote = when {
+        skipped == 1 -> " · 1 omitido: ya existía"
+        skipped > 1 -> " · $skipped omitidos: ya existían"
+        else -> ""
+    }
+    return if (isUpload) {
+        when {
+            failed == 0 && done == 1 && name != null -> "«$name» subido a $destination$skippedNote"
+            failed == 0 -> "${countLabel(done, "archivo subido", "archivos subidos")} a $destination$skippedNote"
+            done == 0 -> "No se pudo subir ninguno de los $tried archivos a $destination"
+            else -> "$done de $tried archivos subidos a $destination; $failures"
+        }
+    } else {
+        when {
+            failed == 0 && done == 1 && name != null -> "«$name» descargado en $destination"
+            failed == 0 -> "${countLabel(done, "archivo descargado", "archivos descargados")} en $destination"
+            done == 0 -> "No se pudo descargar ninguno de los $tried archivos"
+            else -> "$done de $tried archivos descargados en $destination; $failures"
+        }
+    }
+}
+
 fun UiMessage.toSpanishText(): String = when (this) {
     is UiMessage.HostSaved -> "Servidor «$name» guardado"
     is UiMessage.FileCreated -> "Archivo «$name» creado"
-    is UiMessage.FolderUploadQueued -> "Subiendo «$name»: ${countLabel(files, "archivo", "archivos")}"
     is UiMessage.HostDeleted -> "Servidor «$name» eliminado"
     is UiMessage.BookmarkAdded -> "Favorito «$label» guardado"
     is UiMessage.BookmarkRemoved -> "Favorito «$label» eliminado"
@@ -153,21 +185,17 @@ fun UiMessage.toSpanishText(): String = when (this) {
     is UiMessage.ChmodApplied -> "chmod $octal aplicado a ${countLabel(count, "elemento", "elementos")}"
     is UiMessage.Copied -> countLabel(count, "elemento copiado", "elementos copiados")
     is UiMessage.Moved -> countLabel(count, "elemento movido", "elementos movidos")
-    is UiMessage.TransfersQueued -> if (count == 1) {
-        "Descarga iniciada → $destination"
-    } else {
-        "$count descargas iniciadas → $destination"
-    }
-    is UiMessage.ArchivesQueued -> {
-        val what = archiveNames.singleOrNull() ?: "${archiveNames.size} carpetas en .zip"
-        val more = if (otherDownloads > 0) " y ${countLabel(otherDownloads, "archivo", "archivos")}" else ""
-        val wait = if (archiveNames.size == 1) "Si la carpeta es grande" else "Si son grandes"
-        "Preparando $what$more → $destination. $wait, tardará un poco en empezar"
-    }
-    is UiMessage.UploadsQueued -> if (count == 1) {
-        "Subida iniciada → $destination"
-    } else {
-        "$count subidas iniciadas → $destination"
+    is UiMessage.TransfersFinished -> sentence()
+    is UiMessage.DownloadUnderway -> {
+        val what = when {
+            name != null && isFolder -> "«$name» en .zip"
+            name != null -> "«$name»"
+            else -> listOfNotNull(
+                countLabel(files, "archivo", "archivos").takeIf { files > 0 },
+                "${countLabel(folders, "carpeta", "carpetas")} en .zip".takeIf { folders > 0 },
+            ).joinToString(" y ")
+        }
+        "Descargando $what → $destination. Tardará un poco: te aviso al terminar"
     }
     is UiMessage.UploadsSkipped -> if (count == 1) {
         "1 archivo omitido: ya existía"
@@ -179,7 +207,6 @@ fun UiMessage.toSpanishText(): String = when (this) {
     } else {
         "$count archivos listos: abre la carpeta destino y pulsa «Subir aquí»"
     }
-    is UiMessage.Downloaded -> "${countLabel(count, "archivo descargado", "archivos descargados")} en $destination"
     is UiMessage.ClipboardReady -> {
         val verb = if (isMove) "mover" else "copiar"
         "${countLabel(count, "elemento listo", "elementos listos")} para $verb"

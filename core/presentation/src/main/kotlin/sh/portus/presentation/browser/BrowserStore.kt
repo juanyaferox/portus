@@ -45,6 +45,7 @@ import sh.portus.domain.port.inbound.ThumbnailUseCase
 import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
 import sh.portus.domain.service.ByteSizeFormatter
 import sh.portus.domain.service.FolderArchive
+import sh.portus.presentation.transfers.TransferBatches
 import sh.portus.domain.service.NameTruncator
 import sh.portus.domain.service.NodeSorter
 import sh.portus.presentation.common.UiMessage
@@ -72,6 +73,9 @@ class BrowserStore(
     val state: StateFlow<BrowserState> = _state.asStateFlow()
 
     private val _effects = MutableSharedFlow<BrowserEffect>(extraBufferCapacity = 16)
+
+    /** Downloads are told when they are saved; a big one also while it runs. */
+    private val downloadBatches = TransferBatches(transferRemoteFile.tasks, scope)
     val effects: SharedFlow<BrowserEffect> = _effects.asSharedFlow()
 
     private var rawNodes: List<RemoteNode> = emptyList()
@@ -678,23 +682,12 @@ class BrowserStore(
     private fun downloadPaths(paths: List<String>) {
         val hostId = _state.value.activeHostId ?: return
         if (paths.isEmpty()) return
-        val folders = paths.filter { path -> rawNodes.find { it.path.value == path }?.isNavigableDirectory == true }
         clearSelectionState()
         scope.launch {
             val remotePaths = paths.map { RemotePath.of(it) }
             when (val res = transferRemoteFile.enqueueDownloads(HostId(hostId), remotePaths)) {
-                is DomainResult.Success -> {
-                    val destination = transferRemoteFile.downloadsDisplayLabel
-                    val message = when {
-                        res.value.isEmpty() -> null
-                        folders.isEmpty() -> UiMessage.TransfersQueued(res.value.size, destination)
-                        else -> UiMessage.ArchivesQueued(
-                            archiveNames = folders.map { FolderArchive.fileNameFor(RemotePath.of(it)) },
-                            otherDownloads = (res.value.size - folders.size).coerceAtLeast(0),
-                            destination = destination,
-                        )
-                    }
-                    message?.let { _effects.emit(BrowserEffect.ShowMessage(it)) }
+                is DomainResult.Success -> downloadBatches.followDownloads(res.value, transferRemoteFile.downloadsDisplayLabel) {
+                    _effects.emit(BrowserEffect.ShowMessage(it))
                 }
                 is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
             }

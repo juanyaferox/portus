@@ -1437,7 +1437,7 @@ class ScreensRenderTest {
     private fun renderToasts(style: PortusThemeStyle) {
         val messages = listOf(
             UiMessage.FolderCreated("backups"),
-            UiMessage.TransfersQueued(3, "Descargas/Portus"),
+            UiMessage.TransfersFinished(isUpload = true, done = 3, failed = 0, destination = "/srv/fotos"),
             UiMessage.UploadsSkipped(2),
             UiMessage.ConnectionError(ErrorKind.UNREACHABLE, "10.8.0.5"),
             UiMessage.Renamed("nginx.conf", "nginx.conf.bak"),

@@ -53,6 +53,9 @@ class TransfersStore(
 
     private var pendingPlan: UploadPlan? = null
 
+    /** Uploads are told once, when they are up (or failed): never when they are queued. */
+    private val batches = TransferBatches(transfers.tasks, scope)
+
     init {
         scope.launch {
             transfers.tasks.collect { project(it) }
@@ -128,7 +131,11 @@ class TransfersStore(
                 is DomainResult.Failure -> emit(started.error.toUiMessage())
                 is DomainResult.Success -> {
                     val name = started.value.remoteFolder.name
-                    emit(if (started.value.files == 0) UiMessage.FolderCreated(name) else UiMessage.FolderUploadQueued(name, started.value.files))
+                    if (started.value.files == 0) {
+                        emit(UiMessage.FolderCreated(name))
+                    } else {
+                        batches.followUploads(started.value.transfers, destination = destinationPath, folderName = name, say = ::emit)
+                    }
                 }
             }
         }
@@ -184,10 +191,13 @@ class TransfersStore(
         when (val res = transfers.enqueueUploads(plan, policy)) {
             is DomainResult.Failure -> emit(res.error.toUiMessage())
             is DomainResult.Success -> {
-                if (res.value.isNotEmpty()) emit(UiMessage.UploadsQueued(res.value.size, plan.destinationDir.value))
                 val skipped = if (policy == ConflictPolicy.SKIP) plan.conflicts.size else 0
-                if (skipped > 0) emit(UiMessage.UploadsSkipped(skipped))
-                if (res.value.isEmpty() && skipped == 0) emit(UiMessage.NothingSelectedToUpload)
+                when {
+                    // The skipped ones are told with those that arrive.
+                    res.value.isNotEmpty() -> batches.followUploads(res.value, plan.destinationDir.value, skipped = skipped, say = ::emit)
+                    skipped > 0 -> emit(UiMessage.UploadsSkipped(skipped))
+                    else -> emit(UiMessage.NothingSelectedToUpload)
+                }
             }
         }
     }

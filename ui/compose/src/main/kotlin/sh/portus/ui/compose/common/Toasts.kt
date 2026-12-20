@@ -86,6 +86,12 @@ fun PortusToastHost(toasts: ToastController, modifier: Modifier = Modifier) {
 }
 
 fun UiMessage.toastTone(): ToastTone = when (this) {
+    // All arrived: a confirmation; some did not: a warning; none did: an error.
+    is UiMessage.TransfersFinished -> when {
+        failed == 0 -> ToastTone.SUCCESS
+        done == 0 -> ToastTone.ERROR
+        else -> ToastTone.WARNING
+    }
     is UiMessage.ConnectionError -> when (kind) {
         ErrorKind.CANCELLED -> ToastTone.INFO
         ErrorKind.DISCONNECTED, ErrorKind.NOT_A_DIRECTORY -> ToastTone.WARNING
@@ -100,10 +106,7 @@ fun UiMessage.toastTone(): ToastTone = when (this) {
     UiMessage.NothingSelectedToUpload,
     UiMessage.DeviceAuthUnavailable,
     -> ToastTone.WARNING
-    is UiMessage.TransfersQueued,
-    is UiMessage.ArchivesQueued,
-    is UiMessage.UploadsQueued,
-    is UiMessage.FolderUploadQueued,
+    is UiMessage.DownloadUnderway,
     is UiMessage.SharedFilesReady,
     is UiMessage.ClipboardReady,
     is UiMessage.ServerCopyNeedsConnection,
@@ -120,7 +123,6 @@ fun UiMessage.toastTone(): ToastTone = when (this) {
     is UiMessage.ChmodApplied,
     is UiMessage.Copied,
     is UiMessage.Moved,
-    is UiMessage.Downloaded,
     is UiMessage.KnownHostRevoked,
     is UiMessage.CopiedToClipboard,
     -> ToastTone.SUCCESS

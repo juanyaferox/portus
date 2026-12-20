@@ -116,24 +116,36 @@ sealed interface UiMessage {
     /** `cp` failed on [hostName]: it was copied through the phone and the setting turned off. */
     data class ServerCopyTurnedOff(val hostName: String) : UiMessage
     data class Moved(val count: Int) : UiMessage
-    data class TransfersQueued(val count: Int, val destination: String) : UiMessage
+    data class UploadsSkipped(val count: Int) : UiMessage
 
     /**
-     * Folders queued as archives ([archiveNames], e.g. `fotos.zip`) with [otherDownloads] plain
-     * files: listing a big folder takes a while before the bytes start to move.
+     * Every transfer one action queued has ended: [done] arrived and [failed] did not (what the user
+     * cancelled counts in neither). [name] is the one item when there was just one, or the phone
+     * folder of «Subir carpeta» ([isFolder]); [destination] is where they went. [skipped]: uploads
+     * left out because the name was taken and the user chose to skip them.
      */
-    data class ArchivesQueued(
-        val archiveNames: List<String>,
-        val otherDownloads: Int,
+    data class TransfersFinished(
+        val isUpload: Boolean,
+        val done: Int,
+        val failed: Int,
+        val destination: String,
+        val name: String? = null,
+        val isFolder: Boolean = false,
+        val skipped: Int = 0,
+    ) : UiMessage
+
+    /**
+     * A big download is under way (light ones are only told when done): [name] when it is one item,
+     * a file or a folder going into `.zip` ([isFolder]); otherwise [files] files and [folders] folders.
+     */
+    data class DownloadUnderway(
+        val name: String?,
+        val isFolder: Boolean,
+        val files: Int,
+        val folders: Int,
         val destination: String,
     ) : UiMessage
-    data class UploadsQueued(val count: Int, val destination: String) : UiMessage
-
-    /** A phone folder is on its way: [name] made on the server, [files] queued. */
-    data class FolderUploadQueued(val name: String, val files: Int) : UiMessage
-    data class UploadsSkipped(val count: Int) : UiMessage
     data class SharedFilesReady(val count: Int) : UiMessage
-    data class Downloaded(val count: Int, val destination: String) : UiMessage
     data class ClipboardReady(val count: Int, val isMove: Boolean) : UiMessage
     data class KnownHostRevoked(val host: String) : UiMessage
     data class NoViewerApp(val fileName: String) : UiMessage

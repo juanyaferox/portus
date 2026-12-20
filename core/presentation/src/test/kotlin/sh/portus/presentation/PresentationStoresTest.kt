@@ -1093,7 +1093,7 @@ class PresentationStoresTest {
     }
 
     @Test
-    fun `Downloading a folder queues one zip and warns that preparing it can take a while`() = runTest {
+    fun `Downloading a folder queues one zip and, light as it is, only says so once it is saved`() = runTest {
         val h = connectedBrowser(this)
         try {
             val effects = mutableListOf<BrowserEffect>()
@@ -1101,8 +1101,8 @@ class PresentationStoresTest {
             h.go(BrowserIntent.DownloadPaths(listOf("/srv/conf.d", "/srv/nginx.conf")))
 
             assertEquals(
-                BrowserEffect.ShowMessage(UiMessage.ArchivesQueued(listOf("conf.d.zip"), 1, "Descargas/Portus")),
-                effects.last(),
+                listOf(BrowserEffect.ShowMessage(UiMessage.TransfersFinished(isUpload = false, done = 2, failed = 0, destination = "Descargas/Portus"))),
+                effects.filterIsInstance<BrowserEffect.ShowMessage>(),
             )
             val names = h.transfersStore.state.value.items.map { it.fileName }
             assertEquals(setOf("conf.d.zip", "nginx.conf"), names.toSet())

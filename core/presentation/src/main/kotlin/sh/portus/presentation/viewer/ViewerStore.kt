@@ -24,6 +24,7 @@ import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
 import sh.portus.domain.service.ByteSizeFormatter
 import sh.portus.domain.service.MimeTypeResolver
 import sh.portus.presentation.common.UiMessage
+import sh.portus.presentation.transfers.TransferBatches
 import sh.portus.presentation.common.formatSpeed
 import sh.portus.presentation.common.toUiMessage
 
@@ -46,6 +47,9 @@ class ViewerStore(
     val state: StateFlow<ViewerState> = _state.asStateFlow()
 
     private val _effects = MutableSharedFlow<ViewerEffect>(extraBufferCapacity = 16)
+
+    /** A download is told when it is saved; a big one also while it runs. */
+    private val downloadBatches = TransferBatches(transfers.tasks, scope)
     val effects: SharedFlow<ViewerEffect> = _effects.asSharedFlow()
 
     private var loadJob: Job? = null
@@ -282,9 +286,9 @@ class ViewerStore(
         val content = _state.value.content ?: return
         scope.launch {
             when (val res = transfers.enqueueDownloads(HostId(content.hostId), listOf(RemotePath.of(content.remotePath)))) {
-                is DomainResult.Success -> _effects.emit(
-                    ViewerEffect.ShowMessage(UiMessage.TransfersQueued(res.value.size, transfers.downloadsDisplayLabel)),
-                )
+                is DomainResult.Success -> downloadBatches.followDownloads(res.value, transfers.downloadsDisplayLabel) {
+                    _effects.emit(ViewerEffect.ShowMessage(it))
+                }
                 is DomainResult.Failure -> _effects.emit(ViewerEffect.ShowMessage(res.error.toUiMessage()))
             }
         }
