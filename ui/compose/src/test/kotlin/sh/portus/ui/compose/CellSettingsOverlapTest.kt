@@ -123,7 +123,6 @@ class CellSettingsOverlapTest {
                             onIntent = {},
                             onTransfersIntent = {},
                             onGoToHosts = {},
-                            onPickFilesToUpload = {},
                         )
                     }
                 }

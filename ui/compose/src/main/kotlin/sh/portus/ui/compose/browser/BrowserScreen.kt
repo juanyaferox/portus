@@ -46,7 +46,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -73,7 +72,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import sh.portus.designsystem.compose.components.DialogTone
-import sh.portus.designsystem.compose.components.PortusActionBanner
 import sh.portus.designsystem.compose.components.PortusDialog
 import sh.portus.designsystem.compose.components.PortusDialogText
 import sh.portus.designsystem.compose.components.PortusEmptyReadout
@@ -133,7 +131,6 @@ fun BrowserScreen(
     onIntent: (BrowserIntent) -> Unit,
     onTransfersIntent: (TransfersIntent) -> Unit,
     onGoToHosts: () -> Unit,
-    onPickFilesToUpload: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = PortusThemeTokens.colors
@@ -155,9 +152,11 @@ fun BrowserScreen(
         return
     }
 
-    val shouldInterceptBack = state.canBrowse && (state.selectionMode || state.searchOpen || state.canNavigateBack)
+    val shouldInterceptBack = state.canBrowse &&
+        (state.addBarOpen || state.selectionMode || state.searchOpen || state.canNavigateBack)
     BackHandler(enabled = shouldInterceptBack) {
         when {
+            state.addBarOpen -> onIntent(BrowserIntent.CloseAddBar)
             state.selectionMode -> onIntent(BrowserIntent.ClearSelection)
             state.searchOpen -> onIntent(BrowserIntent.ClearSearch)
             state.canNavigateBack -> onIntent(BrowserIntent.NavigateBack)
@@ -175,7 +174,6 @@ fun BrowserScreen(
                 transfers = transfers,
                 onIntent = onIntent,
                 onTransfersIntent = onTransfersIntent,
-                onPickFilesToUpload = onPickFilesToUpload,
             )
             if (state.canBrowse) BrowserDirectoryHero(state = state, onIntent = onIntent)
             PortusAppear(visible = state.canBrowse && state.searchOpen) {
@@ -246,31 +244,11 @@ fun BrowserScreen(
     }
 }
 
-/** The open folder: the paste banner and the list or grid. */
+/** The open folder: the list or grid (what is on the clipboard waits behind the «+» bar's «Pegar»). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ColumnScope.BrowserFolderBody(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
     val colors = PortusThemeTokens.colors
-    // Clipboard paste banner
-    PortusAppear(value = state.clipboard?.takeIf { state.canPasteHere }) { clip ->
-        run {
-            val verb = if (clip.mode == ClipboardMode.MOVE) "mover" else "copiar"
-            PortusActionBanner(
-                text = "${countLabel(clip.paths.size, "elemento", "elementos")} para $verb aquí",
-                leading = if (clip.mode == ClipboardMode.MOVE) PortusIcons.ArrowRight else PortusIcons.Copy,
-            ) {
-                TextButton(onClick = { onIntent(BrowserIntent.CancelClipboard) }) {
-                    Text("Cancelar", color = colors.textMuted, fontSize = 12.sp)
-                }
-                PortusMiniPill(
-                    label = "Pegar",
-                    active = true,
-                    onClick = { if (!state.isMutating) onIntent(BrowserIntent.PasteClipboard) },
-                )
-            }
-        }
-    }
-
     // File list (columns == 1) or grid (columns >= 2), with pinch-to-zoom between modes
     Box(
         modifier = Modifier
@@ -315,7 +293,6 @@ private fun BrowserTopBar(
     transfers: TransfersState,
     onIntent: (BrowserIntent) -> Unit,
     onTransfersIntent: (TransfersIntent) -> Unit,
-    onPickFilesToUpload: () -> Unit,
 ) {
     val colors = PortusThemeTokens.colors
     var moreOpen by remember { mutableStateOf(false) }
@@ -410,7 +387,6 @@ private fun BrowserTopBar(
                     if (state.canBrowse) BrowserFolderMenuActions(
                         state = state,
                         onIntent = onIntent,
-                        onPickFilesToUpload = onPickFilesToUpload,
                         onClose = { moreOpen = false },
                     )
                     // Always here, queue empty or not: the sheet keeps the history and says when it is empty.
@@ -440,22 +416,16 @@ private fun BrowserTopBar(
     }
 }
 
-/** What the "more" menu offers for the folder on screen (only while connected). */
+/**
+ * What the "more" menu offers for the folder on screen (only while connected). Creating and uploading
+ * live in the dock's «+» bar alone.
+ */
 @Composable
 private fun BrowserFolderMenuActions(
     state: BrowserState,
     onIntent: (BrowserIntent) -> Unit,
-    onPickFilesToUpload: () -> Unit,
     onClose: () -> Unit,
 ) {
-    BrowserMenuAction("Nueva carpeta", PortusIcons.FolderPlus) {
-        onClose()
-        onIntent(BrowserIntent.OpenCreateFolder)
-    }
-    BrowserMenuAction("Subir archivos", PortusIcons.Upload) {
-        onClose()
-        onPickFilesToUpload()
-    }
     BrowserMenuAction("Accesos rápidos", PortusIcons.Bookmark) {
         onClose()
         onIntent(BrowserIntent.OpenBookmarks)
