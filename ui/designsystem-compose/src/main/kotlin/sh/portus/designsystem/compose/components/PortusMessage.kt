@@ -32,8 +32,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import sh.portus.designsystem.compose.theme.InstrumentSansFamily
 
-/** Every bottom message (toasts, the exit hint) has this shape: full rounding at one line. */
-internal val MessageShape = RoundedCornerShape(22.dp)
+/** Every bottom message (toasts, the exit hint) has this shape: a module with short corners. */
+internal val MessageShape = RoundedCornerShape(12.dp)
 
 /**
  * The one place a bottom message comes and goes. It arrives with [PortusMotion.arrive] (fade, a
@@ -64,9 +64,10 @@ fun <T : Any> PortusMessageSlot(
 }
 
 /**
- * The capsule every bottom message is drawn in: as wide as its text (up to 340 dp), 44 dp tall at
- * one line, Instrument Sans 13 sp medium, optional pieces before and after the text. Screen readers
- * hear it once when it appears (polite live region), and it never takes focus.
+ * The module every bottom message is drawn in, with short corners: as wide as its text (up to
+ * 340 dp), 44 dp tall at one line, Instrument Sans 13 sp medium, optional pieces before and after
+ * the text. Screen readers hear it once when it appears (polite live region), and it never takes
+ * focus.
  */
 @Composable
 internal fun PortusMessageCapsule(
