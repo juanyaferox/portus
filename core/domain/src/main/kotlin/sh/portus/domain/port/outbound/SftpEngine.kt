@@ -4,7 +4,6 @@ import kotlinx.coroutines.flow.Flow
 import sh.portus.domain.model.ByteSpan
 import sh.portus.domain.model.ConnectionTarget
 import sh.portus.domain.model.DomainResult
-import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemoteNode
@@ -42,14 +41,6 @@ interface SftpEngine {
         credentials: ResolvedCredentials,
         hostKeyVerifier: HostKeyVerifier,
     ): DomainResult<SftpSession, SftpError>
-}
-
-/**
- * Lightweight, non-intrusive reachability probe (typically TCP connect) used on app launch
- * to auto-connect when exactly one configured SSH server is reachable.
- */
-fun interface HostReachabilityProbe {
-    suspend fun isReachable(address: HostAddress, timeoutMillis: Long): Boolean
 }
 
 interface SftpBrowserOps {

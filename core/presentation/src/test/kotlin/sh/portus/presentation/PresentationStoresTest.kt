@@ -17,6 +17,7 @@ import sh.portus.domain.contract.FakeBookmarkRepository
 import sh.portus.domain.contract.FakeClock
 import sh.portus.domain.contract.FakeHostRepository
 import sh.portus.domain.contract.FakeKnownHostRepository
+import sh.portus.domain.contract.FakeLastSessionStore
 import sh.portus.domain.contract.FakeLocalFileGateway
 import sh.portus.domain.contract.FakePreferencesRepository
 import sh.portus.domain.contract.FakeSecretVault
@@ -24,16 +25,16 @@ import sh.portus.domain.contract.FakeSftpEngine
 import sh.portus.domain.contract.FakeSftpSession
 import sh.portus.domain.contract.SequentialIdGenerator
 import sh.portus.domain.contract.TestDispatcherProvider
-import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.LastSession
+import sh.portus.domain.model.LastSessionState
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.SaveHostRequest
-import sh.portus.domain.port.outbound.HostReachabilityProbe
 import sh.portus.domain.service.BrowseRemoteService
 import sh.portus.domain.service.ManageHostsService
 import sh.portus.domain.service.ManagePreferencesService
@@ -65,7 +66,6 @@ class PresentationStoresTest {
 
     private class Harness(
         testScope: TestScope,
-        reachabilityProbe: HostReachabilityProbe = HostReachabilityProbe { _, _ -> true },
         extraFolders: List<String> = emptyList(),
     ) {
         val dispatcher = StandardTestDispatcher(testScope.testScheduler)
@@ -100,8 +100,11 @@ class PresentationStoresTest {
             sessionFactory = { FakeSftpSession(RemotePath.of("/srv"), fsNodes) },
         )
 
+        /** What the app kept from its last run: seed it to stand for an earlier launch. */
+        val lastSessions = FakeLastSessionStore()
+
         val coordinator = SessionCoordinator(
-            engine, hosts, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher), reachabilityProbe,
+            engine, hosts, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher), lastSessions,
         )
         val manageHosts = ManageHostsService(hosts, bookmarks, vault, coordinator, SequentialIdGenerator())
         val manageSessions = ManageSessionsService(coordinator)
@@ -325,130 +328,6 @@ class PresentationStoresTest {
         }
     }
 
-    @Test
-    fun `AutoConnectOnLaunch connects in the background when only one SSH host is configured`() = runTest {
-        val h = Harness(this)
-        try {
-            val saved = (h.manageHosts.saveHost(
-                SaveHostRequest(
-                    name = "solo-nas",
-                    host = "10.8.0.10",
-                    port = 22,
-                    username = "ferox",
-                    auth = AuthInput.Password("linux-pass"),
-                    initialPath = "/srv",
-                ),
-            ) as sh.portus.domain.model.DomainResult.Success).value
-            h.knownHosts.trust(KnownHost("10.8.0.10", 22, h.engine.serverFingerprint, 1L))
-            h.storeScope.advanceUntilIdle()
-
-            val effects = mutableListOf<HostsEffect>()
-            val effJob = h.storeScope.launch { h.hostsStore.effects.collect { effects += it } }
-
-            h.hostsStore.dispatch(HostsIntent.AutoConnectOnLaunch)
-            h.storeScope.advanceUntilIdle()
-
-            assertEquals(1, h.hostsStore.state.value.activeSessionCount)
-            assertLaunchConnectIsSilent(effects)
-            assertEquals(saved.id.value, h.browserStore.state.value.activeHostId)
-            assertEquals("/srv", h.browserStore.state.value.currentPath)
-            effJob.cancel()
-        } finally {
-            h.close()
-        }
-    }
-
-    @Test
-    fun `AutoConnectOnLaunch connects in the background when multiple hosts exist but only one is reachable`() = runTest {
-        val reachableHosts = setOf("10.8.0.20")
-        val h = Harness(this, reachabilityProbe = { addr: HostAddress, _ -> addr.normalizedHost in reachableHosts })
-        try {
-            val offline1 = (h.manageHosts.saveHost(
-                SaveHostRequest(
-                    name = "vps-a",
-                    host = "10.8.0.11",
-                    port = 22,
-                    username = "ferox",
-                    auth = AuthInput.Password("linux-pass"),
-                    initialPath = "/srv",
-                ),
-            ) as sh.portus.domain.model.DomainResult.Success).value
-            val online = (h.manageHosts.saveHost(
-                SaveHostRequest(
-                    name = "nas-lan",
-                    host = "10.8.0.20",
-                    port = 22,
-                    username = "ferox",
-                    auth = AuthInput.Password("linux-pass"),
-                    initialPath = "/srv",
-                ),
-            ) as sh.portus.domain.model.DomainResult.Success).value
-            val offline2 = (h.manageHosts.saveHost(
-                SaveHostRequest(
-                    name = "vps-b",
-                    host = "10.8.0.12",
-                    port = 22,
-                    username = "ferox",
-                    auth = AuthInput.Password("linux-pass"),
-                    initialPath = "/srv",
-                ),
-            ) as sh.portus.domain.model.DomainResult.Success).value
-
-            listOf(offline1, online, offline2).forEach {
-                h.knownHosts.trust(KnownHost(it.address.normalizedHost, 22, h.engine.serverFingerprint, 1L))
-            }
-            h.storeScope.advanceUntilIdle()
-
-            val effects = mutableListOf<HostsEffect>()
-            val effJob = h.storeScope.launch { h.hostsStore.effects.collect { effects += it } }
-
-            h.hostsStore.dispatch(HostsIntent.AutoConnectOnLaunch)
-            h.storeScope.advanceUntilIdle()
-
-            assertEquals(1, h.hostsStore.state.value.activeSessionCount)
-            assertLaunchConnectIsSilent(effects)
-            assertEquals(online.id.value, h.browserStore.state.value.activeHostId)
-            effJob.cancel()
-        } finally {
-            h.close()
-        }
-    }
-
-    @Test
-    fun `AutoConnectOnLaunch stays on Hosts when multiple hosts are reachable`() = runTest {
-        val h = Harness(this, reachabilityProbe = { _, _ -> true })
-        try {
-            h.manageHosts.saveHost(
-                SaveHostRequest(
-                    name = "srv-1",
-                    host = "10.8.0.1",
-                    port = 22,
-                    username = "ferox",
-                    auth = AuthInput.Password("linux-pass"),
-                    initialPath = "/srv",
-                ),
-            )
-            h.manageHosts.saveHost(
-                SaveHostRequest(
-                    name = "srv-2",
-                    host = "10.8.0.2",
-                    port = 22,
-                    username = "ferox",
-                    auth = AuthInput.Password("linux-pass"),
-                    initialPath = "/srv",
-                ),
-            )
-            h.storeScope.advanceUntilIdle()
-
-            h.hostsStore.dispatch(HostsIntent.AutoConnectOnLaunch)
-            h.storeScope.advanceUntilIdle()
-
-            assertEquals(0, h.hostsStore.state.value.activeSessionCount)
-        } finally {
-            h.close()
-        }
-    }
-
     /** Launch connect leaves the user where they are: no jump to the explorer and no "connected" toast. */
     private fun assertLaunchConnectIsSilent(effects: List<HostsEffect>) {
         assertTrue(effects.none { it is HostsEffect.NavigateToBrowser }, "launch connect must not switch screens: $effects")
@@ -585,7 +464,7 @@ class PresentationStoresTest {
             assertTrue(h.browserStore.state.value.hostPicker!!.single { it.hostId == id }.isConnected)
 
             h.serverGoesDown()
-            h.hostsStore.dispatch(HostsIntent.CheckConnections(roundTrip = true))
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
             h.storeScope.advanceUntilIdle()
 
             assertFalse(
@@ -634,7 +513,7 @@ class PresentationStoresTest {
             val browserEffects = h.record(h.browserStore.effects)
 
             h.serverGoesDown()
-            h.hostsStore.dispatch(HostsIntent.CheckConnections(roundTrip = true))
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
             h.storeScope.advanceUntilIdle()
 
             assertEquals(HostCardStatus.Lost, h.card(id).status, "the card offers to reconnect")
@@ -656,7 +535,7 @@ class PresentationStoresTest {
         try {
             val id = h.browserStore.state.value.activeHostId!!
             h.serverGoesDown()
-            h.hostsStore.dispatch(HostsIntent.CheckConnections(roundTrip = true))
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
             h.storeScope.advanceUntilIdle()
             val hostEffects = h.record(h.hostsStore.effects)
             val browserEffects = h.record(h.browserStore.effects)
@@ -685,46 +564,186 @@ class PresentationStoresTest {
         }
     }
 
+    /** As if the app ran before and [id]'s session ended up [state] when it went away. */
+    private fun Harness.leftLastTime(id: String, state: LastSessionState) {
+        lastSessions.record.value = LastSession(HostId(id), state)
+        storeScope.launch { hosts.updateLastConnected(HostId(id), 1L) }
+        storeScope.advanceUntilIdle()
+    }
+
+    /** A saved, trusted nas that this run has not connected yet. */
+    private suspend fun Harness.trustedNas(): String {
+        val id = saveNas()
+        knownHosts.trust(KnownHost("10.8.0.10", 22, engine.serverFingerprint, 1L))
+        storeScope.advanceUntilIdle()
+        return id
+    }
+
     @Test
-    fun `The launch connect to a server used before that is down offers to reconnect, says so and stays on Servers`() = runTest {
+    fun `Entering the app brings back the server left connected, without moving or a word`() = runTest {
         val h = Harness(this)
         try {
-            val id = h.saveNas()
-            h.knownHosts.trust(KnownHost("10.8.0.10", 22, h.engine.serverFingerprint, 1L))
-            // Connected last time the app ran.
-            h.manageSessions.connect(HostId(id))
-            h.manageSessions.disconnect(HostId(id))
-            h.storeScope.advanceUntilIdle()
+            val id = h.trustedNas()
+            h.leftLastTime(id, LastSessionState.OPEN)
             val effects = h.record(h.hostsStore.effects)
 
-            h.engine.reachable = false
-            h.hostsStore.dispatch(HostsIntent.AutoConnectOnLaunch)
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
             h.storeScope.advanceUntilIdle()
 
-            assertEquals(listOf<HostsEffect>(HostsEffect.ShowMessage(UiMessage.ConnectionLost("nas"))), effects)
-            assertEquals(HostCardStatus.Lost, h.card(id).status)
-            assertTrue(h.browserStore.state.value.link is SessionLinkUi.Lost)
-            assertTrue(h.browserStore.state.value.items.isEmpty())
+            assertEquals(HostCardStatus.Connected, h.card(id).status)
+            assertLaunchConnectIsSilent(effects)
+            assertEquals(id, h.browserStore.state.value.activeHostId, "the explorer has the session when you get there")
+            assertEquals("/srv", h.browserStore.state.value.currentPath)
         } finally {
             h.close()
         }
     }
 
     @Test
-    fun `The launch connect to a server never connected that is off stays quiet`() = runTest {
+    fun `Entering the app retries a server that dropped without the user, quietly`() = runTest {
         val h = Harness(this)
         try {
-            val id = h.saveNas()
-            h.knownHosts.trust(KnownHost("10.8.0.10", 22, h.engine.serverFingerprint, 1L))
+            val id = h.trustedNas()
+            h.leftLastTime(id, LastSessionState.DROPPED)
+            val effects = h.record(h.hostsStore.effects)
+
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
             h.storeScope.advanceUntilIdle()
+
+            assertEquals(HostCardStatus.Connected, h.card(id).status)
+            assertLaunchConnectIsSilent(effects)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `A server the user disconnected stays disconnected on entering, and its card offers to reconnect`() = runTest {
+        val h = Harness(this)
+        try {
+            val id = h.trustedNas()
+            h.hostsStore.dispatch(HostsIntent.Connect(id))
+            h.storeScope.advanceUntilIdle()
+            h.hostsStore.dispatch(HostsIntent.Disconnect(id))
+            h.storeScope.advanceUntilIdle()
+            assertEquals(HostCardStatus.Closed, h.card(id).status, "the card says reconectar")
+
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
+            h.storeScope.advanceUntilIdle()
+            assertEquals(0, h.hostsStore.state.value.activeSessionCount, "coming back to the app keeps it closed")
+            assertEquals(HostCardStatus.Closed, h.card(id).status)
+        } finally {
+            h.close()
+        }
+
+        val relaunched = Harness(this)
+        try {
+            val id = relaunched.trustedNas()
+            relaunched.leftLastTime(id, LastSessionState.CLOSED_BY_USER)
+
+            relaunched.hostsStore.dispatch(HostsIntent.AppEntered)
+            relaunched.storeScope.advanceUntilIdle()
+
+            assertEquals(0, relaunched.hostsStore.state.value.activeSessionCount, "a new launch keeps it closed too")
+            assertEquals(HostCardStatus.Closed, relaunched.card(id).status)
+
+            relaunched.hostsStore.dispatch(HostsIntent.Connect(id))
+            relaunched.storeScope.advanceUntilIdle()
+            assertEquals(HostCardStatus.Connected, relaunched.card(id).status, "reconectar connects it again")
+        } finally {
+            relaunched.close()
+        }
+    }
+
+    @Test
+    fun `Only the last server connected offers to reconnect`() = runTest {
+        val h = Harness(this)
+        try {
+            val nas = h.trustedNas()
+            val vps = (h.manageHosts.saveHost(
+                SaveHostRequest(name = "vps", host = "10.8.0.11", port = 22, username = "ferox", auth = AuthInput.Password("linux-pass")),
+            ) as sh.portus.domain.model.DomainResult.Success).value.id.value
+            h.knownHosts.trust(KnownHost("10.8.0.11", 22, h.engine.serverFingerprint, 1L))
+            listOf(nas, vps).forEach {
+                h.hostsStore.dispatch(HostsIntent.Connect(it))
+                h.storeScope.advanceUntilIdle()
+            }
+
+            h.hostsStore.dispatch(HostsIntent.Disconnect(nas))
+            h.storeScope.advanceUntilIdle()
+            assertEquals(HostCardStatus.Idle, h.card(nas).status, "nas was not the last one: plain conectar")
+
+            h.hostsStore.dispatch(HostsIntent.Disconnect(vps))
+            h.storeScope.advanceUntilIdle()
+            assertEquals(HostCardStatus.Closed, h.card(vps).status)
+            assertEquals(HostCardStatus.Idle, h.card(nas).status)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Entering the app never connects a server that was never connected`() = runTest {
+        val h = Harness(this)
+        try {
+            val id = h.trustedNas()
+
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
+            h.storeScope.advanceUntilIdle()
+
+            assertEquals(0, h.hostsStore.state.value.activeSessionCount)
+            assertEquals(HostCardStatus.Idle, h.card(id).status)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Bringing back a server that is down offers to reconnect, says so once and stays on Servers`() = runTest {
+        val h = Harness(this)
+        try {
+            val id = h.trustedNas()
+            h.leftLastTime(id, LastSessionState.OPEN)
             val effects = h.record(h.hostsStore.effects)
 
             h.engine.reachable = false
-            h.hostsStore.dispatch(HostsIntent.AutoConnectOnLaunch)
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
             h.storeScope.advanceUntilIdle()
 
-            assertTrue(effects.isEmpty(), "no news: $effects")
-            assertEquals(HostCardStatus.Idle, h.card(id).status)
+            assertEquals(listOf<HostsEffect>(HostsEffect.ShowMessage(UiMessage.ConnectionLost("nas"))), effects)
+            assertEquals(HostCardStatus.Lost, h.card(id).status)
+            assertTrue(h.browserStore.state.value.link is SessionLinkUi.Lost)
+            assertTrue(h.browserStore.state.value.items.isEmpty())
+
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
+            h.storeScope.advanceUntilIdle()
+            assertEquals(1, effects.size, "trying again on the next return is no news: $effects")
+            assertEquals(HostCardStatus.Lost, h.card(id).status)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `A connection lost with the app open comes back by itself on return, once the server is up`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            val id = h.browserStore.state.value.activeHostId!!
+            h.serverGoesDown()
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
+            h.storeScope.advanceUntilIdle()
+            assertEquals(HostCardStatus.Lost, h.card(id).status)
+            val effects = h.record(h.hostsStore.effects)
+
+            h.engine.reachable = true
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
+            h.storeScope.advanceUntilIdle()
+
+            assertEquals(HostCardStatus.Connected, h.card(id).status)
+            assertLaunchConnectIsSilent(effects)
+            assertEquals(SessionLinkUi.Connected, h.browserStore.state.value.link)
+            assertEquals("/srv", h.browserStore.state.value.currentPath, "back in the folder it was in")
+            assertTrue(h.browserStore.state.value.items.isNotEmpty())
         } finally {
             h.close()
         }

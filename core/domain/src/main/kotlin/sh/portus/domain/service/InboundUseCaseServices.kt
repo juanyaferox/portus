@@ -19,6 +19,7 @@ import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.HostProfile
+import sh.portus.domain.model.LastSession
 import sh.portus.domain.model.HostWithBookmarks
 import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.PosixPermissions
@@ -167,8 +168,9 @@ class ManageSessionsService(
 
     override suspend fun disconnect(hostId: HostId) = coordinator.disconnect(hostId)
 
-    override suspend fun findAutoConnectHost(probeTimeoutMillis: Long): HostProfile? =
-        coordinator.findAutoConnectHost(probeTimeoutMillis)
+    override fun observeLastSession(): Flow<LastSession?> = coordinator.lastSession
+
+    override suspend fun sessionToResume(): HostId? = coordinator.sessionToResume()
 
     override suspend fun restore(
         hostId: HostId,

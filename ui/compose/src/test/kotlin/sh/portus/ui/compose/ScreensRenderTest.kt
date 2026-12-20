@@ -1298,6 +1298,34 @@ class ScreensRenderTest {
     }
 
     @Test
+    fun lastHostTheUserDisconnectedOffersToReconnectWithoutAWarning() {
+        val intents = mutableListOf<HostsIntent>()
+        render("hosts-closed") {
+            HostsScreen(
+                state = HostsState(
+                    hosts = listOf(
+                        HostCardUi(
+                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@feroxmain.duckdns.org:2222",
+                            username = "ferox", accentKey = "emerald", usesSshKey = false, status = HostCardStatus.Closed,
+                            initialPath = "~/portus", bookmarks = emptyList(),
+                            lastConnectedAtEpochMillis = System.currentTimeMillis() - 600_000L,
+                        ),
+                    ),
+                    activeSessionCount = 0,
+                    isLoading = false,
+                ),
+                onIntent = { intents += it },
+            )
+        }
+        compose.onNodeWithText("SIN CONEXIÓN").assertIsDisplayed()
+        compose.onNodeWithText("CONEXIÓN PERDIDA").assertDoesNotExist()
+        compose.onNodeWithText("RECONECTAR").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Reconectar a PC").assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        assertEquals(listOf<Any>(HostsIntent.Connect("1")), intents.toList())
+    }
+
+    @Test
     fun explorerWithoutItsConnectionListsNothingAndOffersToReconnect() {
         val intents = mutableListOf<sh.portus.presentation.browser.BrowserIntent>()
         render("browser-lost") {

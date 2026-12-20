@@ -15,6 +15,8 @@ import sh.portus.domain.model.HostId
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.HostProfile
 import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.LastSession
+import sh.portus.domain.model.LastSessionState
 import sh.portus.domain.model.LockGracePeriod
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemotePath
@@ -31,6 +33,7 @@ import sh.portus.domain.port.outbound.HostKeyVerificationResult
 import sh.portus.domain.port.outbound.HostKeyVerifier
 import sh.portus.domain.port.outbound.HostRepository
 import sh.portus.domain.port.outbound.KnownHostRepository
+import sh.portus.domain.port.outbound.LastSessionStore
 import sh.portus.domain.port.outbound.PreferencesRepository
 import sh.portus.domain.port.outbound.SecretVault
 import sh.portus.domain.port.outbound.SftpEngine
@@ -239,6 +242,31 @@ object PreferencesRepositoryContractSuite {
         contractCheck(repo.observePreferences().first().thumbnailKinds.isEmpty()) {
             "Turning every kind of thumbnail off must persist as none, not fall back to the default"
         }
+    }
+}
+
+object LastSessionStoreContractSuite {
+    suspend fun verifyAll(store: LastSessionStore) {
+        contractCheck(store.observe().first() == null) { "A fresh store must have no last session" }
+
+        val nas = LastSession(HostId("host-nas"), LastSessionState.OPEN)
+        store.update { nas }
+        contractCheck(store.observe().first() == nas) { "update did not persist $nas" }
+
+        LastSessionState.entries.forEach { state ->
+            store.update { it?.copy(state = state) }
+            val stored = store.observe().first()
+            contractCheck(stored == nas.copy(state = state)) {
+                "update must hand over the stored record and keep $state, got $stored"
+            }
+        }
+
+        val vps = LastSession(HostId("host-vps"), LastSessionState.DROPPED)
+        store.update { vps }
+        contractCheck(store.observe().first() == vps) { "a new server replaces the old one" }
+
+        store.update { null }
+        contractCheck(store.observe().first() == null) { "update to null must clear it" }
     }
 }
 

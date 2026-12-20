@@ -21,6 +21,7 @@ import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.HostProfile
 import sh.portus.domain.model.HostWithBookmarks
 import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.LastSession
 import sh.portus.domain.model.LocalFileRef
 import sh.portus.domain.model.LocalSourceInfo
 import sh.portus.domain.model.PosixPermissions
@@ -37,6 +38,7 @@ import sh.portus.domain.port.outbound.HostKeyVerifier
 import sh.portus.domain.port.outbound.HostRepository
 import sh.portus.domain.port.outbound.IdGenerator
 import sh.portus.domain.port.outbound.KnownHostRepository
+import sh.portus.domain.port.outbound.LastSessionStore
 import sh.portus.domain.port.outbound.LocalFileGateway
 import sh.portus.domain.port.outbound.LocalSourceGateway
 import sh.portus.domain.port.outbound.NetworkMonitor
@@ -138,6 +140,15 @@ class FakePreferencesRepository(initial: UserPreferences = UserPreferences()) : 
     override fun observePreferences(): Flow<UserPreferences> = state
     override suspend fun update(transform: (UserPreferences) -> UserPreferences) {
         state.update(transform)
+    }
+}
+
+/** The last session, as a new launch would find it: seed [record] to stand for an earlier run. */
+class FakeLastSessionStore(initial: LastSession? = null) : LastSessionStore {
+    val record = MutableStateFlow(initial)
+    override fun observe(): Flow<LastSession?> = record
+    override suspend fun update(transform: (LastSession?) -> LastSession?) {
+        record.update(transform)
     }
 }
 

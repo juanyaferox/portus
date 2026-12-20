@@ -19,7 +19,10 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * **Lista** por defecto, o cuadrícula de **2 a 6** columnas (desde Ajustes, barra rápida y gesto *pinch-to-zoom*).
   * Múltiples pestañas de sesiones activas, *breadcrumbs* interactivos, filtro rápido, toggle `.dotfiles`, carpetas primero y ordenación por nombre/tamaño/fecha/extensión.
 * **Navegación predecible:**
-  * Al abrir la app se intenta conectar en segundo plano: no cambia de pantalla ni avisa. El explorador ya tiene la sesión cuando entras.
+  * La app recuerda el último servidor al que te conectaste y cómo acabó su sesión:
+    * Si lo dejaste conectado, o se cortó sin que lo desconectaras tú (caída de la red o del servidor), al abrir la app o volver a ella se reconecta solo, en segundo plano: no cambia de pantalla ni avisa. El explorador ya tiene la sesión cuando entras.
+    * Si lo desconectaste tú, se queda desconectado: su tarjeta dice «sin conexión» y el botón pasa a **reconectar** (↺).
+    * Un servidor al que nunca te conectaste no se conecta solo.
   * Conectar desde Servidores te deja en Servidores: la tarjeta pasa a «explorar» y es esa la que abre el explorador. Los accesos rápidos sí abren su carpeta directamente.
   * Deslizando a los lados se pasa entre Servidores, Explorar y Ajustes, en el orden del dock y sin dar la vuelta en los extremos. Mientras seleccionas en el explorador no se desliza.
   * El «atrás» del sistema tiene al explorador como casa: desde Servidores o Ajustes lleva siempre al explorador.
@@ -34,6 +37,7 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * Su tarjeta muestra «conexión perdida» y el botón pasa a **reconectar** (↺).
   * Sale el aviso «Se perdió la conexión con X», una sola vez por corte.
   * El explorador no enseña la carpeta de antes: dice «conexión perdida», el motivo y un botón «Reconectar» que te deja en el explorador.
+  * Cada vez que vuelves a la app se reintenta solo y sin avisar; cuando el servidor responde, el explorador vuelve a la carpeta en la que estaba.
   * Selección múltiple con barra contextual inferior: **copiar, mover, renombrar, crear carpeta, borrar y editor visual `chmod` 3×3** sincronizado con octal y `rwxr-xr-x`.
 * **Sistema de diseño propio «Instrument»:** estética de instrumento de hardware, tipografía **Doto (matriz de puntos) + Instrument Sans + JetBrains Mono** embebida e iconografía vectorial sin emojis. Ver [MASTER.md](design-system/portus/MASTER.md).
 
