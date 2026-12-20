@@ -98,7 +98,13 @@ class FolderUploadTest {
             )
 
             val started = h.service.uploadFolder(h.hostId, RemotePath.of("/srv"), "tree:fotos")
-            assertEquals(DomainResult.ok(FolderUpload(RemotePath.of("/srv/fotos"), files = 3, folders = 3)), started)
+            val upload = (started as DomainResult.Success).value
+            assertEquals(RemotePath.of("/srv/fotos"), upload.remoteFolder)
+            assertEquals(3, upload.folders)
+            assertEquals(3, upload.files)
+            // It hands back its transfers, one per file, so whoever queued them can follow them.
+            assertEquals(h.service.tasks.value.map { it.id }.toSet(), upload.transfers.toSet())
+            assertEquals(3, upload.transfers.size)
             assertTrue(listOf("/srv/fotos", "/srv/fotos/2026", "/srv/fotos/2026/dic", "/srv/fotos/vacia").all(h::isFolder))
 
             h.scope.advanceUntilIdle()

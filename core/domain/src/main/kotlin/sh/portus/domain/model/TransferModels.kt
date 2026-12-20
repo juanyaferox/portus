@@ -192,9 +192,14 @@ data class LocalFolderFile(
     val mimeType: String? = null,
 )
 
-/** A folder upload under way: the folder made on the server, and how many files and subfolders it holds. */
+/**
+ * A folder upload under way: the folder made on the server, how many subfolders it holds, and the
+ * [transfers] queued for its files (one each), so whoever queued them can follow them.
+ */
 data class FolderUpload(
     val remoteFolder: RemotePath,
-    val files: Int,
     val folders: Int,
-)
+    val transfers: List<TransferId>,
+) {
+    val files: Int get() = transfers.size
+}

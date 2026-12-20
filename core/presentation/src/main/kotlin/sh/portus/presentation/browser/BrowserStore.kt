@@ -686,11 +686,11 @@ class BrowserStore(
                 is DomainResult.Success -> {
                     val destination = transferRemoteFile.downloadsDisplayLabel
                     val message = when {
-                        res.value <= 0 -> null
-                        folders.isEmpty() -> UiMessage.TransfersQueued(res.value, destination)
+                        res.value.isEmpty() -> null
+                        folders.isEmpty() -> UiMessage.TransfersQueued(res.value.size, destination)
                         else -> UiMessage.ArchivesQueued(
                             archiveNames = folders.map { FolderArchive.fileNameFor(RemotePath.of(it)) },
-                            otherDownloads = (res.value - folders.size).coerceAtLeast(0),
+                            otherDownloads = (res.value.size - folders.size).coerceAtLeast(0),
                             destination = destination,
                         )
                     }

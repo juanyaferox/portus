@@ -199,8 +199,8 @@ class TransferRemoteFileService(
     override suspend fun enqueueDownloads(
         hostId: HostId,
         paths: List<RemotePath>,
-    ): DomainResult<Int, SftpError> {
-        if (paths.isEmpty()) return DomainResult.ok(0)
+    ): DomainResult<List<TransferId>, SftpError> {
+        if (paths.isEmpty()) return DomainResult.ok(emptyList())
 
         // One stat per selected item: a folder becomes one archive task, listed when it runs.
         val found = coordinator.withActiveSession(hostId) { session ->
@@ -218,7 +218,7 @@ class TransferRemoteFileService(
             is DomainResult.Success -> found.value
         }
 
-        for (node in targets) {
+        val queued = targets.map { node ->
             val isFolder = node.isNavigableDirectory
             enqueueTask(
                 newTask(
@@ -230,7 +230,7 @@ class TransferRemoteFileService(
                 ),
             )
         }
-        return DomainResult.ok(targets.size)
+        return DomainResult.ok(queued)
     }
 
     override suspend fun describeLocalSources(refs: List<String>): List<LocalSourceInfo> =
@@ -294,7 +294,7 @@ class TransferRemoteFileService(
         }
         if (made is DomainResult.Failure) return made
         // Queued without opening: each file opens when its upload starts (see sourceFor).
-        for (file in folder.files) {
+        val queued = folder.files.map { file ->
             enqueueTask(
                 newTask(
                     hostId = hostId,
@@ -305,7 +305,7 @@ class TransferRemoteFileService(
                 ),
             )
         }
-        return DomainResult.ok(FolderUpload(root, files = folder.files.size, folders = folder.folders.size))
+        return DomainResult.ok(FolderUpload(root, folders = folder.folders.size, transfers = queued))
     }
 
     /** [relative] («2026/dic/foto.jpg») below this folder, each part a safe remote name. */
@@ -315,8 +315,8 @@ class TransferRemoteFileService(
     override suspend fun enqueueUploads(
         plan: UploadPlan,
         policy: ConflictPolicy,
-    ): DomainResult<Int, SftpError> {
-        var enqueued = 0
+    ): DomainResult<List<TransferId>, SftpError> {
+        val enqueued = ArrayList<TransferId>(plan.items.size)
         var lastError: SftpError? = null
         for (item in plan.items) {
             if (item.conflictsWithExisting && policy == ConflictPolicy.SKIP) continue
@@ -334,7 +334,7 @@ class TransferRemoteFileService(
                 is DomainResult.Success -> opened.value
             }
             val sizeHint = if (source.sizeBytes >= 0L) source.sizeBytes else item.source.sizeBytes
-            enqueueTask(
+            enqueued += enqueueTask(
                 newTask(
                     hostId = plan.hostId,
                     remotePath = plan.destinationDir.resolve(item.remoteName),
@@ -345,10 +345,9 @@ class TransferRemoteFileService(
                 ),
                 uploadSource = source,
             )
-            enqueued++
         }
         val error = lastError
-        return if (enqueued == 0 && error != null) DomainResult.err(error) else DomainResult.ok(enqueued)
+        return if (enqueued.isEmpty() && error != null) DomainResult.err(error) else DomainResult.ok(enqueued)
     }
 
     // ---------------------------------------------------------------------------------------------

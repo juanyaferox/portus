@@ -184,10 +184,10 @@ class TransfersStore(
         when (val res = transfers.enqueueUploads(plan, policy)) {
             is DomainResult.Failure -> emit(res.error.toUiMessage())
             is DomainResult.Success -> {
-                if (res.value > 0) emit(UiMessage.UploadsQueued(res.value, plan.destinationDir.value))
+                if (res.value.isNotEmpty()) emit(UiMessage.UploadsQueued(res.value.size, plan.destinationDir.value))
                 val skipped = if (policy == ConflictPolicy.SKIP) plan.conflicts.size else 0
                 if (skipped > 0) emit(UiMessage.UploadsSkipped(skipped))
-                if (res.value == 0 && skipped == 0) emit(UiMessage.NothingSelectedToUpload)
+                if (res.value.isEmpty() && skipped == 0) emit(UiMessage.NothingSelectedToUpload)
             }
         }
     }

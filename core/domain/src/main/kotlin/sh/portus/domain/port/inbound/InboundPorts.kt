@@ -198,7 +198,8 @@ interface TransferRemoteFileUseCase {
         sizeHintBytes: Long = -1L,
     ): DomainResult<TransferId, SftpError>
 
-    suspend fun enqueueDownloads(hostId: HostId, paths: List<RemotePath>): DomainResult<Int, SftpError>
+    /** Queues one download per file and one `.zip` per folder; hands back their ids, in [paths]' order. */
+    suspend fun enqueueDownloads(hostId: HostId, paths: List<RemotePath>): DomainResult<List<TransferId>, SftpError>
 
     /** Resolves names/sizes of local content picked by the user (SAF / share sheet). */
     suspend fun describeLocalSources(refs: List<String>): List<LocalSourceInfo>
@@ -210,7 +211,8 @@ interface TransferRemoteFileUseCase {
         refs: List<String>,
     ): DomainResult<UploadPlan, SftpError>
 
-    suspend fun enqueueUploads(plan: UploadPlan, policy: ConflictPolicy): DomainResult<Int, SftpError>
+    /** Queues [plan]'s uploads (skipped ones left out); hands back the ids of those it queued. */
+    suspend fun enqueueUploads(plan: UploadPlan, policy: ConflictPolicy): DomainResult<List<TransferId>, SftpError>
 
     /**
      * «Subir carpeta»: makes the picked phone folder [folderRef] inside [destinationDir] (under the

@@ -283,7 +283,7 @@ class ViewerStore(
         scope.launch {
             when (val res = transfers.enqueueDownloads(HostId(content.hostId), listOf(RemotePath.of(content.remotePath)))) {
                 is DomainResult.Success -> _effects.emit(
-                    ViewerEffect.ShowMessage(UiMessage.TransfersQueued(res.value, transfers.downloadsDisplayLabel)),
+                    ViewerEffect.ShowMessage(UiMessage.TransfersQueued(res.value.size, transfers.downloadsDisplayLabel)),
                 )
                 is DomainResult.Failure -> _effects.emit(ViewerEffect.ShowMessage(res.error.toUiMessage()))
             }

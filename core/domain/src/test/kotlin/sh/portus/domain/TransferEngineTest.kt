@@ -121,7 +121,7 @@ class TransferEngineTest {
             h.fs.transferFaults += FakeRemoteFileSystem.TransferFault(afterBytes = 30L * 1024)
             h.fs.transferFaults += FakeRemoteFileSystem.TransferFault(afterBytes = 25L * 1024)
 
-            assertEquals(DomainResult.ok(1), h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/backup.tar"))))
+            assertEquals(1, h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/backup.tar"))).idsOrFail().size)
             h.scope.advanceUntilIdle()
 
             val task = h.task("backup.tar")
@@ -151,7 +151,7 @@ class TransferEngineTest {
             assertEquals("photo.jpg", plan.items.single().remoteName)
 
             h.fs.transferFaults += FakeRemoteFileSystem.TransferFault(afterBytes = 700L * 1024)
-            assertEquals(DomainResult.ok(1), h.service.enqueueUploads(plan, ConflictPolicy.KEEP_BOTH))
+            assertEquals(1, h.service.enqueueUploads(plan, ConflictPolicy.KEEP_BOTH).idsOrFail().size)
             h.scope.advanceUntilIdle()
 
             val state = h.task("photo.jpg").state
@@ -191,7 +191,7 @@ class TransferEngineTest {
             val skipPlan = (h.service.planUpload(h.hostId, RemotePath.of("/srv"), listOf("ref:env", "ref:new"))
                 as DomainResult.Success).value
             assertEquals(listOf("app.env", "readme.md"), skipPlan.items.map { it.remoteName })
-            assertEquals(DomainResult.ok(1), h.service.enqueueUploads(skipPlan, ConflictPolicy.SKIP))
+            assertEquals(1, h.service.enqueueUploads(skipPlan, ConflictPolicy.SKIP).idsOrFail().size)
             h.scope.advanceUntilIdle()
             assertArrayEquals("keep".toByteArray(), h.fs.contents[RemotePath.of("/srv/app.env")])
             assertArrayEquals("# hi".toByteArray(), h.fs.contents[RemotePath.of("/srv/readme.md")])
@@ -422,7 +422,7 @@ class TransferEngineTest {
             h.fs.putFile(RemotePath.of("/srv/fotos/notas.txt"), notes)
             h.fs.putFile(RemotePath.of("/srv/fotos/viaje/ruta.log"), log)
 
-            assertEquals(DomainResult.ok(1), h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/fotos"))))
+            assertEquals(1, h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/fotos"))).idsOrFail().size)
             val queued = h.task("fotos.zip")
             assertTrue(queued.isArchive)
             h.scope.advanceUntilIdle()
@@ -555,4 +555,29 @@ class TransferEngineTest {
             h.close()
         }
     }
+
+    @Test
+    fun `Each enqueue hands back the ids of exactly the transfers it queued`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            h.fs.putFile(RemotePath.of("/srv/a.bin"), bytes(10, 1))
+            h.folder("/srv/sub")
+            h.fs.putFile(RemotePath.of("/srv/sub/b.bin"), bytes(10, 2))
+            h.sources.add("ref:up", "up.txt", "hola".toByteArray())
+
+            val downloads = h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/a.bin"), RemotePath.of("/srv/sub"))).idsOrFail()
+            val plan = (h.service.planUpload(h.hostId, RemotePath.of("/srv"), listOf("ref:up")) as DomainResult.Success).value
+            val uploads = h.service.enqueueUploads(plan, ConflictPolicy.KEEP_BOTH).idsOrFail()
+
+            val byId = h.service.tasks.value.associateBy { it.id }
+            assertEquals(listOf("a.bin", "sub.zip"), downloads.map { byId.getValue(it).fileName })
+            assertEquals(listOf("up.txt"), uploads.map { byId.getValue(it).fileName })
+            assertEquals(byId.keys, (downloads + uploads).toSet(), "nothing queued that was not handed back")
+        } finally {
+            h.close()
+        }
+    }
+
+    private fun <T> DomainResult<T, SftpError>.idsOrFail(): T = (this as? DomainResult.Success)?.value ?: error("failed: $this")
 }
