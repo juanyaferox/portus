@@ -76,6 +76,11 @@ data class HostProfile(
     val initialPath: RemotePath? = null,
     val accentColorKey: String = "emerald",
     val lastConnectedAtEpochMillis: Long? = null,
+    /**
+     * Copies within this server are made by the server itself (`cp` over SSH) instead of passing
+     * through the phone. Off by default; only turned on once the server has shown it allows `cp`.
+     */
+    val copyOnServer: Boolean = false,
 ) {
     init {
         require(name.isNotBlank()) { "Host name must not be blank" }

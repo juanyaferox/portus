@@ -105,6 +105,15 @@ sealed interface UiMessage {
     data class Deleted(val count: Int) : UiMessage
     data class ChmodApplied(val count: Int, val octal: String) : UiMessage
     data class Copied(val count: Int) : UiMessage
+
+    /** «Copiar en el servidor» can only be checked with an open session to [hostName]. */
+    data class ServerCopyNeedsConnection(val hostName: String) : UiMessage
+
+    /** [hostName]'s account can not run `cp`: copies keep going through the phone. */
+    data class ServerCopyNotAllowed(val hostName: String) : UiMessage
+
+    /** `cp` failed on [hostName]: it was copied through the phone and the setting turned off. */
+    data class ServerCopyTurnedOff(val hostName: String) : UiMessage
     data class Moved(val count: Int) : UiMessage
     data class TransfersQueued(val count: Int, val destination: String) : UiMessage
 

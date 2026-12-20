@@ -8,7 +8,9 @@ import sh.portus.domain.model.AuthMethod
 import sh.portus.domain.model.Bookmark
 import sh.portus.domain.model.CellDensity
 import sh.portus.domain.model.ConcurrentTransfers
+import sh.portus.domain.model.CopyReport
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.ServerCopyCheck
 import sh.portus.domain.model.GridColumns
 import sh.portus.domain.model.LockGracePeriod
 import sh.portus.domain.model.ThumbnailKind
@@ -40,6 +42,10 @@ import sh.portus.domain.port.inbound.MutateRemoteNodeUseCase
 import sh.portus.domain.port.inbound.SaveHostRequest
 import sh.portus.domain.port.outbound.BookmarkRepository
 import sh.portus.domain.port.outbound.HostRepository
+import sh.portus.domain.port.outbound.SftpSession
+import sh.portus.domain.port.outbound.ServerCopyResult
+import sh.portus.domain.model.map
+import kotlin.coroutines.cancellation.CancellationException
 import sh.portus.domain.port.outbound.IdGenerator
 import sh.portus.domain.port.outbound.KnownHostRepository
 import sh.portus.domain.port.outbound.PreferencesRepository
@@ -112,9 +118,21 @@ class ManageHostsService(
             initialPath = initialPath,
             accentColorKey = request.accentColorKey,
             lastConnectedAtEpochMillis = existing?.lastConnectedAtEpochMillis,
+            copyOnServer = request.copyOnServer,
         )
         hostRepository.upsert(profile)
         return DomainResult.ok(profile)
+    }
+
+    override suspend fun checkServerCopy(hostId: HostId): ServerCopyCheck {
+        // Only an open session can be asked; the probe never reconnects.
+        val probe = sessionCoordinator.withConnectedSession(hostId) { session ->
+            DomainResult.ok(session.serverShell?.let { shell -> attempt { shell.canCopy() } } == true)
+        }
+        return when (probe) {
+            is DomainResult.Failure -> ServerCopyCheck.NOT_CONNECTED
+            is DomainResult.Success -> if (probe.value) ServerCopyCheck.ALLOWED else ServerCopyCheck.NOT_ALLOWED
+        }
     }
 
     override suspend fun deleteHost(hostId: HostId) {
@@ -214,6 +232,7 @@ class BrowseRemoteService(
 
 class MutateRemoteNodeService(
     private val coordinator: SessionCoordinator,
+    private val hostRepository: HostRepository,
 ) : MutateRemoteNodeUseCase {
     override suspend fun createDirectory(
         hostId: HostId,
@@ -291,27 +310,51 @@ class MutateRemoteNodeService(
         hostId: HostId,
         sources: List<RemotePath>,
         destinationDir: RemotePath,
-    ): DomainResult<Int, SftpError> {
-        if (sources.isEmpty()) return DomainResult.ok(0)
-        return coordinator.withActiveSession(hostId) { session ->
+    ): DomainResult<CopyReport, SftpError> {
+        if (sources.isEmpty()) return DomainResult.ok(CopyReport(0))
+        var onServer = hostRepository.getById(hostId)?.copyOnServer == true
+        var turnedOff = false
+        val copied = coordinator.withActiveSession(hostId) { session ->
             var count = 0
             for (src in sources) {
-                val dest = destinationDir.resolve(src.name)
-                if (dest == src) {
-                    val copyDest = destinationDir.resolve("${src.name}.copy")
-                    when (val res = session.copy(src, copyDest)) {
-                        is DomainResult.Failure -> return@withActiveSession res
-                        is DomainResult.Success -> count++
+                val dest = copyDestination(src, destinationDir)
+                if (onServer) {
+                    when (copyOnServer(session, src, dest)) {
+                        ServerCopyResult.Copied -> {
+                            count++
+                            continue
+                        }
+                        // Left to the copy through the phone, which handles it as it always has.
+                        ServerCopyResult.DestinationExists -> Unit
+                        is ServerCopyResult.Failed -> {
+                            onServer = false
+                            turnedOff = true
+                        }
                     }
-                } else {
-                    when (val res = session.copy(src, dest)) {
-                        is DomainResult.Failure -> return@withActiveSession res
-                        is DomainResult.Success -> count++
-                    }
+                }
+                when (val res = session.copy(src, dest)) {
+                    is DomainResult.Failure -> return@withActiveSession res
+                    is DomainResult.Success -> count++
                 }
             }
             DomainResult.ok(count)
         }
+        if (turnedOff) {
+            hostRepository.getById(hostId)?.let { hostRepository.upsert(it.copy(copyOnServer = false)) }
+        }
+        return copied.map { CopyReport(it, serverCopyTurnedOff = turnedOff) }
+    }
+
+    /** A copy into its own folder gets a «.copy» name; anywhere else it keeps its name. */
+    private fun copyDestination(src: RemotePath, destinationDir: RemotePath): RemotePath {
+        val dest = destinationDir.resolve(src.name)
+        return if (dest == src) destinationDir.resolve("${src.name}.copy") else dest
+    }
+
+    /** The server's own `cp`; anything that goes wrong, a crash included, is a failure to fall back from. */
+    private suspend fun copyOnServer(session: SftpSession, from: RemotePath, to: RemotePath): ServerCopyResult {
+        val shell = session.serverShell ?: return ServerCopyResult.Failed("no server shell")
+        return attempt { shell.copy(from, to) } ?: ServerCopyResult.Failed("server copy crashed")
     }
 
     override suspend fun moveAll(
@@ -435,4 +478,16 @@ class ManagePreferencesService(
     override suspend fun revokeKnownHost(host: String, port: Int) {
         knownHostRepository.revoke(host, port)
     }
+}
+
+/**
+ * Runs [block], turning any failure into null: for calls to the server outside SFTP, which may break
+ * in any way at any time. Cancellation is not a failure and goes on.
+ */
+private suspend inline fun <T> attempt(block: () -> T): T? = try {
+    block()
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    null
 }

@@ -171,5 +171,30 @@ interface SftpTransferOps {
 interface SftpSession : SftpBrowserOps {
     val isAlive: Boolean
     val transferOps: SftpTransferOps? get() = null
+
+    /** Commands run on the server over the same SSH connection; null when the engine has none. */
+    val serverShell: ServerShellOps? get() = null
     suspend fun close()
+}
+
+/**
+ * What the server can do by itself, outside SFTP, over the same SSH connection. Accounts limited
+ * to SFTP can not run commands, so every call may simply fail.
+ */
+interface ServerShellOps {
+    /** Whether this account may run `cp` on the server (a harmless probe; false on any failure). */
+    suspend fun canCopy(): Boolean
+
+    /** Copies [from] to [to] with the server's own `cp`, so no byte passes through the phone. */
+    suspend fun copy(from: RemotePath, to: RemotePath): ServerCopyResult
+}
+
+sealed interface ServerCopyResult {
+    data object Copied : ServerCopyResult
+
+    /** [to] is already there; nothing was touched. */
+    data object DestinationExists : ServerCopyResult
+
+    /** The command could not run or `cp` failed; [detail] is only for debugging. */
+    data class Failed(val detail: String) : ServerCopyResult
 }

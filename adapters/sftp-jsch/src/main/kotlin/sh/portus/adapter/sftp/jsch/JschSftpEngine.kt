@@ -32,6 +32,7 @@ import sh.portus.domain.port.outbound.HostKeyVerifier
 import sh.portus.domain.port.outbound.RandomAccessSink
 import sh.portus.domain.port.outbound.SftpEngine
 import sh.portus.domain.port.outbound.SftpSession
+import sh.portus.domain.port.outbound.ServerShellOps
 import sh.portus.domain.port.outbound.SftpTransferOps
 import sh.portus.domain.port.outbound.UploadSource
 import java.io.IOException
@@ -317,6 +318,8 @@ internal class JschSftpSession(
 
     override val isAlive: Boolean
         get() = session.isConnected && channel.isConnected
+
+    override val serverShell: ServerShellOps = JschServerShell(session)
 
     override val transferOps: SftpTransferOps = object : SftpTransferOps {
         override fun readChunks(path: RemotePath, chunkSizeBytes: Int): Flow<ByteArray> = flow {

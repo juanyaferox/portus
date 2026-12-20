@@ -16,6 +16,7 @@ import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.ServerCopyCheck
 import sh.portus.domain.model.SessionStatus
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.inbound.AuthInput
@@ -116,6 +117,7 @@ class HostsStore(
             is HostsIntent.UpdateSshPassphrase -> updateEditor { copy(sshPassphrase = intent.value) }
             is HostsIntent.UpdateInitialPath -> updateEditor { copy(initialPath = intent.value) }
             is HostsIntent.UpdateAccentKey -> updateEditor { copy(accentKey = intent.value) }
+            is HostsIntent.SetCopyOnServer -> setCopyOnServer(intent.enabled)
             is HostsIntent.SaveEditor -> saveEditor(intent.connectAfterSave)
             is HostsIntent.Connect -> connectToHost(intent.hostId, intent.targetPath, openExplorer = intent.openExplorer)
             is HostsIntent.Disconnect -> requestDisconnect(intent.hostId)
@@ -163,6 +165,31 @@ class HostsStore(
         }
     }
 
+    /** Off at once; on only after the open session to that server shows it may run `cp`. */
+    private fun setCopyOnServer(enabled: Boolean) {
+        val form = _state.value.editor ?: return
+        if (!enabled) {
+            updateEditor { copy(copyOnServer = false) }
+            return
+        }
+        val hostId = form.editingHostId
+        val hostName = hostId?.let { id -> _state.value.hosts.find { it.id == id }?.name } ?: form.name.ifBlank { "el servidor" }
+        scope.launch {
+            if (hostId == null) {
+                _effects.emit(HostsEffect.ShowMessage(UiMessage.ServerCopyNeedsConnection(hostName)))
+                return@launch
+            }
+            updateEditor { copy(checkingServerCopy = true) }
+            val check = manageHosts.checkServerCopy(HostId(hostId))
+            updateEditor { copy(checkingServerCopy = false, copyOnServer = check == ServerCopyCheck.ALLOWED) }
+            when (check) {
+                ServerCopyCheck.ALLOWED -> Unit
+                ServerCopyCheck.NOT_CONNECTED -> _effects.emit(HostsEffect.ShowMessage(UiMessage.ServerCopyNeedsConnection(hostName)))
+                ServerCopyCheck.NOT_ALLOWED -> _effects.emit(HostsEffect.ShowMessage(UiMessage.ServerCopyNotAllowed(hostName)))
+            }
+        }
+    }
+
     private fun openEditHost(hostId: String) {
         scope.launch {
             val profile = manageHosts.getHost(HostId(hostId)) ?: return@launch
@@ -177,6 +204,7 @@ class HostsStore(
                         useSshKey = profile.authMethod is AuthMethod.SshKey,
                         initialPath = profile.initialPath?.value.orEmpty(),
                         accentKey = profile.accentColorKey,
+                        copyOnServer = profile.copyOnServer,
                     ),
                 )
             }
@@ -220,6 +248,7 @@ class HostsStore(
                     auth = authInput,
                     initialPath = form.initialPath.takeIf { it.isNotBlank() },
                     accentColorKey = form.accentKey,
+                    copyOnServer = form.copyOnServer,
                 ),
             )
             when (result) {

@@ -9,6 +9,7 @@ import sh.portus.domain.model.Bookmark
 import sh.portus.domain.model.CellDensity
 import sh.portus.domain.model.ConcurrentTransfers
 import sh.portus.domain.model.ConflictPolicy
+import sh.portus.domain.model.CopyReport
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.GridColumns
 import sh.portus.domain.model.HostAddress
@@ -25,6 +26,7 @@ import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.PreviewWindow
 import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.ServerCopyCheck
 import sh.portus.domain.model.SessionStatus
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.SortDirection
@@ -56,6 +58,7 @@ data class SaveHostRequest(
     val auth: AuthInput,
     val initialPath: String? = null,
     val accentColorKey: String = "emerald",
+    val copyOnServer: Boolean = false,
 )
 
 data class DirectoryListing(
@@ -68,6 +71,9 @@ interface ManageHostsUseCase {
     suspend fun getHost(hostId: HostId): HostProfile?
     suspend fun saveHost(request: SaveHostRequest): DomainResult<HostProfile, SftpError>
     suspend fun deleteHost(hostId: HostId)
+
+    /** Whether [hostId]'s open session may run `cp` on the server; checked before turning it on. */
+    suspend fun checkServerCopy(hostId: HostId): ServerCopyCheck
     suspend fun addBookmark(hostId: HostId, label: String, path: RemotePath): Bookmark
     suspend fun removeBookmark(bookmarkId: String)
 }
@@ -124,11 +130,16 @@ interface MutateRemoteNodeUseCase {
         paths: List<RemotePath>,
         permissions: PosixPermissions,
     ): DomainResult<Int, SftpError>
+    /**
+     * Copies [sources] into [destinationDir]. With the host's «copiar en el servidor» on, the server
+     * copies them itself; if its `cp` fails the copy goes on through the phone and the setting is
+     * turned off ([CopyReport.serverCopyTurnedOff]).
+     */
     suspend fun copyAll(
         hostId: HostId,
         sources: List<RemotePath>,
         destinationDir: RemotePath,
-    ): DomainResult<Int, SftpError>
+    ): DomainResult<CopyReport, SftpError>
     suspend fun moveAll(
         hostId: HostId,
         sources: List<RemotePath>,

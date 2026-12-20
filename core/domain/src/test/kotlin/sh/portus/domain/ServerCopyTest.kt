@@ -1,0 +1,175 @@
+package sh.portus.domain
+
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import sh.portus.domain.contract.FakeBookmarkRepository
+import sh.portus.domain.contract.FakeClock
+import sh.portus.domain.contract.FakeHostRepository
+import sh.portus.domain.contract.FakeKnownHostRepository
+import sh.portus.domain.contract.FakeLastSessionStore
+import sh.portus.domain.contract.FakeSecretVault
+import sh.portus.domain.contract.FakeSftpEngine
+import sh.portus.domain.contract.FakeSftpSession
+import sh.portus.domain.contract.SequentialIdGenerator
+import sh.portus.domain.contract.TestDispatcherProvider
+import sh.portus.domain.model.CopyReport
+import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.HostId
+import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.ServerCopyCheck
+import sh.portus.domain.model.SftpError
+import sh.portus.domain.port.inbound.AuthInput
+import sh.portus.domain.port.inbound.SaveHostRequest
+import sh.portus.domain.service.ManageHostsService
+import sh.portus.domain.service.MutateRemoteNodeService
+import sh.portus.domain.service.SessionCoordinator
+
+/** «Copiar en el servidor»: who copies (the server's `cp` or the phone), and what happens when `cp` fails. */
+class ServerCopyTest {
+
+    private class Rig(dispatcher: TestDispatcher) {
+        private val bookmarks = FakeBookmarkRepository()
+        val hosts = FakeHostRepository(bookmarks)
+        private val knownHosts = FakeKnownHostRepository()
+        private val vault = FakeSecretVault()
+        private val nodes = linkedMapOf(
+            RemotePath.ROOT to FakeSftpSession.dirNode(RemotePath.ROOT),
+            RemotePath.of("/srv") to FakeSftpSession.dirNode(RemotePath.of("/srv")),
+            RemotePath.of("/srv/a.txt") to FakeSftpSession.fileNode(RemotePath.of("/srv/a.txt"), sizeBytes = 10),
+            RemotePath.of("/srv/b.txt") to FakeSftpSession.fileNode(RemotePath.of("/srv/b.txt"), sizeBytes = 20),
+            RemotePath.of("/dst") to FakeSftpSession.dirNode(RemotePath.of("/dst")),
+        )
+        val engine = FakeSftpEngine(expectedPassword = "pw", sessionFactory = { FakeSftpSession(RemotePath.of("/srv"), nodes) })
+        val coordinator = SessionCoordinator(engine, hosts, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher), FakeLastSessionStore())
+        val manageHosts = ManageHostsService(hosts, bookmarks, vault, coordinator, SequentialIdGenerator())
+        val mutate = MutateRemoteNodeService(coordinator, hosts)
+        val session: FakeSftpSession get() = engine.lastSession!!
+
+        suspend fun host(copyOnServer: Boolean, connect: Boolean = true): HostId {
+            val id = (manageHosts.saveHost(
+                SaveHostRequest(name = "nas", host = "10.8.0.5", username = "ferox", auth = AuthInput.Password("pw"), copyOnServer = copyOnServer),
+            ) as DomainResult.Success).value.id
+            knownHosts.trust(KnownHost("10.8.0.5", 22, engine.serverFingerprint, 1L))
+            if (connect) coordinator.connect(id)
+            return id
+        }
+
+        suspend fun copyBoth(id: HostId) =
+            mutate.copyAll(id, listOf(RemotePath.of("/srv/a.txt"), RemotePath.of("/srv/b.txt")), RemotePath.of("/dst"))
+
+        suspend fun copyOnServerOf(id: HostId): Boolean = hosts.getById(id)!!.copyOnServer
+    }
+
+    @Test
+    fun `Copies go through the phone by default, even where the server could copy`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.host(copyOnServer = false)
+        rig.session.shellCopyAllowed = true
+
+        assertEquals(DomainResult.ok(CopyReport(2)), rig.copyBoth(id))
+        assertEquals(2, rig.session.phoneCopies)
+        assertEquals(0, rig.session.serverCopies)
+    }
+
+    @Test
+    fun `With the setting on, the server copies and nothing goes through the phone`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.host(copyOnServer = true)
+        rig.session.shellCopyAllowed = true
+
+        assertEquals(DomainResult.ok(CopyReport(2)), rig.copyBoth(id))
+        assertEquals(2, rig.session.serverCopies)
+        assertEquals(0, rig.session.phoneCopies)
+        assertTrue(RemotePath.of("/dst/a.txt") in rig.session.nodes && RemotePath.of("/dst/b.txt") in rig.session.nodes)
+        assertTrue(rig.copyOnServerOf(id))
+    }
+
+    @Test
+    fun `If cp is refused, the copy goes on through the phone and the setting turns off`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.host(copyOnServer = true)
+        rig.session.shellCopyAllowed = false
+
+        assertEquals(DomainResult.ok(CopyReport(2, serverCopyTurnedOff = true)), rig.copyBoth(id))
+        assertEquals(2, rig.session.phoneCopies, "every item still gets copied")
+        assertFalse(rig.copyOnServerOf(id))
+    }
+
+    @Test
+    fun `A crash while copying on the server is caught the same way`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.host(copyOnServer = true)
+        rig.session.shellCopyThrows = true
+
+        assertEquals(DomainResult.ok(CopyReport(2, serverCopyTurnedOff = true)), rig.copyBoth(id))
+        assertEquals(2, rig.session.phoneCopies)
+        assertFalse(rig.copyOnServerOf(id))
+    }
+
+    @Test
+    fun `A name already in the destination is left to the phone copy, as today, and the setting stays on`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.host(copyOnServer = true)
+        rig.session.shellCopyAllowed = true
+        rig.session.nodes[RemotePath.of("/dst/a.txt")] = FakeSftpSession.fileNode(RemotePath.of("/dst/a.txt"), sizeBytes = 1)
+
+        val result = rig.mutate.copyAll(id, listOf(RemotePath.of("/srv/a.txt")), RemotePath.of("/dst"))
+
+        assertEquals(DomainResult.err(SftpError.AlreadyExists(RemotePath.of("/dst/a.txt"))), result, "what the phone copy says")
+        assertEquals(0, rig.session.serverCopies)
+        assertTrue(rig.copyOnServerOf(id))
+    }
+
+    @Test
+    fun `Cancelling a copy on the server cancels it and does not fall back to the phone`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.host(copyOnServer = true)
+        rig.session.shellCopyAllowed = true
+        rig.session.shellCopyHangs = true
+
+        val job = launch { rig.copyBoth(id) }
+        testScheduler.advanceUntilIdle()
+        job.cancel()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(0, rig.session.phoneCopies)
+        assertTrue(rig.copyOnServerOf(id))
+    }
+
+    @Test
+    fun `Turning it on is checked against the open session to that server`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val offline = rig.host(copyOnServer = false, connect = false)
+        assertEquals(ServerCopyCheck.NOT_CONNECTED, rig.manageHosts.checkServerCopy(offline))
+
+        rig.coordinator.connect(offline)
+        rig.session.shellCopyAllowed = true
+        assertEquals(ServerCopyCheck.ALLOWED, rig.manageHosts.checkServerCopy(offline))
+
+        rig.session.shellCopyAllowed = false
+        assertEquals(ServerCopyCheck.NOT_ALLOWED, rig.manageHosts.checkServerCopy(offline))
+
+        rig.session.shellCopyThrows = true
+        assertEquals(ServerCopyCheck.NOT_ALLOWED, rig.manageHosts.checkServerCopy(offline), "a probe that crashes is a no")
+    }
+
+    @Test
+    fun `The setting is saved with the server and kept when the server is edited`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.host(copyOnServer = true, connect = false)
+        assertTrue(rig.copyOnServerOf(id))
+
+        rig.manageHosts.saveHost(
+            SaveHostRequest(existingId = id, name = "nas-casa", host = "10.8.0.5", username = "ferox", auth = AuthInput.Password(null), copyOnServer = true),
+        )
+        assertTrue(rig.copyOnServerOf(id))
+        assertEquals("nas-casa", rig.hosts.getById(id)!!.name)
+    }
+}

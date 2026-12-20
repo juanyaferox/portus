@@ -167,6 +167,9 @@ object HostRepositoryContractSuite {
             "updateLastConnected did not persist"
         }
 
+        hostRepository.upsert(hostRepository.getById(id)!!.copy(copyOnServer = true))
+        contractCheck(hostRepository.getById(id)?.copyOnServer == true) { "copyOnServer did not persist" }
+
         bookmarkRepository.delete("bm-1")
         hostRepository.delete(id)
         contractCheck(hostRepository.getById(id) == null) { "Host must be null after delete" }

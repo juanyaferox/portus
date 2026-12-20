@@ -142,6 +142,9 @@ fun UiMessage.toSpanishText(): String = when (this) {
     is UiMessage.BookmarkRemoved -> "Favorito «$label» eliminado"
     is UiMessage.Disconnected -> "Desconectado de $hostName"
     is UiMessage.ConnectionLost -> "Se perdió la conexión con $hostName"
+    is UiMessage.ServerCopyNeedsConnection -> "Conéctate a $hostName para comprobar que deja copiar en el servidor"
+    is UiMessage.ServerCopyNotAllowed -> "$hostName no deja usar cp: las copias seguirán pasando por el móvil"
+    is UiMessage.ServerCopyTurnedOff -> "$hostName no pudo copiar con cp: se copió por el móvil y se desactivó «Copiar en el servidor»"
     is UiMessage.FolderCreated -> "Carpeta «$name» creada"
     is UiMessage.Renamed -> "Renombrado: $oldName → $newName"
     is UiMessage.Deleted -> countLabel(count, "elemento eliminado", "elementos eliminados")

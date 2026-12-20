@@ -46,6 +46,8 @@ import sh.portus.domain.port.outbound.NetworkStatus
 import sh.portus.domain.port.outbound.PreferencesRepository
 import sh.portus.domain.port.outbound.RandomAccessSink
 import sh.portus.domain.port.outbound.SecretVault
+import sh.portus.domain.port.outbound.ServerCopyResult
+import sh.portus.domain.port.outbound.ServerShellOps
 import sh.portus.domain.port.outbound.SftpEngine
 import sh.portus.domain.port.outbound.SftpSession
 import sh.portus.domain.port.outbound.SftpTransferOps
@@ -353,6 +355,35 @@ class FakeSftpSession(
     private var alive: Boolean = true
     override val isAlive: Boolean get() = alive
 
+    /** Whether the account may run `cp` on the server; tests revoke it, make it throw or hang. */
+    var shellCopyAllowed: Boolean = false
+    var shellCopyThrows: Boolean = false
+    var shellCopyHangs: Boolean = false
+
+    /** Copies made by the server itself, and copies that went through the phone. */
+    var serverCopies: Int = 0
+        private set
+    var phoneCopies: Int = 0
+        private set
+
+    override val serverShell: ServerShellOps = object : ServerShellOps {
+        override suspend fun canCopy(): Boolean {
+            if (shellCopyThrows) throw IllegalStateException("exec channel refused")
+            return shellCopyAllowed
+        }
+
+        override suspend fun copy(from: RemotePath, to: RemotePath): ServerCopyResult {
+            if (shellCopyHangs) awaitCancellation()
+            if (shellCopyThrows) throw IllegalStateException("exec channel refused")
+            if (!shellCopyAllowed) return ServerCopyResult.Failed("This service allows sftp connections only.")
+            if (to in nodes) return ServerCopyResult.DestinationExists
+            return when (val copied = copyTree(from, to)) {
+                is DomainResult.Success -> ServerCopyResult.Copied.also { serverCopies++ }
+                is DomainResult.Failure -> ServerCopyResult.Failed(copied.error.toString())
+            }
+        }
+    }
+
     private fun contentOf(path: RemotePath): ByteArray =
         fileContents[path] ?: "content-of:${path.name}".encodeToByteArray()
 
@@ -617,6 +648,10 @@ class FakeSftpSession(
 
     override suspend fun copy(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> {
         checkFailure()?.let { return DomainResult.err(it) }
+        return copyTree(from, to).also { if (it is DomainResult.Success) phoneCopies++ }
+    }
+
+    private fun copyTree(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> {
         val existing = nodes[from] ?: return DomainResult.err(SftpError.NotFound(from))
         if (to in nodes) return DomainResult.err(SftpError.AlreadyExists(to))
         nodes[to] = renameNode(existing, to)
