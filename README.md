@@ -33,6 +33,10 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * Sale el aviso «Se perdió la conexión con X», una sola vez por corte.
   * El explorador no enseña la carpeta de antes: dice «conexión perdida», el motivo y un botón «Reconectar» que te deja en el explorador.
   * Selección múltiple con barra contextual inferior: **copiar, mover, renombrar, crear carpeta, borrar y editor visual `chmod` 3×3** sincronizado con octal y `rwxr-xr-x`.
+  * **Copiar en el servidor** (en la ficha de cada servidor, apagado por defecto): las copias dentro del servidor las hace el propio servidor con `cp`, sin pasar los datos por el móvil.
+    * Al activarlo se comprueba con la sesión abierta que la cuenta puede usar `cp`. Sin conexión, o si la cuenta es solo SFTP, no se activa y lo dice.
+    * Si una copia con `cp` falla (por ejemplo, porque han quitado el permiso), esa copia sigue por el móvil, lo avisa y el ajuste se desactiva.
+    * Mejoras pendientes: la extensión SFTP `copy-data` (#4) y pegar entre servidores distintos (#5).
 * **Sistema de diseño propio «Instrument»:** estética de instrumento de hardware, tipografía **Doto (matriz de puntos) + Instrument Sans + JetBrains Mono** embebida e iconografía vectorial sin emojis. Ver [MASTER.md](design-system/portus/MASTER.md).
 
 ## Fase 3 — Transferencias robustas

@@ -96,8 +96,10 @@ La mayor fuga de las apps Android es meter toda la lógica de pantalla dentro de
 
 ### 3. Separación estricta de Driven Adapters
 Cada tecnología externa vive en su propio módulo implementando **solo sus puertos**:
-* `:adapter-sftp-jsch` → `SftpEngine` (`SftpBrowserOps` + `SftpTransferOps`)
+* `:adapter-sftp-jsch` → `SftpEngine` (`SftpBrowserOps` + `SftpTransferOps` + `ServerShellOps`)
+  * `ServerShellOps` ejecuta comandos en el servidor por un canal `exec` de la misma conexión SSH (hoy solo `cp`, para «copiar en el servidor»). Solo cuenta como prueba lo que el comando imprime: una cuenta forzada a SFTP (`ForceCommand internal-sftp`) acepta cualquier comando, lo ignora y sale con 0. Las rutas van siempre entre comillas simples escapadas.
 * `:adapter-database-room` → `HostRepository`, `BookmarkRepository`, `KnownHostRepository`
+  * Todo cambio de esquema lleva su `Migration` en `PortusDatabase.MIGRATIONS`: el builder cae a una migración destructiva, que borraría los servidores guardados. `PortusDatabaseMigrationTest` abre una base de la versión 1 tal como la creaba Room.
 * `:adapter-prefs-datastore` → `PreferencesRepository`
 * `:adapter-crypto-keystore` → `SecretVault`
 * `:adapter-local-files` → `LocalFileGateway`, `LocalSourceGateway` (SAF / compartir), `ThumbnailStore`, `TransferBackgroundBridge`
@@ -116,6 +118,7 @@ Cada adaptador Android declara **sus propios permisos** en su `AndroidManifest.x
   * Presentación traduce cada error a `UiMessage.ConnectionError(kind, subject)`, donde `subject` es solo lo que el usuario reconoce (servidor, archivo, ruta, usuario). La UI lo redacta en una frase corta con el porqué; ningún `detail` llega a la pantalla (`ErrorWordingTest`, `ErrorTextTest`); todos los textos de fallo salen de una sola tabla en presentación (`ErrorWording.kt`): la frase corta de la cola, la del aviso y la de la notificación del sistema, que `:app` inyecta en `AndroidTransferBackgroundBridge` sin que `local-files` dependa de presentación.
 * Value Objects con invariantes: `RemotePath` (POSIX normalizado), `PosixPermissions` (`0..0777`), `HostAddress` (host + puerto `1..65535`), `GridColumns` (`1..6`, por defecto `1` = lista), `ConcurrentTransfers` (`1..5`), `LockGracePeriod`.
 * Puertos auxiliares deterministas: `ClockPort`, `IdGenerator`, `DispatcherProvider`.
+* «Copiar en el servidor» (`HostProfile.copyOnServer`): `MutateRemoteNodeService.copyAll` copia con `ServerShellOps` cuando el servidor lo tiene activo. Cada llamada va en un `try/catch` que deja pasar la cancelación; si `cp` falla, esa copia y las siguientes siguen por el móvil, el ajuste se apaga y `CopyReport.serverCopyTurnedOff` lo cuenta. Un destino que ya existe se deja a la copia por el móvil, como siempre, sin apagar nada. `ManageHostsUseCase.checkServerCopy` solo pregunta a una sesión ya abierta.
 * Segregación de interfaces (ISP): `SftpBrowserOps` (navegación) separado de `SftpTransferOps` (streaming, rangos, subidas reanudables).
 * `listDirectory` de un archivo falla con `NotADirectory`, nunca lista el archivo como hijo de sí mismo. JSch responde a `ls archivo` con ese archivo solo; el adaptador lo detecta y lo confirma con un `stat` (solo en ese caso). El TCK lo comprueba.
 * `AuthMethod` sellado desde día 1: `AuthMethod.Password` (flujo principal VPN + contraseña Linux) y `AuthMethod.SshKey` (opcional, sin tocar esquema ni dominio).
