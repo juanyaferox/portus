@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import sh.portus.domain.model.FolderFiles
 import sh.portus.domain.model.TransferId
 import sh.portus.domain.model.TransferState
 import sh.portus.domain.model.TransferTask
@@ -97,6 +98,38 @@ class TransferBatches(private val tasks: StateFlow<List<TransferTask>>, private 
         skipped: Int,
     ): UiMessage? {
         val counted = batch.filter { it.state !is TransferState.Cancelled }
+        val folderTask = counted.singleOrNull()?.takeIf { it.isFolderUpload }
+        if (folderTask != null) {
+            val ff = folderTask.folderFiles ?: FolderFiles()
+            val name = folderName ?: folderTask.fileName
+            return when (val s = folderTask.state) {
+                is TransferState.Completed -> if (ff.done == 0) {
+                    UiMessage.FolderCreated(name)
+                } else {
+                    UiMessage.TransfersFinished(
+                        isUpload = true,
+                        done = ff.done,
+                        failed = 0,
+                        destination = destination,
+                        name = name,
+                        isFolder = true,
+                    )
+                }
+                is TransferState.Failed -> if (ff.done == 0 && ff.failed == 0) {
+                    s.error.toUiMessage()
+                } else {
+                    UiMessage.TransfersFinished(
+                        isUpload = true,
+                        done = ff.done,
+                        failed = ff.failed.coerceAtLeast(1),
+                        destination = destination,
+                        name = name,
+                        isFolder = true,
+                    )
+                }
+                else -> null
+            }
+        }
         val done = counted.count { it.state is TransferState.Completed }
         val failures = counted.mapNotNull { (it.state as? TransferState.Failed)?.error }
         if (done == 0 && failures.isEmpty()) return null

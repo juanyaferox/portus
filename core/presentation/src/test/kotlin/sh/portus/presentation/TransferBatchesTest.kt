@@ -6,6 +6,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
+import sh.portus.domain.model.FolderFiles
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SftpError
@@ -37,6 +38,7 @@ class TransferBatchesTest {
         purpose: TransferPurpose = TransferPurpose.DOWNLOAD,
         size: Long = 1_000,
         archive: Boolean = false,
+        folderFiles: FolderFiles? = null,
     ) = TransferTask(
         id = TransferId(id),
         hostId = HostId("h"),
@@ -46,8 +48,9 @@ class TransferBatchesTest {
         purpose = purpose,
         state = TransferState.Queued,
         createdAtEpochMillis = 0L,
-        sizeHintBytes = if (archive) -1L else size,
+        sizeHintBytes = if (archive || folderFiles != null) -1L else size,
         isArchive = archive,
+        folderFiles = folderFiles,
     )
 
     private fun queue(vararg queued: TransferTask) {
@@ -56,8 +59,10 @@ class TransferBatchesTest {
 
     private fun ids(vararg id: String) = id.map(::TransferId)
 
-    private fun TestScope.set(id: String, state: TransferState) {
-        tasks.value = tasks.value.map { if (it.id.value == id) it.copy(state = state) else it }
+    private fun TestScope.set(id: String, state: TransferState, folderFiles: FolderFiles? = null) {
+        tasks.value = tasks.value.map {
+            if (it.id.value == id) it.copy(state = state, folderFiles = folderFiles ?: it.folderFiles) else it
+        }
         runCurrent()
     }
 
@@ -97,13 +102,29 @@ class TransferBatchesTest {
     }
 
     @Test
-    fun `A phone folder is told as the folder, not file by file`() = runTest {
-        queue(task("1", "a.jpg", TransferPurpose.UPLOAD), task("2", "b.jpg", TransferPurpose.UPLOAD))
-        batches().followUploads(ids("1", "2"), destination = "/srv", folderName = "fotos") { said += it }
-        set("1", done)
-        set("2", done)
+    fun `A phone folder is told as the folder, using its file count`() = runTest {
+        queue(task("1", "fotos", TransferPurpose.UPLOAD, folderFiles = FolderFiles()))
+        batches().followUploads(ids("1"), destination = "/srv", folderName = "fotos") { said += it }
+        set("1", done, FolderFiles(found = 2, done = 2, failed = 0, listed = true))
         assertEquals(
             listOf(UiMessage.TransfersFinished(isUpload = true, done = 2, failed = 0, destination = "/srv", name = "fotos", isFolder = true)),
+            said,
+        )
+    }
+
+    @Test
+    fun `An empty phone folder says it was created, and partial failures report file counts`() = runTest {
+        queue(task("1", "vacia", TransferPurpose.UPLOAD, folderFiles = FolderFiles()))
+        batches().followUploads(ids("1"), destination = "/srv", folderName = "vacia") { said += it }
+        set("1", done, FolderFiles(found = 0, done = 0, failed = 0, listed = true))
+        assertEquals(listOf<UiMessage>(UiMessage.FolderCreated("vacia")), said)
+
+        said.clear()
+        queue(task("2", "fotos", TransferPurpose.UPLOAD, folderFiles = FolderFiles()))
+        batches().followUploads(ids("2"), destination = "/srv", folderName = "fotos") { said += it }
+        set("2", TransferState.Failed(SftpError.Disconnected()), FolderFiles(found = 12, done = 10, failed = 2, listed = true))
+        assertEquals(
+            listOf<UiMessage>(UiMessage.TransfersFinished(isUpload = true, done = 10, failed = 2, destination = "/srv", name = "fotos", isFolder = true)),
             said,
         )
     }

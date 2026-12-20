@@ -373,7 +373,11 @@ class PhaseThreeFourStoresTest {
                 "one notice for the whole folder, when it is up",
             )
             assertArrayEquals(ByteArray(40) { 2 }, h.fs.contents[RemotePath.of("/srv/fotos/2026/b.jpg")])
-            assertEquals(2, h.transfersStore.state.value.items.count { it.status == TransferStatusUi.COMPLETED && it.isUpload })
+            val uploaded = h.transfersStore.state.value.items.single()
+            assertEquals(TransferStatusUi.COMPLETED, uploaded.status)
+            assertTrue(uploaded.isUpload && uploaded.isFolder)
+            assertEquals("fotos", uploaded.fileName)
+            assertTrue(uploaded.detailText.contains("2 archivos"), uploaded.detailText)
             assertTrue(h.browser.state.value.items.any { it.fullName == "fotos" && it.isDirectory }, "listing refreshes")
         } finally {
             h.close()

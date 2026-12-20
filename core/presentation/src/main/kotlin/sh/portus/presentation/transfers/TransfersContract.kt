@@ -33,6 +33,7 @@ data class TransferItemUi(
     val detailText: String,
     /** Finished archive that left unreadable items out: «2 elementos omitidos: …». */
     val skippedNote: String? = null,
+    val isFolder: Boolean = false,
     val canPause: Boolean,
     val canResume: Boolean,
     val canRetry: Boolean,
