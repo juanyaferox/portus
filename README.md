@@ -76,7 +76,7 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
 * **Subidas desde el selector del sistema (SAF)** con «Subir» en la barra «+» del explorador, y **desde otras apps** con «Compartir → Subir con Portus» (uno o varios archivos). Si el nombre ya existe se puede **reemplazar, mantener ambos** (`nombre (1).ext`) u **omitir**.
 * **Subir carpeta** (en «Más» de la barra «+»): se elige una carpeta del móvil y se sube entera, con sus subcarpetas, aunque estén vacías.
   * Si en el servidor ya hay una con ese nombre, se sube al lado como `carpeta (1)`; nunca se mezcla con la existente.
-  * Primero se crean las carpetas en el servidor y después se encolan los archivos, cada uno con su fila en la cola. Cada archivo se abre al empezar su subida, no todos a la vez.
+  * Viaja como **una sola transferencia** (una fila en la cola y una sola notificación): empieza a subir mientras recorre la carpeta del móvil, crea cada subcarpeta al paso y abre cada archivo solo cuando le toca subir. Si se corta o falla algún archivo, reintentar solo envía lo que falta.
   * Al terminar, un solo aviso por la carpeta entera: «Carpeta «fotos» subida a /srv: 12 archivos», o cuántos fallaron. Una carpeta sin archivos solo se crea.
 * Cerrar una sesión cancela sus transferencias tras confirmarlo. La reconexión es *single-flight*: una sola por servidor aunque varias transferencias la pidan a la vez.
 

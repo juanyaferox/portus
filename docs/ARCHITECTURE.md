@@ -126,8 +126,8 @@ Cada adaptador Android declara **sus propios permisos** en su `AndroidManifest.x
 * Segregación de interfaces (ISP): `SftpBrowserOps` (navegación) separado de `SftpTransferOps` (streaming, rangos, subidas reanudables).
 * `SftpBrowserOps.createFile` crea un archivo vacío y falla con `AlreadyExists` si el nombre está ocupado: nunca vacía un archivo que ya existe. `MutateRemoteNodeUseCase.createFile` comparte con `createDirectory` la comprobación del nombre.
 * «Subir carpeta» (`TransferRemoteFileUseCase.uploadFolder`):
-  * Toma el primer nombre libre (`carpeta (1)`…), crea las carpetas remotas (una que ya existe como carpeta cuenta como creada) y encola una subida por archivo.
-  * Las tareas se encolan sin abrir su origen: cada una lo abre al empezar (`sourceFor`) y el motor lo cierra al acabar el trabajo, así una carpeta de miles de archivos no deja miles de descriptores abiertos.
+  * Toma el primer nombre libre (`carpeta (1)`…), crea la carpeta raíz y encola **una sola tarea** (`TransferTask.folderFiles`) que recorre el árbol SAF en streaming (`LocalSourceGateway.walkFolder`) mientras los workers crean cada subcarpeta al vuelo y suben archivos en paralelo hasta el límite de concurrencia.
+  * Cada archivo se abre solo al empezar su subida y se cierra al acabar; lo ya subido se recuerda en memoria para que pausar, reconectar o reintentar solo envíe lo que falta.
 * `listDirectory` de un archivo falla con `NotADirectory`, nunca lista el archivo como hijo de sí mismo. JSch responde a `ls archivo` con ese archivo solo; el adaptador lo detecta y lo confirma con un `stat` (solo en ese caso). El TCK lo comprueba.
 * `AuthMethod` sellado desde día 1: `AuthMethod.Password` (flujo principal VPN + contraseña Linux) y `AuthMethod.SshKey` (opcional, sin tocar esquema ni dominio).
 
