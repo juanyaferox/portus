@@ -313,6 +313,7 @@ class BrowserStore(
             }
             BrowserIntent.ClearSelection -> clearSelectionState()
 
+            BrowserIntent.OpenCreateFile -> _state.update { it.copy(dialog = BrowserDialogUi.CreateFile()) }
             BrowserIntent.OpenCreateFolder -> _state.update {
                 it.copy(dialog = BrowserDialogUi.CreateFolder())
             }
@@ -833,6 +834,7 @@ class BrowserStore(
         _state.update { current ->
             val updated = when (val d = current.dialog) {
                 is BrowserDialogUi.CreateFolder -> d.copy(name = value)
+                is BrowserDialogUi.CreateFile -> d.copy(name = value)
                 is BrowserDialogUi.Rename -> d.copy(newName = value)
                 is BrowserDialogUi.EditPath -> d.copy(rawPath = value)
                 is BrowserDialogUi.AddBookmark -> d.copy(label = value)
@@ -854,6 +856,16 @@ class BrowserStore(
         _state.update { it.copy(dialog = null) }
 
         when (dialog) {
+            is BrowserDialogUi.CreateFile -> scope.launch {
+                val parent = RemotePath.of(_state.value.currentPath)
+                when (val res = mutateRemote.createFile(HostId(hostId), parent, dialog.name)) {
+                    is DomainResult.Success -> {
+                        _effects.emit(BrowserEffect.ShowMessage(UiMessage.FileCreated(res.value.name)))
+                        refresh(isPullRefresh = false)
+                    }
+                    is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
+                }
+            }
             is BrowserDialogUi.CreateFolder -> scope.launch {
                 val parent = RemotePath.of(_state.value.currentPath)
                 when (val res = mutateRemote.createDirectory(HostId(hostId), parent, dialog.name)) {

@@ -105,6 +105,7 @@ sealed interface UiMessage {
     data class Deleted(val count: Int) : UiMessage
     data class ChmodApplied(val count: Int, val octal: String) : UiMessage
     data class Copied(val count: Int) : UiMessage
+    data class FileCreated(val name: String) : UiMessage
 
     /** «Copiar en el servidor» can only be checked with an open session to [hostName]. */
     data class ServerCopyNeedsConnection(val hostName: String) : UiMessage

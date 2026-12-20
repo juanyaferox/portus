@@ -1333,6 +1333,16 @@ private fun BrowserActionDialog(
     val update = { value: String -> onIntent(BrowserIntent.UpdateDialogInput(value)) }
 
     when (dialog) {
+        is BrowserDialogUi.CreateFile -> InputDialog(
+            title = "Archivo vacío",
+            label = "Nombre",
+            placeholder = "notas.txt",
+            value = dialog.name,
+            confirmText = "Crear",
+            onValueChange = update,
+            onConfirm = confirm,
+            onDismiss = dismiss,
+        )
         is BrowserDialogUi.CreateFolder -> InputDialog(
             title = "Nueva carpeta",
             label = "Nombre",

@@ -42,6 +42,7 @@ import sh.portus.domain.service.ManageSessionsService
 import sh.portus.domain.service.MutateRemoteNodeService
 import sh.portus.domain.service.SessionCoordinator
 import sh.portus.domain.service.TransferRemoteFileService
+import sh.portus.presentation.browser.BrowserDialogUi
 import sh.portus.presentation.browser.BrowserEffect
 import sh.portus.presentation.browser.BrowserIntent
 import sh.portus.presentation.browser.BrowserStore
@@ -830,6 +831,36 @@ class PresentationStoresTest {
             assertTrue(RemotePath.of("/srv/backup/nginx.conf") in h.engine.lastSession!!.nodes, "copied anyway")
             assertTrue(BrowserEffect.ShowMessage(UiMessage.ServerCopyTurnedOff("nas")) in effects, "says so: $effects")
             assertFalse(h.manageHosts.getHost(HostId(id))!!.copyOnServer)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Archivo vacio asks for a name, creates the empty file here and refuses a name that is taken`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            val effects = h.record(h.browserStore.effects)
+            h.browserStore.dispatch(BrowserIntent.OpenCreateFile)
+            assertEquals(BrowserDialogUi.CreateFile(), h.browserStore.state.value.dialog)
+
+            h.browserStore.dispatch(BrowserIntent.UpdateDialogInput("notas.txt"))
+            h.browserStore.dispatch(BrowserIntent.ConfirmDialog)
+            h.storeScope.advanceUntilIdle()
+
+            assertNull(h.browserStore.state.value.dialog)
+            assertEquals(BrowserEffect.ShowMessage(UiMessage.FileCreated("notas.txt")), effects.last())
+            val made = h.browserStore.state.value.items.single { it.fullName == "notas.txt" }
+            assertFalse(made.isDirectory, "a file, listed after the refresh")
+
+            h.browserStore.dispatch(BrowserIntent.OpenCreateFile)
+            h.browserStore.dispatch(BrowserIntent.UpdateDialogInput("nginx.conf"))
+            h.browserStore.dispatch(BrowserIntent.ConfirmDialog)
+            h.storeScope.advanceUntilIdle()
+            assertEquals(
+                BrowserEffect.ShowMessage(UiMessage.ConnectionError(ErrorKind.ALREADY_EXISTS, "nginx.conf")),
+                effects.last(),
+            )
         } finally {
             h.close()
         }

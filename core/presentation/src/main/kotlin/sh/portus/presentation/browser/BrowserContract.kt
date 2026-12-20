@@ -124,6 +124,9 @@ data class BookmarksSheetUi(
 
 sealed interface BrowserDialogUi {
     data class CreateFolder(val name: String = "") : BrowserDialogUi
+
+    /** «Archivo vacío»: the name of a new empty file in this folder. */
+    data class CreateFile(val name: String = "") : BrowserDialogUi
     data class Rename(val targetPath: String, val currentName: String, val newName: String) : BrowserDialogUi
     data class DeleteConfirm(val paths: List<String>, val displayNames: List<String>) : BrowserDialogUi
     data class EditPath(val rawPath: String) : BrowserDialogUi
@@ -252,6 +255,7 @@ sealed interface BrowserIntent {
     data object ClearSelection : BrowserIntent
 
     data object OpenCreateFolder : BrowserIntent
+    data object OpenCreateFile : BrowserIntent
     data object OpenEditPath : BrowserIntent
     data object OpenAddBookmark : BrowserIntent
     data class OpenRename(val path: String) : BrowserIntent
