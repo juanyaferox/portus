@@ -87,6 +87,9 @@ class BrowserStore(
     private val externalOpenRequests = ConcurrentHashMap.newKeySet<TransferId>()
     private val seenUploadCompletions = HashSet<TransferId>()
 
+    /** Folders inside the visible one that uploads were seen heading into (refreshed for once). */
+    private val seenNewFolders = HashSet<String>()
+
     // Re-projection caches (main thread only, like the rest of the store's mutable state).
     private var sortedSource: List<RemoteNode>? = null
     private var sortedPrefs: UserPreferences? = null
@@ -695,12 +698,21 @@ class BrowserStore(
         }
     }
 
-    /** Refreshes the listing when an upload into the visible directory finishes. */
+    /**
+     * Refreshes the listing when an upload into the visible directory finishes, and once when uploads
+     * head into a folder inside it that the listing does not show yet (a phone folder being uploaded).
+     */
     private fun onTransfersChanged(tasks: List<TransferTask>) {
         val state = _state.value
         var refreshNeeded = false
         for (task in tasks) {
             if (task.purpose != TransferPurpose.UPLOAD) continue
+            if (task.hostId.value == state.activeHostId) {
+                val folder = folderInside(task.remotePath, state.currentPath)
+                if (folder != null && state.items.none { it.fullName == folder } && seenNewFolders.add("${state.currentPath}/$folder")) {
+                    refreshNeeded = true
+                }
+            }
             val completed = task.state as? TransferState.Completed ?: continue
             if (!seenUploadCompletions.add(task.id)) continue
             val uploaded = (completed.outcome as? TransferOutcome.Uploaded)?.remotePath ?: continue
@@ -1050,4 +1062,15 @@ class BrowserStore(
         const val THUMBNAIL_BATCH_MS = 120L
         const val MAX_HISTORY = 50
     }
+}
+
+/**
+ * The folder directly inside [visible] that [target] lies in, when [target] is deeper than that
+ * folder («/srv» and «/srv/fotos/2026/a.jpg» → «fotos»); null otherwise.
+ */
+internal fun folderInside(target: RemotePath, visible: String): String? {
+    val prefix = if (visible == "/") "/" else "$visible/"
+    if (!target.value.startsWith(prefix)) return null
+    val rest = target.value.removePrefix(prefix).split('/')
+    return rest.first().takeIf { rest.size >= 2 && it.isNotEmpty() }
 }

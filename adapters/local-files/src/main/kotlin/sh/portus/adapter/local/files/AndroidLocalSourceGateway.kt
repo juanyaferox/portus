@@ -2,8 +2,12 @@ package sh.portus.adapter.local.files
 
 import android.content.ContentResolver
 import android.content.Context
+import android.database.Cursor
 import android.net.Uri
+import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
 import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
@@ -11,7 +15,9 @@ import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.LocalFolder
 import sh.portus.domain.model.LocalSourceInfo
+import sh.portus.domain.model.LocalFolderFile
 import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.outbound.LocalSourceGateway
@@ -72,6 +78,47 @@ class AndroidLocalSourceGateway(
         }
     }
 
+    override suspend fun describeFolder(folderRef: String): LocalFolder? = withContext(Dispatchers.IO) {
+        // A revoked grant, a vanished folder or a reference that is no tree all read as «can not read it».
+        runCatching { walkTree(folderRef.toUri()) }.getOrNull()
+    }
+
+    /** The picked SAF tree, breadth first: every folder comes before the ones inside it. */
+    private fun walkTree(tree: Uri): LocalFolder? {
+        val rootId = DocumentsContract.getTreeDocumentId(tree)
+        val rootUri = DocumentsContract.buildDocumentUriUsingTree(tree, rootId)
+        // The Bundle form of query: what DocumentsProvider implements (minSdk 26 has it).
+        val name = resolver.query(rootUri, arrayOf(Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE), null as Bundle?, null)?.use { c ->
+            if (c.moveToFirst() && c.text(Document.COLUMN_MIME_TYPE) == Document.MIME_TYPE_DIR) c.text(Document.COLUMN_DISPLAY_NAME) else null
+        } ?: return null
+
+        val folders = mutableListOf<String>()
+        val files = mutableListOf<LocalFolderFile>()
+        val pending = ArrayDeque(listOf(rootId to ""))
+        while (pending.isNotEmpty()) {
+            val (docId, prefix) = pending.removeFirst()
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+            val listed = resolver.query(children, CHILD_COLUMNS, null as Bundle?, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val childId = c.text(Document.COLUMN_DOCUMENT_ID) ?: continue
+                    val childName = c.text(Document.COLUMN_DISPLAY_NAME)?.takeIf { it.isNotBlank() } ?: continue
+                    val mime = c.text(Document.COLUMN_MIME_TYPE)
+                    val path = if (prefix.isEmpty()) childName else "$prefix/$childName"
+                    if (mime == Document.MIME_TYPE_DIR) {
+                        folders += path
+                        pending += childId to path
+                    } else {
+                        val sizeAt = c.getColumnIndex(Document.COLUMN_SIZE)
+                        val size = if (sizeAt < 0 || c.isNull(sizeAt)) -1L else c.getLong(sizeAt)
+                        files += LocalFolderFile(DocumentsContract.buildDocumentUriUsingTree(tree, childId).toString(), path, size, mime)
+                    }
+                }
+            }
+            if (listed == null) return null
+        }
+        return LocalFolder(name, folders, files)
+    }
+
     private fun describeOne(ref: String): LocalSourceInfo? {
         val uri = ref.toUri()
         if (uri.scheme == ContentResolver.SCHEME_FILE || uri.scheme == null) {
@@ -106,6 +153,13 @@ class AndroidLocalSourceGateway(
             if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
         }
     }.getOrNull()
+
+    /** A column by name: providers need not keep the order asked for. */
+    private fun Cursor.text(column: String): String? = getColumnIndex(column).takeIf { it >= 0 && !isNull(it) }?.let(::getString)
+
+    private companion object {
+        val CHILD_COLUMNS = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE)
+    }
 }
 
 /** Positional (pread) reads over a seekable file channel: thread-safe and resumable at any offset. */

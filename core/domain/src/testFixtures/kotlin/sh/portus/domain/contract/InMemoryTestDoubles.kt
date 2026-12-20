@@ -23,6 +23,9 @@ import sh.portus.domain.model.HostWithBookmarks
 import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.LastSession
 import sh.portus.domain.model.LocalFileRef
+import sh.portus.domain.model.FailureReason
+import sh.portus.domain.model.LocalFolderFile
+import sh.portus.domain.model.LocalFolder
 import sh.portus.domain.model.LocalSourceInfo
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemoteNode
@@ -764,22 +767,52 @@ class FakeSftpEngine(
 /** In-memory local content for upload tests. */
 class FakeLocalSourceGateway : LocalSourceGateway {
     private val files = LinkedHashMap<String, Pair<String, ByteArray>>()
+    private val folders = LinkedHashMap<String, LocalFolder>()
     var openCount: Int = 0
         private set
     var closeCount: Int = 0
+        private set
+
+    /** The most sources open at the same time so far. */
+    var mostOpenAtOnce: Int = 0
         private set
 
     fun add(ref: String, displayName: String, bytes: ByteArray) {
         files[ref] = displayName to bytes
     }
 
+    /** A picked folder: [contents] maps each file's path inside it to its bytes; [emptyFolders] adds bare subfolders. */
+    fun addFolder(ref: String, name: String, contents: Map<String, ByteArray>, emptyFolders: List<String> = emptyList()) {
+        val fileEntries = contents.map { (path, bytes) ->
+            val fileRef = "$ref/$path"
+            add(fileRef, path.substringAfterLast('/'), bytes)
+            LocalFolderFile(fileRef, path, bytes.size.toLong())
+        }
+        val parents = contents.keys.flatMap { path ->
+            val parts = path.split('/').dropLast(1)
+            parts.indices.map { parts.take(it + 1).joinToString("/") }
+        }
+        val all = (parents + emptyFolders.flatMap { path -> path.split('/').let { p -> p.indices.map { p.take(it + 1).joinToString("/") } } })
+            .distinct()
+            .sortedBy { it.count { c -> c == '/' } }
+        folders[ref] = LocalFolder(name, all, fileEntries)
+    }
+
+    /** The file at [ref] goes away (deleted on the phone, or its grant revoked). */
+    fun remove(ref: String) {
+        files.remove(ref)
+    }
+
+    override suspend fun describeFolder(folderRef: String): LocalFolder? = folders[folderRef]
+
     override suspend fun describe(refs: List<String>): List<LocalSourceInfo> = refs.mapNotNull { ref ->
         files[ref]?.let { (name, bytes) -> LocalSourceInfo(ref, name, bytes.size.toLong(), null) }
     }
 
     override suspend fun open(ref: String): DomainResult<UploadSource, SftpError> {
-        val (_, bytes) = files[ref] ?: return DomainResult.err(SftpError.NotFound(null))
+        val (_, bytes) = files[ref] ?: return DomainResult.err(SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE))
         openCount++
+        mostOpenAtOnce = maxOf(mostOpenAtOnce, openCount - closeCount)
         return DomainResult.ok(
             object : UploadSource {
                 override val sizeBytes: Long = bytes.size.toLong()

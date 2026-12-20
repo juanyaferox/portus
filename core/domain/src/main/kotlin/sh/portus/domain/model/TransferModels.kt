@@ -173,3 +173,28 @@ data class UploadPlan(
     val hasConflicts: Boolean get() = items.any { it.conflictsWithExisting }
     val totalBytes: Long get() = items.sumOf { it.source.sizeBytes.coerceAtLeast(0L) }
 }
+
+/**
+ * A folder picked on the phone, walked whole: its [name], every subfolder inside it ([folders],
+ * empty ones too, as paths inside it with parents before children) and every file ([files]).
+ */
+data class LocalFolder(
+    val name: String,
+    val folders: List<String>,
+    val files: List<LocalFolderFile>,
+)
+
+/** A file of a [LocalFolder]: its reference, its path inside the folder («2026/foto.jpg») and size. */
+data class LocalFolderFile(
+    val ref: String,
+    val relativePath: String,
+    val sizeBytes: Long,
+    val mimeType: String? = null,
+)
+
+/** A folder upload under way: the folder made on the server, and how many files and subfolders it holds. */
+data class FolderUpload(
+    val remoteFolder: RemotePath,
+    val files: Int,
+    val folders: Int,
+)

@@ -114,6 +114,9 @@ sealed interface TransfersIntent {
     /** Files picked with the system document picker, uploaded to [destinationPath]. */
     data class UploadFiles(val hostId: String, val destinationPath: String, val refs: List<String>) : TransfersIntent
 
+    /** «Subir carpeta»: the phone folder [folderRef] (a SAF tree), whole, into [destinationPath]. */
+    data class UploadFolder(val hostId: String, val destinationPath: String, val folderRef: String) : TransfersIntent
+
     /** Files shared from another app: kept until the user chooses where to upload them. */
     data class StageSharedFiles(val refs: List<String>) : TransfersIntent
     data class UploadStagedHere(val hostId: String, val destinationPath: String) : TransfersIntent

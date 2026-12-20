@@ -13,6 +13,7 @@ import sh.portus.domain.model.HostWithBookmarks
 import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.LastSession
 import sh.portus.domain.model.LocalFileRef
+import sh.portus.domain.model.LocalFolder
 import sh.portus.domain.model.LocalSourceInfo
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.FailureReason
@@ -118,12 +119,16 @@ interface LocalSourceGateway {
      * after the granting Activity is gone (URI grants are checked only when opening).
      */
     suspend fun open(ref: String): DomainResult<UploadSource, SftpError>
+
+    /** Walks the picked folder [folderRef]; null when it can not be read. */
+    suspend fun describeFolder(folderRef: String): LocalFolder?
 }
 
 object NoLocalSourceGateway : LocalSourceGateway {
     override suspend fun describe(refs: List<String>): List<LocalSourceInfo> = emptyList()
     override suspend fun open(ref: String): DomainResult<UploadSource, SftpError> =
         DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
+    override suspend fun describeFolder(folderRef: String): LocalFolder? = null
 }
 
 data class NetworkStatus(

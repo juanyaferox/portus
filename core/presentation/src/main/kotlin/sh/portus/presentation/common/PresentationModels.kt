@@ -128,6 +128,9 @@ sealed interface UiMessage {
         val destination: String,
     ) : UiMessage
     data class UploadsQueued(val count: Int, val destination: String) : UiMessage
+
+    /** A phone folder is on its way: [name] made on the server, [files] queued. */
+    data class FolderUploadQueued(val name: String, val files: Int) : UiMessage
     data class UploadsSkipped(val count: Int) : UiMessage
     data class SharedFilesReady(val count: Int) : UiMessage
     data class Downloaded(val count: Int, val destination: String) : UiMessage

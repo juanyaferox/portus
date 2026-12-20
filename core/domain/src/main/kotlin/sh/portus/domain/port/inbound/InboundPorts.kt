@@ -11,6 +11,7 @@ import sh.portus.domain.model.ConcurrentTransfers
 import sh.portus.domain.model.ConflictPolicy
 import sh.portus.domain.model.CopyReport
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FolderUpload
 import sh.portus.domain.model.GridColumns
 import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostId
@@ -210,6 +211,13 @@ interface TransferRemoteFileUseCase {
     ): DomainResult<UploadPlan, SftpError>
 
     suspend fun enqueueUploads(plan: UploadPlan, policy: ConflictPolicy): DomainResult<Int, SftpError>
+
+    /**
+     * «Subir carpeta»: makes the picked phone folder [folderRef] inside [destinationDir] (under the
+     * next free name if one is taken; nothing is ever merged or overwritten), with all its
+     * subfolders, and queues every file. Files open only when their upload starts.
+     */
+    suspend fun uploadFolder(hostId: HostId, destinationDir: RemotePath, folderRef: String): DomainResult<FolderUpload, SftpError>
 
     fun pauseTransfer(transferId: TransferId)
     fun resumeTransfer(transferId: TransferId)

@@ -22,6 +22,7 @@ import sh.portus.domain.model.ByteRangeSet
 import sh.portus.domain.model.ConflictPolicy
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.FileKindClassifier
+import sh.portus.domain.model.FolderUpload
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.LocalFileRef
 import sh.portus.domain.model.LocalSourceInfo
@@ -268,6 +269,49 @@ class TransferRemoteFileService(
         return DomainResult.ok(UploadPlan(hostId, destinationDir, items))
     }
 
+    override suspend fun uploadFolder(
+        hostId: HostId,
+        destinationDir: RemotePath,
+        folderRef: String,
+    ): DomainResult<FolderUpload, SftpError> {
+        val folder = localSourceGateway.describeFolder(folderRef)
+            ?: return DomainResult.err(SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE))
+        val taken = when (val listing = coordinator.withActiveSession(hostId) { it.listDirectory(destinationDir) }) {
+            is DomainResult.Failure -> return listing
+            is DomainResult.Success -> listing.value.mapTo(HashSet()) { it.name }
+        }
+        // A folder already there is never merged into: the new one takes the next free name.
+        val root = destinationDir.resolve(uniqueName(sanitizeRemoteName(folder.name), splitExtension = false) { it in taken })
+        val made = coordinator.withActiveSession(hostId) { session ->
+            for (dir in listOf(root) + folder.folders.map { root.resolveInside(it) }) {
+                val res = session.mkdir(dir)
+                // Already a folder (a retry after a dropped link made it): the same end state.
+                if (res is DomainResult.Failure && (session.stat(dir) as? DomainResult.Success)?.value !is RemoteNode.Directory) {
+                    return@withActiveSession res
+                }
+            }
+            DomainResult.ok(Unit)
+        }
+        if (made is DomainResult.Failure) return made
+        // Queued without opening: each file opens when its upload starts (see sourceFor).
+        for (file in folder.files) {
+            enqueueTask(
+                newTask(
+                    hostId = hostId,
+                    remotePath = root.resolveInside(file.relativePath),
+                    purpose = TransferPurpose.UPLOAD,
+                    sizeHintBytes = file.sizeBytes,
+                    localSourceRef = file.ref,
+                ),
+            )
+        }
+        return DomainResult.ok(FolderUpload(root, files = folder.files.size, folders = folder.folders.size))
+    }
+
+    /** [relative] («2026/dic/foto.jpg») below this folder, each part a safe remote name. */
+    private fun RemotePath.resolveInside(relative: String): RemotePath =
+        relative.split('/').filter { it.isNotEmpty() }.fold(this) { path, part -> path.resolve(sanitizeRemoteName(part)) }
+
     override suspend fun enqueueUploads(
         plan: UploadPlan,
         policy: ConflictPolicy,
@@ -422,9 +466,21 @@ class TransferRemoteFileService(
         return task.id
     }
 
+    /**
+     * The source of an upload: the one opened when it was queued, or, for one queued without (a
+     * folder's files), opened now that its turn has come. Either is closed when the run ends.
+     */
+    private suspend fun sourceFor(task: TransferTask): DomainResult<UploadSource, SftpError> {
+        uploadSources[task.id]?.let { return DomainResult.ok(it) }
+        val ref = task.localSourceRef
+            ?: return DomainResult.err(SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE, task.fileName))
+        return when (val opened = localSourceGateway.open(ref)) {
+            is DomainResult.Failure -> opened
+            is DomainResult.Success -> opened.also { uploadSources[task.id] = it.value }
+        }
+    }
+
     private fun launchJob(id: TransferId, control: TaskControl) {
-        // The source opened for this run only: a later retry opens (and owns) its own.
-        val ownSource = uploadSources[id]
         // LAZY + register-then-start: the job can never finish before it is tracked in [jobs].
         val job = managerScope.launch(dispatchers.io, start = CoroutineStart.LAZY) {
             try {
@@ -434,10 +490,9 @@ class TransferRemoteFileService(
                 throw ce
             } finally {
                 controls.remove(id, control)
-                if (ownSource != null) {
-                    uploadSources.remove(id, ownSource)
-                    runCatching { ownSource.close() }
-                }
+                // The source this run read from, opened when queued or when it started: a later
+                // retry opens (and owns) its own.
+                uploadSources.remove(id)?.let { runCatching { it.close() } }
                 val self = currentCoroutineContext()[Job]
                 if (self != null) jobs.remove(id, self)
                 notifyBridgeActive()
@@ -865,8 +920,10 @@ class TransferRemoteFileService(
         control: TaskControl,
         lease: PermitLease,
     ): DomainResult<RemotePath, SftpError> {
-        val source = uploadSources[task.id]
-            ?: return DomainResult.err(SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE))
+        val source = when (val opened = sourceFor(task)) {
+            is DomainResult.Failure -> return opened
+            is DomainResult.Success -> opened.value
+        }
         val finalPath = task.remotePath
         val tempPath = uploadTempPathFor(finalPath)
         val tracker = progressTrackerFor(task)
@@ -1065,6 +1122,7 @@ class TransferRemoteFileService(
         internal suspend fun uniqueName(
             desired: String,
             maxAttempts: Int = 10_000,
+            splitExtension: Boolean = true,
             isTaken: suspend (String) -> Boolean,
         ): String {
             if (!isTaken(desired)) return desired
@@ -1072,6 +1130,8 @@ class TransferRemoteFileService(
             val compoundExt = listOf(".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2").firstOrNull { lower.endsWith(it) }
             val dot = desired.lastIndexOf('.')
             val (base, ext) = when {
+                // A folder's dot is part of its name: «mis.fotos» → «mis.fotos (1)».
+                !splitExtension -> desired to ""
                 compoundExt != null && desired.length > compoundExt.length ->
                     desired.dropLast(compoundExt.length) to desired.takeLast(compoundExt.length)
                 dot > 0 -> desired.substring(0, dot) to desired.substring(dot)

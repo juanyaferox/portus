@@ -80,6 +80,7 @@ class TransfersStore(
             is TransfersIntent.Dismiss -> transfers.dismissTransfer(TransferId(intent.transferId))
 
             is TransfersIntent.UploadFiles -> planAndUpload(intent.hostId, intent.destinationPath, intent.refs)
+            is TransfersIntent.UploadFolder -> uploadFolder(intent.hostId, intent.destinationPath, intent.folderRef)
             is TransfersIntent.StageSharedFiles -> stageSharedFiles(intent.refs)
             is TransfersIntent.UploadStagedHere -> {
                 val pending = _state.value.pendingShare ?: return
@@ -114,6 +115,22 @@ class TransfersStore(
                 )
             }
             emit(UiMessage.SharedFilesReady(sources.size))
+        }
+    }
+
+    /** Walking a big folder takes a moment: it shows as preparing, like a share being planned. */
+    private fun uploadFolder(hostId: String, destinationPath: String, folderRef: String) {
+        _state.update { it.copy(isPlanningUpload = true) }
+        scope.launch {
+            val started = transfers.uploadFolder(HostId(hostId), RemotePath.of(destinationPath), folderRef)
+            _state.update { it.copy(isPlanningUpload = false) }
+            when (started) {
+                is DomainResult.Failure -> emit(started.error.toUiMessage())
+                is DomainResult.Success -> {
+                    val name = started.value.remoteFolder.name
+                    emit(if (started.value.files == 0) UiMessage.FolderCreated(name) else UiMessage.FolderUploadQueued(name, started.value.files))
+                }
+            }
         }
     }
 

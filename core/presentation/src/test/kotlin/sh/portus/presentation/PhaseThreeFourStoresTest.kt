@@ -57,6 +57,7 @@ import sh.portus.presentation.common.AccentVariant
 import sh.portus.presentation.common.DensityVariant
 import sh.portus.presentation.common.ThemeVariant
 import sh.portus.presentation.common.ThumbnailPolicy
+import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.lock.LockIntent
 import sh.portus.presentation.lock.LockStore
@@ -304,6 +305,66 @@ class PhaseThreeFourStoresTest {
             assertTrue(h.browser.state.value.items.any { it.fullName == "new.txt" }, "listing refreshes after uploads")
             assertTrue(h.transferEffects.any { (it as? TransfersEffect.ShowMessage)?.message == UiMessage.UploadsQueued(2, "/srv") })
             assertEquals(2, h.transfersStore.state.value.items.count { it.status == TransferStatusUi.COMPLETED && it.isUpload })
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a phone folder is uploaded whole into the open folder and the explorer shows it`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.sources.addFolder("tree:fotos", "fotos", mapOf("a.jpg" to ByteArray(30) { 1 }, "2026/b.jpg" to ByteArray(40) { 2 }))
+
+            h.transfersStore.dispatch(TransfersIntent.UploadFolder(hostId, "/srv", "tree:fotos"))
+            assertTrue(h.transfersStore.state.value.isPlanningUpload, "walking the folder shows as preparing")
+            h.scope.advanceUntilIdle()
+
+            assertFalse(h.transfersStore.state.value.isPlanningUpload)
+            assertTrue(
+                h.transferEffects.any { (it as? TransfersEffect.ShowMessage)?.message == UiMessage.FolderUploadQueued("fotos", 2) },
+                "says what is on its way: ${h.transferEffects}",
+            )
+            assertArrayEquals(ByteArray(40) { 2 }, h.fs.contents[RemotePath.of("/srv/fotos/2026/b.jpg")])
+            assertEquals(2, h.transfersStore.state.value.items.count { it.status == TransferStatusUi.COMPLETED && it.isUpload })
+            assertTrue(h.browser.state.value.items.any { it.fullName == "fotos" && it.isDirectory }, "listing refreshes")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `an empty phone folder is just made, and says so`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.sources.addFolder("tree:vacia", "vacia", emptyMap(), emptyFolders = listOf("dentro"))
+
+            h.transfersStore.dispatch(TransfersIntent.UploadFolder(hostId, "/srv", "tree:vacia"))
+            h.scope.advanceUntilIdle()
+
+            assertTrue(h.transferEffects.any { (it as? TransfersEffect.ShowMessage)?.message == UiMessage.FolderCreated("vacia") }, "${h.transferEffects}")
+            assertTrue(h.fs.nodes.containsKey(RemotePath.of("/srv/vacia/dentro")))
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a phone folder that can not be read says so and uploads nothing`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+
+            h.transfersStore.dispatch(TransfersIntent.UploadFolder(hostId, "/srv", "tree:gone"))
+            h.scope.advanceUntilIdle()
+
+            assertTrue(
+                h.transferEffects.any { (it as? TransfersEffect.ShowMessage)?.message == UiMessage.ConnectionError(ErrorKind.LOCAL_FILE_UNREADABLE) },
+                "${h.transferEffects}",
+            )
+            assertTrue(h.transfersStore.state.value.items.isEmpty())
         } finally {
             h.close()
         }

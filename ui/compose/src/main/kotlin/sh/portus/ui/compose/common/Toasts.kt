@@ -103,6 +103,7 @@ fun UiMessage.toastTone(): ToastTone = when (this) {
     is UiMessage.TransfersQueued,
     is UiMessage.ArchivesQueued,
     is UiMessage.UploadsQueued,
+    is UiMessage.FolderUploadQueued,
     is UiMessage.SharedFilesReady,
     is UiMessage.ClipboardReady,
     is UiMessage.ServerCopyNeedsConnection,
