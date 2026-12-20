@@ -67,9 +67,9 @@ import sh.portus.designsystem.compose.components.DockClearance
 import sh.portus.designsystem.compose.components.PortusDockCapsule
 import sh.portus.designsystem.compose.components.PortusDockKey
 import sh.portus.designsystem.compose.components.PortusExitHint
+import sh.portus.designsystem.compose.components.PortusSheetBody
 import sh.portus.designsystem.compose.components.PrintedFileName
 import sh.portus.designsystem.compose.components.PortusToast
-import sh.portus.designsystem.compose.components.ToastTone
 import sh.portus.designsystem.compose.theme.PortusAccent
 import sh.portus.designsystem.compose.theme.PortusTheme
 import sh.portus.designsystem.compose.theme.PortusThemeStyle
@@ -77,12 +77,15 @@ import sh.portus.designsystem.compose.theme.PortusThemeTokens
 import sh.portus.presentation.browser.BreadcrumbSegmentUi
 import sh.portus.presentation.browser.BrowserState
 import sh.portus.presentation.browser.FileItemUi
+import sh.portus.presentation.browser.SessionLinkUi
 import sh.portus.presentation.browser.SessionTabUi
 import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.FileVisualKind
 import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.hosts.BookmarkChipUi
+import sh.portus.presentation.hosts.HostCardStatus
 import sh.portus.presentation.hosts.HostCardUi
+import sh.portus.presentation.hosts.HostsIntent
 import sh.portus.presentation.hosts.HostsState
 import sh.portus.presentation.lock.LockState
 import sh.portus.presentation.settings.KnownHostItemUi
@@ -91,6 +94,7 @@ import sh.portus.presentation.transfers.PendingShareUi
 import sh.portus.presentation.transfers.TransferDirectionUi
 import sh.portus.presentation.transfers.TransferItemUi
 import sh.portus.presentation.transfers.TransferStatusUi
+import sh.portus.presentation.transfers.TransfersIntent
 import sh.portus.presentation.transfers.TransfersState
 import sh.portus.presentation.viewer.MediaKind
 import sh.portus.presentation.viewer.SyntaxLanguage
@@ -162,6 +166,26 @@ class ScreensRenderTest {
         compose.onNodeWithText("LISTA").assertIsDisplayed()
         compose.onNodeWithText("conf.d/").assertExists()
         compose.onNodeWithText("docker-compose.yml").assertExists()
+    }
+
+    @Test
+    fun theExplorerMenuAlwaysOffersDownloadsEvenWithAnEmptyQueue() {
+        val transfersIntents = mutableListOf<TransfersIntent>()
+        render("browser-more-menu") {
+            BrowserScreen(
+                state = sampleBrowser(columns = 1),
+                transfers = TransfersState(),
+                onIntent = {},
+                onTransfersIntent = { transfersIntents += it },
+                onGoToHosts = {},
+                onPickFilesToUpload = {},
+            )
+        }
+        compose.onNodeWithContentDescription("Más acciones").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Descargas").assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        assertEquals(listOf<TransfersIntent>(TransfersIntent.OpenSheet), transfersIntents)
     }
 
     @Test
@@ -929,8 +953,8 @@ class ScreensRenderTest {
     @Test
     fun transferQueueShowsEveryState() {
         render("transfers-sheet") {
-            Box(Modifier.fillMaxSize().background(PortusThemeTokens.colors.canvas)) {
-                TransfersSheetContent(state = sampleTransfers(), onIntent = {})
+            Box(Modifier.fillMaxSize().background(PortusThemeTokens.colors.canvas), contentAlignment = Alignment.BottomCenter) {
+                PortusSheetBody { TransfersSheetContent(state = sampleTransfers(), onIntent = {}) }
             }
         }
         compose.onNodeWithText("42").assertIsDisplayed()
@@ -1216,8 +1240,8 @@ class ScreensRenderTest {
                     hosts = listOf(
                         HostCardUi(
                             id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@feroxmain.duckdns.org:2222",
-                            username = "ferox", accentKey = "emerald", usesSshKey = false, isConnected = false,
-                            isConnecting = false, initialPath = "~/portus",
+                            username = "ferox", accentKey = "emerald", usesSshKey = false, status = HostCardStatus.Idle,
+                            initialPath = "~/portus",
                             bookmarks = listOf(
                                 BookmarkChipUi("b1", "portus", "~/portus"),
                                 BookmarkChipUi("b2", "dev", "~/dev"),
@@ -1226,8 +1250,8 @@ class ScreensRenderTest {
                         ),
                         HostCardUi(
                             id = "2", name = "nas-casa", initials = "NC", addressDisplay = "ferox@10.8.0.5:22",
-                            username = "ferox", accentKey = "amber", usesSshKey = true, isConnected = true,
-                            isConnecting = false, initialPath = "/srv", bookmarks = emptyList(),
+                            username = "ferox", accentKey = "amber", usesSshKey = true, status = HostCardStatus.Connected,
+                            initialPath = "/srv", bookmarks = emptyList(),
                             lastConnectedAtEpochMillis = System.currentTimeMillis(),
                         ),
                     ),
@@ -1247,6 +1271,61 @@ class ScreensRenderTest {
     }
 
     @Test
+    fun hostWhoseConnectionWasLostOffersToReconnect() {
+        val intents = mutableListOf<HostsIntent>()
+        render("hosts-lost") {
+            HostsScreen(
+                state = HostsState(
+                    hosts = listOf(
+                        HostCardUi(
+                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@feroxmain.duckdns.org:2222",
+                            username = "ferox", accentKey = "emerald", usesSshKey = false, status = HostCardStatus.Lost,
+                            initialPath = "~/portus", bookmarks = emptyList(),
+                            lastConnectedAtEpochMillis = System.currentTimeMillis() - 600_000L,
+                        ),
+                    ),
+                    activeSessionCount = 0,
+                    isLoading = false,
+                ),
+                onIntent = { intents += it },
+            )
+        }
+        compose.onNodeWithText("CONEXIÓN PERDIDA").assertIsDisplayed()
+        compose.onNodeWithText("RECONECTAR").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Reconectar a PC").assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        assertEquals(listOf<Any>(HostsIntent.Connect("1")), intents.toList())
+    }
+
+    @Test
+    fun explorerWithoutItsConnectionListsNothingAndOffersToReconnect() {
+        val intents = mutableListOf<sh.portus.presentation.browser.BrowserIntent>()
+        render("browser-lost") {
+            BrowserScreen(
+                // Even with a folder still in the state, nothing of it may show.
+                state = sampleBrowser(columns = 1).let { base ->
+                    base.copy(
+                        tabs = base.tabs.map { it.copy(isConnected = false) },
+                        link = SessionLinkUi.Lost(UiMessage.ConnectionError(ErrorKind.UNREACHABLE, "10.8.0.5:22")),
+                    )
+                },
+                transfers = TransfersState(),
+                onIntent = { intents += it },
+                onTransfersIntent = {},
+                onGoToHosts = {},
+                onPickFilesToUpload = {},
+            )
+        }
+        compose.onNodeWithText("CONEXIÓN PERDIDA").assertIsDisplayed()
+        compose.onNodeWithText("conf.d/").assertDoesNotExist()
+        compose.onNodeWithText("LISTA").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Buscar").assertDoesNotExist()
+        compose.onNodeWithText("Reconectar").assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        assertEquals(listOf<Any>(sh.portus.presentation.browser.BrowserIntent.Reconnect), intents.toList())
+    }
+
+    @Test
     @Config(qualifiers = "w832dp-h384dp-xxhdpi")
     fun hostsLandscapeLayout() {
         render("hosts-landscape") {
@@ -1255,8 +1334,8 @@ class ScreensRenderTest {
                     hosts = listOf(
                         HostCardUi(
                             id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@feroxmain.duckdns.org:2222",
-                            username = "ferox", accentKey = "emerald", usesSshKey = false, isConnected = false,
-                            isConnecting = false, initialPath = "~/portus", bookmarks = emptyList(),
+                            username = "ferox", accentKey = "emerald", usesSshKey = false, status = HostCardStatus.Idle,
+                            initialPath = "~/portus", bookmarks = emptyList(),
                         ),
                     ),
                     activeSessionCount = 0,
@@ -1294,13 +1373,12 @@ class ScreensRenderTest {
                         message = m.toSpanishText(),
                         tone = m.toastTone(),
                         onDismiss = {},
-                        closable = m.toastTone() == ToastTone.ERROR,
                     )
                 }
             }
         }
         compose.onNodeWithText("Carpeta «backups» creada").assertExists()
-        compose.onAllNodesWithContentDescription("Cerrar aviso").assertCountEquals(1)
+        compose.onAllNodesWithContentDescription("Cerrar aviso").assertCountEquals(0)
     }
 
     @Test
@@ -1398,7 +1476,7 @@ class ScreensRenderTest {
             t("2", "IMG_2026.jpg", TransferDirectionUi.UPLOAD, TransferStatusUi.RETRYING, "Conexión perdida · reintento 2/8 · 41%", 0.41f, "→ nas-casa:/srv/fotos"),
             t("3", "movie.mkv", TransferDirectionUi.DOWNLOAD, TransferStatusUi.PAUSED, "En pausa · 1 GB / 3.9 GB", 0.26f, "nas-casa → Descargas/Portus"),
             t("4", "deploy.sh", TransferDirectionUi.UPLOAD, TransferStatusUi.COMPLETED, "Subido · 2 KB", 1f, "→ nas-casa:/srv"),
-            t("5", "secret.key", TransferDirectionUi.DOWNLOAD, TransferStatusUi.FAILED, "Permiso denegado", null, "nas-casa → Descargas/Portus"),
+            t("5", "secret.key", TransferDirectionUi.DOWNLOAD, TransferStatusUi.FAILED, "Sin permiso en esa carpeta", null, "nas-casa → Descargas/Portus"),
         )
         return TransfersState(
             items = items,

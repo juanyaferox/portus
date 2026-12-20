@@ -1,5 +1,7 @@
 package sh.portus.domain.service
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -11,9 +13,11 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import sh.portus.domain.model.ActiveSessionInfo
 import sh.portus.domain.model.AuthMethod
 import sh.portus.domain.model.ConnectionTarget
@@ -25,6 +29,7 @@ import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.ResolvedCredentials
 import sh.portus.domain.model.SessionStatus
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.outbound.ClockPort
 import sh.portus.domain.port.outbound.DispatcherProvider
@@ -64,27 +69,44 @@ class SessionCoordinator(
      */
     private val connectLocks = ConcurrentHashMap<HostId, Mutex>()
     private val _explicitDisconnects = MutableSharedFlow<HostId>(extraBufferCapacity = 32)
+    private val _connectionLosses = MutableSharedFlow<ActiveSessionInfo>(extraBufferCapacity = 16)
+
+    /**
+     * Where a liveness request runs: on a link that died without a word it blocks its thread until
+     * the keepalive gives up (over a minute), and [checkSessions] must not wait for that.
+     */
+    private val probeScope = CoroutineScope(SupervisorJob() + dispatchers.io)
 
     val sessions: StateFlow<Map<HostId, ActiveSessionInfo>> = _sessions.asStateFlow()
 
     /** Hosts the user disconnected on purpose (tab closed, host deleted): their transfers must stop. */
     val explicitDisconnects: SharedFlow<HostId> = _explicitDisconnects.asSharedFlow()
 
+    /** Each session that just became [SessionStatus.Lost]; failing again while lost is not news. */
+    val connectionLosses: SharedFlow<ActiveSessionInfo> = _connectionLosses.asSharedFlow()
+
+    /**
+     * Opens (or reuses) the session of [hostId]. When it fails for a session that was open — or,
+     * with [restoring], for a host connected before (the launch connect picks it up again) — the
+     * session is [SessionStatus.Lost] rather than [SessionStatus.Failed].
+     */
     suspend fun connect(
         hostId: HostId,
         targetPath: RemotePath? = null,
+        restoring: Boolean = false,
     ): DomainResult<ActiveSessionInfo, SftpError> = withContext(dispatchers.io) {
         connectLocks.getOrPut(hostId) { Mutex() }.withLock {
-            connectLocked(hostId, targetPath)
+            connectLocked(hostId, targetPath, restoring)
         }
     }
 
     private suspend fun connectLocked(
         hostId: HostId,
         targetPath: RemotePath?,
+        restoring: Boolean,
     ): DomainResult<ActiveSessionInfo, SftpError> {
         val profile = hostRepository.getById(hostId)
-            ?: return DomainResult.err(SftpError.Unknown("Host no encontrado: ${hostId.value}"))
+            ?: return DomainResult.err(SftpError.Failed(FailureReason.HOST_MISSING))
 
         mutex.withLock {
             val existing = liveSessions[hostId]
@@ -97,6 +119,13 @@ class SessionCoordinator(
                     return DomainResult.ok(info)
                 }
             }
+        }
+
+        val before = _sessions.value[hostId]?.status
+        val reconnecting = before is SessionStatus.Connected || before is SessionStatus.Lost ||
+            (restoring && profile.lastConnectedAtEpochMillis != null)
+        val fail = { path: RemotePath, error: SftpError ->
+            failSession(profile, path, error, lost = reconnecting, wasLost = before is SessionStatus.Lost)
         }
 
         val initialPath = targetPath ?: profile.initialPath ?: RemotePath.ROOT
@@ -112,11 +141,7 @@ class SessionCoordinator(
         )
 
         val credentials = resolveCredentials(profile)
-            ?: return failSession(
-                profile,
-                initialPath,
-                SftpError.AuthFailed(profile.username, "No hay credenciales guardadas para este host"),
-            )
+            ?: return fail(initialPath, SftpError.Failed(FailureReason.NO_SAVED_CREDENTIALS))
 
         val verifier = HostKeyVerifier { host, port, actualFingerprint ->
             val known = knownHostRepository.find(host, port)
@@ -137,7 +162,7 @@ class SessionCoordinator(
         )
 
         return when (val result = sftpEngine.connect(target, credentials, verifier)) {
-            is DomainResult.Failure -> failSession(profile, initialPath, result.error)
+            is DomainResult.Failure -> fail(initialPath, result.error)
             is DomainResult.Success -> {
                 val session = result.value
                 val defaultPath = resolveInitialPath(session, profile.initialPath)
@@ -176,7 +201,7 @@ class SessionCoordinator(
         targetPath: RemotePath? = null,
     ): DomainResult<ActiveSessionInfo, SftpError> = withContext(dispatchers.io) {
         val profile = hostRepository.getById(hostId)
-            ?: return@withContext DomainResult.err(SftpError.Unknown("Host no encontrado: ${hostId.value}"))
+            ?: return@withContext DomainResult.err(SftpError.Failed(FailureReason.HOST_MISSING))
 
         knownHostRepository.trust(
             KnownHost(
@@ -262,6 +287,40 @@ class SessionCoordinator(
     }
 
     /**
+     * Checks that the open sessions still reach their servers, for when one may have gone down
+     * unseen (the app was away, or sat idle). With [roundTrip] each session must answer a request
+     * within [timeoutMillis]; without it only what its link already knows counts (the keepalive
+     * notices a dead server by itself), which costs nothing. A session found dead is reconnected
+     * once in place; if that fails it is [SessionStatus.Lost] and [connectionLosses] says so.
+     */
+    suspend fun checkSessions(roundTrip: Boolean, timeoutMillis: Long = 10_000L) = withContext(dispatchers.io) {
+        val open = _sessions.value.values.filter { it.status is SessionStatus.Connected }.map { it.hostId }
+        coroutineScope {
+            open.forEach { hostId -> launch { checkSession(hostId, roundTrip, timeoutMillis) } }
+        }
+    }
+
+    private suspend fun checkSession(hostId: HostId, roundTrip: Boolean, timeoutMillis: Long) {
+        val live = mutex.withLock { liveSessions[hostId] }
+        if (live != null && live.isAlive && (!roundTrip || answers(live, timeoutMillis))) return
+
+        val dead = mutex.withLock { if (liveSessions[hostId] === live) liveSessions.remove(hostId) else null }
+        // Closing waits for a request stuck on the dead link, so it goes on in the background.
+        dead?.let { probeScope.launch { runCatching { it.close() } } }
+        // Closed on purpose, or already being reconnected, meanwhile: nothing to restore here.
+        val info = _sessions.value[hostId]?.takeIf { it.status is SessionStatus.Connected } ?: return
+        connect(hostId, info.currentPath)
+    }
+
+    /** Whether [session] answers a request within [timeoutMillis]; any reply but a dropped link counts. */
+    private suspend fun answers(session: SftpSession, timeoutMillis: Long): Boolean {
+        val reply = probeScope.async { session.realPath(RemotePath.ROOT) }
+        val result = withTimeoutOrNull(timeoutMillis) { reply.await() } ?: return false
+        val dropped = result is DomainResult.Failure && result.error is SftpError.Disconnected
+        return !dropped && session.isAlive
+    }
+
+    /**
      * Resolves whether the app should auto-connect on startup:
      * - If any session is already connected or connecting, returns null.
      * - If there is exactly 1 configured SSH host, returns it directly.
@@ -341,17 +400,19 @@ class SessionCoordinator(
         profile: HostProfile,
         path: RemotePath,
         error: SftpError,
+        lost: Boolean,
+        wasLost: Boolean,
     ): DomainResult<ActiveSessionInfo, SftpError> {
-        updateSessionInfo(
-            ActiveSessionInfo(
-                hostId = profile.id,
-                hostName = profile.name,
-                address = profile.address,
-                username = profile.username,
-                status = SessionStatus.Failed(error),
-                currentPath = path,
-            ),
+        val info = ActiveSessionInfo(
+            hostId = profile.id,
+            hostName = profile.name,
+            address = profile.address,
+            username = profile.username,
+            status = if (lost) SessionStatus.Lost(error) else SessionStatus.Failed(error),
+            currentPath = path,
         )
+        updateSessionInfo(info)
+        if (lost && !wasLost) _connectionLosses.tryEmit(info)
         return DomainResult.err(error)
     }
 

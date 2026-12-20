@@ -5,6 +5,11 @@
          Adapter-specific permissions/services live in each adapter's manifest. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Opening a downloaded .apk hands it to the system installer. Without this permission the
+         installer (Android 8+) closes at once without a word; with it, it asks once to allow
+         "Instalar apps desconocidas" from Portus and then installs. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <application
         android:name=".PortusApplication"
         android:allowBackup="false"

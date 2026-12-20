@@ -499,6 +499,12 @@ internal class JschSftpSession(
 
     override suspend fun listDirectory(path: RemotePath): DomainResult<List<RemoteNode>, SftpError> = execute(path) {
         val entries = channel.ls(path.value)
+        // JSch answers `ls` of a plain file with that file alone (it globs the parent folder for its
+        // name), which would read as a folder holding itself. Only that shape costs an extra stat.
+        val single = entries.singleOrNull() as? ChannelSftp.LsEntry
+        if (single != null && single.filename == path.name && !channel.stat(path.value).isDir) {
+            throw ExpectedFailure(SftpError.NotADirectory(path))
+        }
         val result = ArrayList<RemoteNode>(entries.size)
         for (raw in entries) {
             val entry = raw as? ChannelSftp.LsEntry ?: continue
@@ -686,6 +692,8 @@ internal class JschSftpSession(
                 DomainResult.ok(block())
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (e: ExpectedFailure) {
+                DomainResult.err(e.error)
             } catch (e: SftpException) {
                 DomainResult.err(mapSftpException(e, path))
             } catch (e: JSchException) {
@@ -724,6 +732,9 @@ internal class JschSftpSession(
             else -> SftpError.Unknown(e.message ?: "SFTP error code ${e.id}")
         }
     }
+
+    /** Ends an [execute] block with a domain error the block found itself. */
+    private class ExpectedFailure(val error: SftpError) : Exception()
 
     private fun parseOwnerGroup(longname: String?, uid: Int, gid: Int): Pair<String, String> {
         if (longname.isNullOrBlank()) return uid.toString() to gid.toString()

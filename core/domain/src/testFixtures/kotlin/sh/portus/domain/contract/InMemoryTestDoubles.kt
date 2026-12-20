@@ -1,6 +1,7 @@
 package sh.portus.domain.contract
 
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -305,6 +306,12 @@ class FakeRemoteFileSystem(
     /** Mimics servers with posix-rename@openssh.com (rename replaces an existing target). */
     var posixRename: Boolean = false
 
+    /** Files whose reads fail with the given error (e.g. PermissionDenied for a root-owned file). */
+    val unreadable = LinkedHashMap<RemotePath, SftpError>()
+
+    /** Called before every folder listing; tests suspend here to catch a long listing half way. */
+    var listGate: (suspend (path: RemotePath) -> Unit)? = null
+
     /** Called before every chunk; tests suspend here to simulate a slow link (pause/cancel mid-transfer). */
     var chunkGate: (suspend (path: RemotePath, bytesSentInAttempt: Long) -> Unit)? = null
 
@@ -328,6 +335,9 @@ class FakeSftpSession(
     val nodes: LinkedHashMap<RemotePath, RemoteNode> get() = fs.nodes
     val fileContents: LinkedHashMap<RemotePath, ByteArray> get() = fs.contents
     var failNextWith: SftpError? = null
+
+    /** The link died without a word: requests get no reply (they hang until cancelled). */
+    var stalled: Boolean = false
 
     private var alive: Boolean = true
     override val isAlive: Boolean get() = alive
@@ -365,12 +375,25 @@ class FakeSftpSession(
         ): DomainResult<Long, SftpError> {
             checkFailure()?.let { return DomainResult.err(it) }
             if (path !in nodes && path !in fileContents) return DomainResult.err(SftpError.NotFound(path))
-            if (isCancelled()) return DomainResult.err(SftpError.Cancelled)
+            fs.unreadable[path]?.let { return DomainResult.err(it) }
             val content = contentOf(path)
-            destination.write(content)
-            fs.bytesDownloaded += content.size
-            onProgress(content.size.toLong(), content.size.toLong())
-            return DomainResult.ok(content.size.toLong())
+            val total = content.size.toLong()
+            var sent = 0
+            while (sent < content.size || content.isEmpty()) {
+                fs.chunkGate?.invoke(path, sent.toLong())
+                if (isCancelled()) return DomainResult.err(SftpError.Cancelled)
+                if (content.isEmpty()) break
+                val chunk = minOf(CHUNK_BYTES, content.size - sent)
+                faultFor(sent.toLong(), chunk)?.let { fault ->
+                    if (fault.killSession) alive = false
+                    return DomainResult.err(fault.error)
+                }
+                destination.write(content, sent, chunk)
+                sent += chunk
+                fs.bytesDownloaded += chunk
+                onProgress(sent.toLong(), total)
+            }
+            return DomainResult.ok(total)
         }
 
         override suspend fun downloadToRandomAccess(
@@ -500,6 +523,7 @@ class FakeSftpSession(
     }
 
     override suspend fun realPath(path: RemotePath): DomainResult<RemotePath, SftpError> {
+        if (stalled) awaitCancellation()
         checkFailure()?.let { return DomainResult.err(it) }
         val node = nodes[path] ?: return DomainResult.err(SftpError.NotFound(path))
         return if (node is RemoteNode.Symlink) {
@@ -510,9 +534,11 @@ class FakeSftpSession(
     }
 
     override suspend fun listDirectory(path: RemotePath): DomainResult<List<RemoteNode>, SftpError> {
+        fs.listGate?.invoke(path)
         checkFailure()?.let { return DomainResult.err(it) }
         val target = nodes[path] ?: return DomainResult.err(SftpError.NotFound(path))
-        if (!target.isNavigableDirectory) return DomainResult.err(SftpError.InvalidPath(path.value))
+        if (!target.isNavigableDirectory) return DomainResult.err(SftpError.NotADirectory(path))
+        fs.unreadable[path]?.let { return DomainResult.err(it) }
         val children = nodes.values.filter { it.path != path && it.path.parent() == path }
         return DomainResult.ok(children)
     }
@@ -641,12 +667,16 @@ class FakeSftpEngine(
     var connectCalls: Int = 0
     var lastSession: FakeSftpSession? = null
 
+    /** False while the server is down (or the VPN off): every connect fails as unreachable. */
+    var reachable: Boolean = true
+
     override suspend fun connect(
         target: ConnectionTarget,
         credentials: ResolvedCredentials,
         hostKeyVerifier: HostKeyVerifier,
     ): DomainResult<SftpSession, SftpError> {
         connectCalls++
+        if (!reachable) return DomainResult.err(SftpError.Unreachable(target.address.normalizedHost, target.address.port))
         when (val verify = hostKeyVerifier.verify(target.address.normalizedHost, target.address.port, serverFingerprint)) {
             HostKeyVerificationResult.Trusted -> Unit
             is HostKeyVerificationResult.Unknown -> {

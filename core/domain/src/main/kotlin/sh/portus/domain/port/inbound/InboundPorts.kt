@@ -24,6 +24,7 @@ import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.PreviewWindow
 import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.SessionStatus
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.SortDirection
 import sh.portus.domain.model.SortField
@@ -80,6 +81,24 @@ interface ManageSessionsUseCase {
     ): DomainResult<ActiveSessionInfo, SftpError>
     suspend fun disconnect(hostId: HostId)
     suspend fun findAutoConnectHost(probeTimeoutMillis: Long = 1_500L): HostProfile?
+
+    /**
+     * Connects [hostId] to pick up where the app left it (the launch connect). If it fails for a
+     * host that has been connected before, the session is [SessionStatus.Lost]: a reconnection
+     * that did not work, not a first connect.
+     */
+    suspend fun restore(hostId: HostId, targetPath: RemotePath? = null): DomainResult<ActiveSessionInfo, SftpError>
+
+    /**
+     * Checks that the open sessions still reach their servers, which may have gone down unseen.
+     * With [roundTrip] each one must answer a request; without it only what its link already
+     * knows counts (free). One found dead is reconnected once, and is [SessionStatus.Lost] if
+     * that fails.
+     */
+    suspend fun checkSessions(roundTrip: Boolean)
+
+    /** Each session that just became [SessionStatus.Lost], once per loss. */
+    fun observeConnectionLosses(): Flow<ActiveSessionInfo>
 }
 
 interface BrowseRemoteUseCase {

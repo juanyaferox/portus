@@ -24,6 +24,7 @@ import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.SortDirection
 import sh.portus.domain.model.SortField
@@ -62,7 +63,7 @@ class ManageHostsService(
         val cleanHost = request.host.trim()
         val cleanUser = request.username.trim()
         if (cleanName.isEmpty() || cleanHost.isEmpty() || cleanUser.isEmpty() || request.port !in 1..65535) {
-            return DomainResult.err(SftpError.Unknown("Datos de servidor incompletos o puerto inválido"))
+            return DomainResult.err(SftpError.Failed(FailureReason.INCOMPLETE_HOST))
         }
 
         val existing = request.existingId?.let { hostRepository.getById(it) }
@@ -77,7 +78,7 @@ class ManageHostsService(
                 if (rawPassword != null && rawPassword.isNotEmpty()) {
                     secretVault.store(secretId, rawPassword)
                 } else if (existing == null || existing.authMethod !is AuthMethod.Password) {
-                    return DomainResult.err(SftpError.AuthFailed(cleanUser, "Introduce la contraseña del usuario Linux"))
+                    return DomainResult.err(SftpError.Failed(FailureReason.INCOMPLETE_HOST))
                 }
                 AuthMethod.Password(secretId)
             }
@@ -89,7 +90,7 @@ class ManageHostsService(
                 if (!rawKey.isNullOrEmpty()) {
                     secretVault.store(keyId, rawKey)
                 } else if (existing == null || existing.authMethod !is AuthMethod.SshKey) {
-                    return DomainResult.err(SftpError.AuthFailed(cleanUser, "Pega una clave privada SSH válida"))
+                    return DomainResult.err(SftpError.Failed(FailureReason.INCOMPLETE_HOST))
                 }
                 val finalPassId = if (!auth.passphrase.isNullOrEmpty()) {
                     secretVault.store(passId, auth.passphrase)
@@ -168,6 +169,15 @@ class ManageSessionsService(
 
     override suspend fun findAutoConnectHost(probeTimeoutMillis: Long): HostProfile? =
         coordinator.findAutoConnectHost(probeTimeoutMillis)
+
+    override suspend fun restore(
+        hostId: HostId,
+        targetPath: RemotePath?,
+    ): DomainResult<ActiveSessionInfo, SftpError> = coordinator.connect(hostId, targetPath, restoring = true)
+
+    override suspend fun checkSessions(roundTrip: Boolean) = coordinator.checkSessions(roundTrip)
+
+    override fun observeConnectionLosses(): Flow<ActiveSessionInfo> = coordinator.connectionLosses
 }
 
 class BrowseRemoteService(

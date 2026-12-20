@@ -17,6 +17,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.LocalFileRef
 import sh.portus.domain.model.RemotePath
@@ -130,6 +131,24 @@ class AndroidLocalFileGatewayTest {
     }
 
     @Test
+    fun aFailedLocalSaveIsWordedByItsCauseAndNamesOnlyTheFile() {
+        val full = java.io.IOException(
+            "write failed for /data/user/0/sh.portus/files/backup.tar.gz",
+            java.io.IOException("ENOSPC (No space left on device)"),
+        )
+        assertEquals(
+            SftpError.Failed(FailureReason.LOCAL_STORAGE_FULL, "backup.tar.gz"),
+            full.toLocalSaveError("backup.tar.gz"),
+        )
+
+        val other = java.io.IOException("EROFS: read-only file system, open '/tmp/foto.jpg'")
+        assertEquals(
+            SftpError.Failed(FailureReason.LOCAL_SAVE_FAILED, "foto.jpg"),
+            other.toLocalSaveError("foto.jpg"),
+        )
+    }
+
+    @Test
     fun ongoingNotificationUsesOpenIconForPreviewOnlyAndDownloadIconForDownloads() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val previewNotif = PortusTransferService.buildOngoingNotification(
@@ -166,7 +185,7 @@ class AndroidLocalFileGatewayTest {
         val shadowNm = shadowOf(nm)
         nm.cancelAll()
 
-        val bridge = AndroidTransferBackgroundBridge(context)
+        val bridge = AndroidTransferBackgroundBridge(context, failureReason = { "" })
         val localFile = LocalFileRef(
             absolutePath = File(context.cacheDir, "sftp_preview/doc.pdf").absolutePath,
             fileName = "doc.pdf",

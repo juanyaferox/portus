@@ -1,6 +1,10 @@
 package sh.portus.domain
 
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -15,10 +19,14 @@ import sh.portus.domain.contract.FakeSftpSession
 import sh.portus.domain.contract.FakeSecretVault
 import sh.portus.domain.contract.SequentialIdGenerator
 import sh.portus.domain.contract.TestDispatcherProvider
+import sh.portus.domain.model.ActiveSessionInfo
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.HostId
+import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.SessionStatus
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.SaveHostRequest
@@ -143,5 +151,130 @@ class SessionCoordinatorAndUseCasesTest {
         manageHosts.deleteHost(profile.id)
         assertNull(hostRepo.getById(profile.id))
         assertTrue(vault.snapshot().isEmpty())
+    }
+
+    /** A coordinator whose saved hosts are all trusted, with nothing connected yet. */
+    private class Rig(dispatcher: TestDispatcher) {
+        private val bookmarks = FakeBookmarkRepository()
+        private val hostRepo = FakeHostRepository(bookmarks)
+        private val knownHosts = FakeKnownHostRepository()
+        private val vault = FakeSecretVault()
+        private val nodes = linkedMapOf(
+            RemotePath.ROOT to FakeSftpSession.dirNode(RemotePath.ROOT),
+            RemotePath.of("/srv") to FakeSftpSession.dirNode(RemotePath.of("/srv")),
+        )
+        val engine = FakeSftpEngine(
+            expectedPassword = "pw",
+            sessionFactory = { FakeSftpSession(RemotePath.of("/srv"), nodes) },
+        )
+        val coordinator = SessionCoordinator(
+            engine, hostRepo, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher),
+        )
+        private val manageHosts = ManageHostsService(hostRepo, bookmarks, vault, coordinator, SequentialIdGenerator())
+        val manageSessions = ManageSessionsService(coordinator)
+
+        suspend fun saveHost(name: String, host: String): HostId {
+            val profile = (manageHosts.saveHost(
+                SaveHostRequest(name = name, host = host, port = 22, username = "ferox", auth = AuthInput.Password("pw")),
+            ) as DomainResult.Success).value
+            knownHosts.trust(KnownHost(host, 22, engine.serverFingerprint, 1L))
+            return profile.id
+        }
+
+        fun statusOf(id: HostId): SessionStatus? = coordinator.sessions.value[id]?.status
+
+        /** Every loss announced from now on. */
+        fun TestScope.recordLosses(): List<ActiveSessionInfo> {
+            val losses = mutableListOf<ActiveSessionInfo>()
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                manageSessions.observeConnectionLosses().collect { losses += it }
+            }
+            return losses
+        }
+    }
+
+    @Test
+    fun `A session whose server went down is lost, and announced once`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.saveHost("nas", "10.8.0.5")
+        rig.manageSessions.connect(id)
+        val losses = with(rig) { recordLosses() }
+
+        // The link still looks up, but the server answers no more and can not be reached again.
+        rig.engine.lastSession!!.failNextWith = SftpError.Disconnected("connection reset")
+        rig.engine.reachable = false
+        rig.manageSessions.checkSessions(roundTrip = true)
+
+        assertTrue(rig.statusOf(id) is SessionStatus.Lost, "lost: ${rig.statusOf(id)}")
+        assertEquals(listOf("nas"), losses.map { it.hostName })
+
+        // Failing again while lost is no new loss.
+        rig.manageSessions.connect(id)
+        assertTrue(rig.statusOf(id) is SessionStatus.Lost)
+        assertEquals(1, losses.size)
+
+        // Once the server is back, reconnecting clears it.
+        rig.engine.reachable = true
+        assertTrue(rig.manageSessions.connect(id) is DomainResult.Success)
+        assertEquals(SessionStatus.Connected, rig.statusOf(id))
+    }
+
+    @Test
+    fun `A dead link to a server that is up reconnects in place, without a loss`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.saveHost("nas", "10.8.0.5")
+        rig.manageSessions.connect(id)
+        val losses = with(rig) { recordLosses() }
+
+        rig.engine.lastSession!!.close()
+        rig.manageSessions.checkSessions(roundTrip = false)
+
+        assertEquals(SessionStatus.Connected, rig.statusOf(id))
+        assertEquals(2, rig.engine.connectCalls)
+        assertTrue(rig.engine.lastSession!!.isAlive)
+        assertTrue(losses.isEmpty(), "no loss: $losses")
+    }
+
+    @Test
+    fun `A healthy session is left alone by the check`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.saveHost("nas", "10.8.0.5")
+        rig.manageSessions.connect(id)
+
+        rig.manageSessions.checkSessions(roundTrip = true)
+
+        assertEquals(SessionStatus.Connected, rig.statusOf(id))
+        assertEquals(1, rig.engine.connectCalls)
+    }
+
+    @Test
+    fun `A request that gets no reply counts as a dead link instead of hanging the check`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.saveHost("nas", "10.8.0.5")
+        rig.manageSessions.connect(id)
+
+        rig.engine.lastSession!!.stalled = true
+        rig.manageSessions.checkSessions(roundTrip = true)
+
+        assertEquals(2, rig.engine.connectCalls, "reconnected after the request timed out")
+        assertEquals(SessionStatus.Connected, rig.statusOf(id))
+    }
+
+    @Test
+    fun `The launch connect failing is a lost connection for a server used before, a plain failure for a new one`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val used = rig.saveHost("nas", "10.8.0.5")
+        rig.manageSessions.connect(used)
+        rig.manageSessions.disconnect(used)
+        val fresh = rig.saveHost("vps", "10.8.0.6")
+        val losses = with(rig) { recordLosses() }
+        rig.engine.reachable = false
+
+        assertTrue(rig.manageSessions.restore(used) is DomainResult.Failure)
+        assertTrue(rig.manageSessions.restore(fresh) is DomainResult.Failure)
+
+        assertTrue(rig.statusOf(used) is SessionStatus.Lost, "used before: ${rig.statusOf(used)}")
+        assertTrue(rig.statusOf(fresh) is SessionStatus.Failed, "never connected: ${rig.statusOf(fresh)}")
+        assertEquals(listOf("nas"), losses.map { it.hostName })
     }
 }

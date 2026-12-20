@@ -105,15 +105,19 @@ Cada tecnología externa vive en su propio módulo implementando **solo sus puer
 
 Ningún adaptador conoce a otro adaptador. Gradle impide los imports cruzados en tiempo de compilación.
 
-Cada adaptador Android declara **sus propios permisos** en su `AndroidManifest.xml`; el manifiesto fusionado los reúne y el de `:app` solo pide `INTERNET`:
+Cada adaptador Android declara **sus propios permisos** en su `AndroidManifest.xml`; el manifiesto fusionado los reúne:
+* `:app` pide `INTERNET` y `REQUEST_INSTALL_PACKAGES`. Sin este último, el instalador del sistema se cierra sin decir nada al abrir un `.apk` (Android 8+).
 * `FOREGROUND_SERVICE*` y `POST_NOTIFICATIONS` los declara `local-files`.
 * `ACCESS_NETWORK_STATE` lo declara `network-android`.
 
 ### 4. `:domain` blindado (sin excepciones filtradas ni dependencias implícitas)
-* Todo fallo cruza fronteras como `DomainResult<T, SftpError>` sellado (`Unreachable`, `AuthFailed`, `HostKeyUnknown`, `HostKeyChanged`, `PermissionDenied`, `NotFound`, `AlreadyExists`, `Disconnected`, `Unknown`). Nunca sube una `JSchException` ni `SQLiteException` a presentación o UI.
+* Todo fallo cruza fronteras como `DomainResult<T, SftpError>` sellado (`Unreachable`, `AuthFailed`, `HostKeyUnknown`, `HostKeyChanged`, `PermissionDenied`, `NotFound`, `AlreadyExists`, `NotADirectory`, `InvalidPath`, `Disconnected`, `Failed`, `Unknown`). Nunca sube una `JSchException` ni `SQLiteException` a presentación o UI.
+  * Un fallo cuya causa conoce la app viaja como `Failed(reason: FailureReason, subject)`: el motivo, no un texto. `Unknown(detail)` queda para lo inesperado y su `detail` solo sirve para depurar.
+  * Presentación traduce cada error a `UiMessage.ConnectionError(kind, subject)`, donde `subject` es solo lo que el usuario reconoce (servidor, archivo, ruta, usuario). La UI lo redacta en una frase corta con el porqué; ningún `detail` llega a la pantalla (`ErrorWordingTest`, `ErrorTextTest`); todos los textos de fallo salen de una sola tabla en presentación (`ErrorWording.kt`): la frase corta de la cola, la del aviso y la de la notificación del sistema, que `:app` inyecta en `AndroidTransferBackgroundBridge` sin que `local-files` dependa de presentación.
 * Value Objects con invariantes: `RemotePath` (POSIX normalizado), `PosixPermissions` (`0..0777`), `HostAddress` (host + puerto `1..65535`), `GridColumns` (`1..6`, por defecto `1` = lista), `ConcurrentTransfers` (`1..5`), `LockGracePeriod`.
 * Puertos auxiliares deterministas: `ClockPort`, `IdGenerator`, `DispatcherProvider`.
 * Segregación de interfaces (ISP): `SftpBrowserOps` (navegación) separado de `SftpTransferOps` (streaming, rangos, subidas reanudables).
+* `listDirectory` de un archivo falla con `NotADirectory`, nunca lista el archivo como hijo de sí mismo. JSch responde a `ls archivo` con ese archivo solo; el adaptador lo detecta y lo confirma con un `stat` (solo en ese caso). El TCK lo comprueba.
 * `AuthMethod` sellado desde día 1: `AuthMethod.Password` (flujo principal VPN + contraseña Linux) y `AuthMethod.SshKey` (opcional, sin tocar esquema ni dominio).
 
 ### 5. Contract Tests (TCK) en `:domain` (`testFixtures`)
@@ -148,11 +152,12 @@ Con ellos el motor de transferencias se prueba sin Android ni red real.
 | `AdjustablePermits` | Semáforo FIFO cuyo límite (1–5) cambia en caliente desde Ajustes; las vistas previas no consumen plaza. |
 | `RetryPolicy` | Solo reintenta `Disconnected` / `Unreachable`: *backoff* 1 s → 30 s, 8 intentos. Sin red espera al `NetworkMonitor` (máx. 10 min) sin gastar intentos. |
 | `ByteRangeSet` + `TrackingRandomAccessSink` | Registran los rangos ya persistidos; al reanudar solo se piden los huecos (`skip`). Si el archivo remoto cambió de tamaño, se empieza de cero. |
+| Carpetas (`isArchive`) | Una carpeta pedida se descarga como `carpeta.zip`. `FolderArchiveScanner` la recorre con los listados (sin `stat` por archivo) en estado `Preparing(archivos, bytes)`. `ZipArchiveWriter` escribe el ZIP con escrituras posicionales: parchea cada cabecera local al terminar la entrada (sin *data descriptors*), guarda sin comprimir los formatos ya comprimidos y usa ZIP64 solo donde hace falta. Un reintento rebobina a la entrada en curso; si deja bytes tras el nuevo final, ceros delante del directorio central los tapan. Los elementos ilegibles se omiten y se cuentan en `SavedLocally.skippedEntries`. |
 | Subidas | Escritura en `.nombre.portus-part`, reanudación desde `stat` − 256 KB, publicación con `posix-rename` (o borrar + renombrar), nombres únicos `nombre (1).ext` y limpieza del temporal al cancelar. |
-| `SessionCoordinator` | Reconexión *single-flight* por servidor. `withConnectedSession` nunca reconecta (para miniaturas y limpieza). Un `disconnect` explícito cancela las transferencias de ese servidor. |
+| `SessionCoordinator` | Reconexión *single-flight* por servidor. `withConnectedSession` nunca reconecta (para miniaturas y limpieza). Un `disconnect` explícito cancela las transferencias de ese servidor. Una sesión abierta que no se puede reconectar (o la de la conexión al abrir, si el servidor se había usado antes) queda `Lost`, no `Failed`, y `connectionLosses` lo anuncia una vez por corte. `checkSessions` busca sesiones muertas: al volver la app con una petición de 10 s como máximo (en un *scope* aparte, porque JSch puede bloquear el hilo más de un minuto con el enlace muerto) y cada 15 s en pantalla mirando solo `isAlive`. |
 | `TransferBackgroundBridge` | `PortusTransferService` (`:adapter-local-files`) mantiene vivo el proceso con notificación de progreso, velocidad y estado de espera/reintento. |
 
-Los estados (`Queued`, `Running`, `Retrying`, `Paused`, `Completed`, `Failed`, `Cancelled`) se proyectan en `TransfersStore`. La UI solo pinta textos ya calculados: «38 MB/s», «~18 s», «reintento 2/8».
+Los estados (`Queued`, `Preparing`, `Running`, `Retrying`, `Paused`, `Completed`, `Failed`, `Cancelled`) se proyectan en `TransfersStore`. La UI solo pinta textos ya calculados: «38 MB/s», «~18 s», «reintento 2/8».
 
 ## Vista previa, miniaturas y bloqueo (Fase 4)
 

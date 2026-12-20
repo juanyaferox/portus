@@ -34,12 +34,19 @@ enum class RetryReason {
 }
 
 sealed interface TransferOutcome {
-    data class SavedLocally(val localFile: LocalFileRef) : TransferOutcome
+    /** [skippedEntries]: files or folders left out of a folder's archive (no permission, gone). */
+    data class SavedLocally(val localFile: LocalFileRef, val skippedEntries: Int = 0) : TransferOutcome
     data class Uploaded(val remotePath: RemotePath, val sizeBytes: Long) : TransferOutcome
 }
 
 sealed interface TransferState {
     data object Queued : TransferState
+
+    /** A folder's archive is listing what it will hold: so far [itemsFound] files in [bytesFound]. */
+    data class Preparing(
+        val itemsFound: Int,
+        val bytesFound: Long,
+    ) : TransferState
 
     data class Running(
         val bytesTransferred: Long,
@@ -93,12 +100,15 @@ data class TransferTask(
     /** Upload-only: opaque reference to the local source (e.g. a `content://` URI). */
     val localSourceRef: String? = null,
     val conflictPolicy: ConflictPolicy = ConflictPolicy.KEEP_BOTH,
+    /** Download of a whole folder ([remotePath]) packed as one archive named [fileName]. */
+    val isArchive: Boolean = false,
 ) {
     val isUpload: Boolean get() = purpose == TransferPurpose.UPLOAD
 
-    /** Queued, running or waiting to retry: keeps the background service alive. */
+    /** Queued, preparing, running or waiting to retry: keeps the background service alive. */
     val isActive: Boolean
-        get() = state is TransferState.Queued || state is TransferState.Running || state is TransferState.Retrying
+        get() = state is TransferState.Queued || state is TransferState.Preparing ||
+            state is TransferState.Running || state is TransferState.Retrying
 
     /** Active or paused: still has work left to do. */
     val isUnfinished: Boolean get() = isActive || state is TransferState.Paused

@@ -291,6 +291,12 @@ object SftpTransferOpsContractSuite {
             "Uploaded size mismatch: $st"
         }
 
+        // A file is not a folder: listing it must say so, never list the file as its own child.
+        val listedFile = session.listDirectory(target)
+        contractCheck(listedFile == DomainResult.err(SftpError.NotADirectory(target))) {
+            "listDirectory(file) must fail with NotADirectory, got $listedFile"
+        }
+
         // 2. Range reads: head, middle, tail beyond EOF
         val head = ops.readRange(target, 0L, 1000)
         contractCheck(head is DomainResult.Success && head.value.contentEquals(payload.copyOfRange(0, 1000))) {

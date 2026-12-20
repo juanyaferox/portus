@@ -7,9 +7,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -23,11 +23,12 @@ import sh.portus.designsystem.compose.theme.PortusThemeStyle
 import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.UiMessage
 import sh.portus.ui.compose.common.PortusToastHost
+import sh.portus.ui.compose.common.ALERT_TOAST_MILLIS
 import sh.portus.ui.compose.common.TOAST_MILLIS
 import sh.portus.ui.compose.common.ToastController
 import sh.portus.ui.compose.common.toSpanishText
 
-/** The toast slot as the user meets it: one at a time, confirmations go by themselves, errors wait. */
+/** The toast slot as the user meets it: one at a time, and every toast goes by itself. */
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w384dp-h832dp-xxhdpi")
 class ToastsTest {
@@ -78,6 +79,19 @@ class ToastsTest {
     }
 
     @Test
+    fun itsCountdownRunsDownOverItsTime() {
+        launch()
+        show(created)
+        val toast = toasts.current!!
+        settle(TOAST_MILLIS / 2 - 400)
+        assertTrue("half way, about half is left (${toast.remaining})", toast.remaining in 0.4f..0.6f)
+
+        settle(TOAST_MILLIS / 2 + 400)
+        assertEquals(0f, toast.remaining)
+        assertFalse(shown(created))
+    }
+
+    @Test
     fun theNewestReplacesTheOneShowing() {
         launch()
         show(created)
@@ -97,13 +111,21 @@ class ToastsTest {
     }
 
     @Test
-    fun anErrorStaysUntilItIsClosed() {
+    fun anErrorAlsoGoesByItselfButStaysLongerToBeRead() {
         launch()
         show(unreachable)
-        settle(30_000)
-        assertTrue("errors wait to be read", shown(unreachable))
+        settle(TOAST_MILLIS + 400)
+        assertTrue("an error outlasts a confirmation", shown(unreachable))
 
-        compose.onNodeWithContentDescription("Cerrar aviso").performClick()
+        settle(ALERT_TOAST_MILLIS - TOAST_MILLIS)
+        assertFalse("no toast waits to be closed", shown(unreachable))
+    }
+
+    @Test
+    fun tappingAnErrorClosesItAtOnce() {
+        launch()
+        show(unreachable)
+        compose.onNodeWithText(unreachable.toSpanishText()).performClick()
         settle()
         assertFalse(shown(unreachable))
     }

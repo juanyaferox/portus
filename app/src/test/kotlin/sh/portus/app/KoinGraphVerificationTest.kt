@@ -50,6 +50,8 @@ class KoinGraphVerificationTest {
             extraTypes = listOf(
                 Context::class,
                 android.app.Application::class,
+                // The failure wording the bridge gets is passed by hand from presentation, not resolved.
+                Function1::class,
             ),
         )
     }

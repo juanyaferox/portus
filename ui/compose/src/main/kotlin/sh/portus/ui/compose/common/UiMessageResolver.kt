@@ -5,13 +5,13 @@ import sh.portus.designsystem.compose.theme.PortusAccent
 import sh.portus.designsystem.compose.theme.PortusThemeStyle
 import sh.portus.presentation.common.AccentVariant
 import sh.portus.presentation.common.DensityVariant
-import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.SortLabel
 import sh.portus.presentation.common.ThemeVariant
 import sh.portus.presentation.common.ThumbnailPolicy
 import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.common.ValidationReason
 import sh.portus.presentation.common.countLabel
+import sh.portus.presentation.common.sentence
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -141,6 +141,7 @@ fun UiMessage.toSpanishText(): String = when (this) {
     is UiMessage.BookmarkAdded -> "Favorito «$label» guardado"
     is UiMessage.BookmarkRemoved -> "Favorito «$label» eliminado"
     is UiMessage.Disconnected -> "Desconectado de $hostName"
+    is UiMessage.ConnectionLost -> "Se perdió la conexión con $hostName"
     is UiMessage.FolderCreated -> "Carpeta «$name» creada"
     is UiMessage.Renamed -> "Renombrado: $oldName → $newName"
     is UiMessage.Deleted -> countLabel(count, "elemento eliminado", "elementos eliminados")
@@ -151,6 +152,12 @@ fun UiMessage.toSpanishText(): String = when (this) {
         "Descarga iniciada → $destination"
     } else {
         "$count descargas iniciadas → $destination"
+    }
+    is UiMessage.ArchivesQueued -> {
+        val what = archiveNames.singleOrNull() ?: "${archiveNames.size} carpetas en .zip"
+        val more = if (otherDownloads > 0) " y ${countLabel(otherDownloads, "archivo", "archivos")}" else ""
+        val wait = if (archiveNames.size == 1) "Si la carpeta es grande" else "Si son grandes"
+        "Preparando $what$more → $destination. $wait, tardará un poco en empezar"
     }
     is UiMessage.UploadsQueued -> if (count == 1) {
         "Subida iniciada → $destination"
@@ -178,17 +185,5 @@ fun UiMessage.toSpanishText(): String = when (this) {
     UiMessage.NothingSelectedToUpload -> "No hay archivos que subir"
     UiMessage.DeviceAuthUnavailable -> "Configura una huella, rostro o PIN en el dispositivo para usar el bloqueo"
     is UiMessage.ValidationError -> reason.toSpanishText()
-    is UiMessage.ConnectionError -> when (kind) {
-        ErrorKind.UNREACHABLE -> "No se puede conectar con ${detail ?: "el servidor"} (¿VPN activa?)"
-        ErrorKind.AUTH_FAILED -> "Autenticación rechazada (${detail ?: "revisa usuario/contraseña"})"
-        ErrorKind.HOST_KEY_UNKNOWN -> "Huella SSH desconocida: ${detail.orEmpty()}"
-        ErrorKind.HOST_KEY_CHANGED -> "¡Atención! La huella SSH del servidor ha cambiado"
-        ErrorKind.PERMISSION_DENIED -> "Permiso denegado en ${detail ?: "la ruta"}"
-        ErrorKind.NOT_FOUND -> "Ruta no encontrada: ${detail.orEmpty()}"
-        ErrorKind.ALREADY_EXISTS -> "Ya existe: ${detail.orEmpty()}"
-        ErrorKind.INVALID_PATH -> "Ruta no válida: ${detail.orEmpty()}"
-        ErrorKind.DISCONNECTED -> "Conexión SFTP cerrada"
-        ErrorKind.CANCELLED -> "Operación cancelada"
-        ErrorKind.UNKNOWN -> detail ?: "Error inesperado de SFTP"
-    }
+    is UiMessage.ConnectionError -> sentence()
 }

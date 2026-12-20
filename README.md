@@ -20,22 +20,36 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * Múltiples pestañas de sesiones activas, *breadcrumbs* interactivos, filtro rápido, toggle `.dotfiles`, carpetas primero y ordenación por nombre/tamaño/fecha/extensión.
 * **Navegación predecible:**
   * Al abrir la app se intenta conectar en segundo plano: no cambia de pantalla ni avisa. El explorador ya tiene la sesión cuando entras.
+  * Conectar desde Servidores te deja en Servidores: la tarjeta pasa a «explorar» y es esa la que abre el explorador. Los accesos rápidos sí abren su carpeta directamente.
   * El «atrás» del sistema tiene al explorador como casa: desde Servidores o Ajustes lleva siempre al explorador.
   * En el explorador, el «atrás» del sistema vuelve a la carpeta abierta antes (también si la repites: X → Y → X vuelve a Y y luego a X), hasta la carpeta en la que empezó la sesión. Solo cuenta lo que llegó a abrirse.
   * La flecha junto a la ruta sube a la carpeta superior en la jerarquía, sin mirar el historial. En `/` se queda en su sitio, atenuada e inactiva, sin mensaje.
+  * «Ir a ruta» solo abre carpetas. Si la ruta escrita es un archivo, el explorador se queda donde estaba y avisa: «archivo.jpg» es un archivo, no una carpeta.
   * Para salir hacen falta dos «atrás»: el primero muestra «Vuelve a pulsar atrás para salir» sobre el dock durante 2 s, con cuatro píxeles que se apagan.
-* **Avisos discretos:** una sola cápsula sobre el dock, del ancho de su texto, con un punto de color (hecho, información, advertencia o error). Las confirmaciones se van solas a los 4 s y los errores se quedan hasta cerrarlos (✕ o un toque). Conectar a un servidor no muestra aviso: ya lo dice el explorador al abrirse.
+* **Avisos discretos:** un solo aviso sobre el dock, del ancho de su texto, de esquinas cortas, con una marca de píxeles en el color de su tono (✓ hecho, i información, ! advertencia, × error) y cuatro píxeles que se apagan mientras corre su tiempo. Todos se van solos: las confirmaciones a los 4 s y los avisos y errores a los 7 s; un toque los cierra antes. Conectar a un servidor no muestra aviso: ya lo dice el explorador al abrirse.
+* **Errores con motivo, nunca técnicos:** cada fallo se cuenta en una frase corta que dice qué pasó y por qué («PC no responde. Comprueba la VPN o la red.»). Solo se nombra lo que el usuario reconoce (el servidor, el archivo, la ruta); ningún mensaje de excepción, código SFTP ni huella llega a un aviso, a la cola o a la notificación del sistema.
+* **Conexión perdida:** al volver a la app se comprueba que cada sesión siga respondiendo, y mientras está en pantalla se mira cada 15 s si el enlace sigue vivo. Si se cortó pero el servidor sigue ahí, se reconecta sola y sin avisar. Si el servidor no responde (o estaba conectado al cerrar la app y al abrirla está caído):
+  * Su tarjeta muestra «conexión perdida» y el botón pasa a **reconectar** (↺).
+  * Sale el aviso «Se perdió la conexión con X», una sola vez por corte.
+  * El explorador no enseña la carpeta de antes: dice «conexión perdida», el motivo y un botón «Reconectar» que te deja en el explorador.
   * Selección múltiple con barra contextual inferior: **copiar, mover, renombrar, crear carpeta, borrar y editor visual `chmod` 3×3** sincronizado con octal y `rwxr-xr-x`.
 * **Sistema de diseño propio «Instrument»:** estética de instrumento de hardware, tipografía **Doto (matriz de puntos) + Instrument Sans + JetBrains Mono** embebida e iconografía vectorial sin emojis. Ver [MASTER.md](design-system/portus/MASTER.md).
 
 ## Fase 3 — Transferencias robustas
 
 * **Cola concurrente** de descargas y subidas con límite ajustable en caliente (**1–5 simultáneas**, 3 por defecto). Las vistas previas no ocupan plaza.
-* **Velocidad en tiempo real (MB/s), ETA y progreso individual** en la tira del explorador, en la hoja «Cola» y en la notificación del **ForegroundService** (`dataSync`).
+* **Velocidad en tiempo real (MB/s), ETA y progreso individual** en la tira del explorador, en la hoja «Descargas» y en la notificación del **ForegroundService** (`dataSync`).
+* **«Descargas» siempre a mano** en el menú «más» del explorador, con la cola vacía o no: la hoja guarda el historial de lo terminado hasta limpiarlo y, si no hay nada, lo dice.
 * **Pausa, reanudación, cancelación y reintento** por transferencia o de golpe («Pausar todo», «Reanudar todo», «Cancelar todo», «Limpiar»); cada fila terminada se puede quitar por separado.
 * **Reconexión automática:** ante un corte de red o de VPN se reintenta con *backoff* exponencial (hasta 8 intentos). Sin red, la transferencia espera a que vuelva (hasta 10 min) y **continúa donde se quedó**:
   * Descargas: se recuerdan los rangos ya escritos (`ByteRangeSet`) y solo se piden los huecos.
   * Subidas: se escriben en `.nombre.portus-part` y se reanudan desde el tamaño remoto (con margen de seguridad). Al terminar se publican con un *rename* atómico (`posix-rename@openssh.com`).
+* **Carpetas en `.zip`:** «bajar» con una carpeta seleccionada guarda `carpeta.zip` en Descargas/Portus, con sus subcarpetas, fechas y permisos. Los archivos sueltos de la misma selección se bajan tal cual.
+  * El aviso «Preparando carpeta.zip…» advierte de que una carpeta grande tarda en empezar. Mientras Portus la recorre, la fila de la cola y la notificación dicen cuántos archivos y bytes lleva («preparando»). Después muestran el progreso normal.
+  * El `.zip` lo escribe el móvil: el servidor no necesita `zip` ni `tar`, basta SFTP. Fotos, vídeos y otros formatos ya comprimidos se guardan sin volver a comprimir. El resto va con *deflate*. Con más de 4 GB se usa ZIP64.
+  * Un corte de conexión repite solo el archivo que se estaba empaquetando. Los anteriores no se vuelven a pedir.
+  * Los archivos y subcarpetas sin permiso de lectura se dejan fuera. La fila terminada y la notificación dicen cuántos se omitieron. Los enlaces a carpetas no se siguen (un enlace a `/` metería medio servidor en el `.zip`); los enlaces a archivos se guardan con el contenido del archivo.
+* **Instalar APK:** abrir un `.apk` lo pasa al instalador del sistema. La primera vez Android pide permitir «Instalar apps desconocidas» desde Portus.
 * **Subidas desde el selector del sistema (SAF)** con el botón flotante del explorador, y **desde otras apps** con «Compartir → Subir con Portus» (uno o varios archivos). Si el nombre ya existe se puede **reemplazar, mantener ambos** (`nombre (1).ext`) u **omitir**.
 * Cerrar una sesión cancela sus transferencias tras confirmarlo. La reconexión es *single-flight*: una sola por servidor aunque varias transferencias la pidan a la vez.
 

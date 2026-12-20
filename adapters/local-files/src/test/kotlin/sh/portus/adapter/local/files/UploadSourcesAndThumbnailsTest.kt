@@ -1,6 +1,7 @@
 package sh.portus.adapter.local.files
 
 import android.app.NotificationManager
+import android.app.Notification
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -24,6 +25,7 @@ import org.robolectric.annotation.GraphicsMode
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.ThumbnailKind
 import sh.portus.domain.model.TransferId
 import sh.portus.domain.model.TransferOutcome
@@ -299,7 +301,7 @@ class UploadSourcesAndThumbnailsTest {
         )
         assertEquals(R.drawable.ic_portus_notif_retry, waiting.smallIcon.resId)
 
-        val bridge = AndroidTransferBackgroundBridge(context)
+        val bridge = AndroidTransferBackgroundBridge(context, failureReason = { "" })
         val task = TransferTask(
             id = TransferId("up-1"),
             hostId = HostId("h1"),
@@ -317,5 +319,30 @@ class UploadSourcesAndThumbnailsTest {
         bridge.setAppInForeground(false)
         bridge.onUploadCompleted(task, RemotePath.of("/srv/foto.jpg"))
         assertEquals(1, shadowNm.allNotifications.size)
+    }
+
+    @Test
+    fun aFailedTransferNotificationSaysWhyInTheAppsOwnWords() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancelAll()
+        val raw = "java.io.IOException: write failed: ENOSPC (No space left on device)"
+        val bridge = AndroidTransferBackgroundBridge(context, failureReason = { "No queda espacio en el móvil." })
+        val task = TransferTask(
+            id = TransferId("down-1"),
+            hostId = HostId("h1"),
+            hostName = "nas",
+            remotePath = RemotePath.of("/srv/video.mp4"),
+            fileName = "video.mp4",
+            purpose = TransferPurpose.DOWNLOAD,
+            state = TransferState.Failed(SftpError.Unknown(raw)),
+            createdAtEpochMillis = 1L,
+        )
+
+        bridge.onTransferFailed(task, SftpError.Unknown(raw))
+
+        val shown = shadowOf(nm).allNotifications.single()
+        assertEquals("No se pudo descargar video.mp4", shown.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("No queda espacio en el móvil.", shown.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
     }
 }

@@ -64,8 +64,12 @@ class HostsStore(
                         username = profile.username,
                         accentKey = profile.accentColorKey,
                         usesSshKey = profile.authMethod is AuthMethod.SshKey,
-                        isConnected = session?.status is SessionStatus.Connected,
-                        isConnecting = session?.status is SessionStatus.Connecting,
+                        status = when (val status = session?.status) {
+                            SessionStatus.Connected -> HostCardStatus.Connected
+                            SessionStatus.Connecting -> HostCardStatus.Connecting
+                            is SessionStatus.Lost -> HostCardStatus.Lost
+                            is SessionStatus.Failed, null -> HostCardStatus.Idle
+                        },
                         initialPath = profile.initialPath?.value,
                         bookmarks = item.bookmarks.map { bm ->
                             BookmarkChipUi(
@@ -87,6 +91,11 @@ class HostsStore(
                         isLoading = false,
                     )
                 }
+            }
+        }
+        scope.launch {
+            manageSessions.observeConnectionLosses().collect { lost ->
+                _effects.emit(HostsEffect.ShowMessage(UiMessage.ConnectionLost(lost.hostName)))
             }
         }
     }
@@ -117,7 +126,7 @@ class HostsStore(
             is HostsIntent.SaveEditor -> saveEditor(intent.connectAfterSave)
             is HostsIntent.Connect -> {
                 userInteracted = true
-                connectToHost(intent.hostId, intent.targetPath)
+                connectToHost(intent.hostId, intent.targetPath, openExplorer = intent.openExplorer)
             }
             is HostsIntent.Disconnect -> {
                 userInteracted = true
@@ -130,6 +139,7 @@ class HostsStore(
             }
             HostsIntent.DismissDisconnect -> _state.update { it.copy(disconnectConfirm = null) }
             HostsIntent.AutoConnectOnLaunch -> attemptAutoConnectOnLaunch()
+            is HostsIntent.CheckConnections -> scope.launch { manageSessions.checkSessions(intent.roundTrip) }
             HostsIntent.AcceptTofuAndConnect -> acceptTofuAndConnect()
             HostsIntent.DismissTofu -> _state.update { it.copy(tofuPrompt = null) }
             is HostsIntent.RequestDeleteHost -> {
@@ -245,31 +255,45 @@ class HostsStore(
         }
     }
 
+    /**
+     * [isAutoConnect] is the launch connect: it picks up the server used before (failing, that is
+     * a lost connection, announced by the domain) and never moves the user.
+     */
     private fun connectToHost(
         hostId: String,
         targetPath: String?,
+        openExplorer: Boolean = false,
         isAutoConnect: Boolean = false,
     ) {
         scope.launch {
             val id = HostId(hostId)
             val path = targetPath?.let { RemotePath.of(it) }
-            when (val res = manageSessions.connect(id, path)) {
-                // Success is never announced: a connect the user asked for lands on the explorer,
-                // which says it all; at launch the session just gets ready (the explorer picks it up
-                // by itself) and the user stays where they are.
-                is DomainResult.Success -> if (!isAutoConnect) {
+            val before = manageSessions.observeSessions().value[id]?.status
+            val res = if (isAutoConnect) manageSessions.restore(id, path) else manageSessions.connect(id, path)
+            when (res) {
+                // Success is never announced. Only a host that was already open (its card said
+                // "explorar") or a connect meant to open a folder lands on the explorer; any other
+                // leaves the user where they are, and the card turns into "explorar".
+                is DomainResult.Success -> if (!isAutoConnect && (openExplorer || before is SessionStatus.Connected)) {
                     _effects.emit(HostsEffect.NavigateToBrowser(res.value.hostId.value))
                 }
                 is DomainResult.Failure -> {
-                    if (isAutoConnect && res.error is SftpError.Unreachable) {
-                        // Stay cleanly on Hosts screen when VPN/server is currently offline at startup
-                        return@launch
+                    val lostJustNow = before !is SessionStatus.Lost &&
+                        manageSessions.observeSessions().value[id]?.status is SessionStatus.Lost
+                    when {
+                        // Already announced as a lost connection; only a host key still needs a decision.
+                        lostJustNow && !res.error.needsTrustDecision -> Unit
+                        // A server that is off at launch, and never was connected, is no news.
+                        isAutoConnect && res.error is SftpError.Unreachable -> Unit
+                        else -> handleConnectionError(hostId, targetPath, res.error, opensExplorer = openExplorer)
                     }
-                    handleConnectionError(hostId, targetPath, res.error)
                 }
             }
         }
     }
+
+    private val SftpError.needsTrustDecision: Boolean
+        get() = this is SftpError.HostKeyUnknown || this is SftpError.HostKeyChanged
 
     private fun acceptTofuAndConnect() {
         val prompt = _state.value.tofuPrompt ?: return
@@ -278,13 +302,25 @@ class HostsStore(
             val fp = HostKeyFingerprint(prompt.algorithm, prompt.sha256)
             val path = prompt.pendingTargetPath?.let { RemotePath.of(it) }
             when (val res = manageSessions.trustHostKeyAndConnect(HostId(prompt.hostId), fp, path)) {
-                is DomainResult.Success -> _effects.emit(HostsEffect.NavigateToBrowser(res.value.hostId.value))
-                is DomainResult.Failure -> handleConnectionError(prompt.hostId, prompt.pendingTargetPath, res.error)
+                is DomainResult.Success -> if (prompt.opensExplorer) {
+                    _effects.emit(HostsEffect.NavigateToBrowser(res.value.hostId.value))
+                }
+                is DomainResult.Failure -> handleConnectionError(
+                    prompt.hostId,
+                    prompt.pendingTargetPath,
+                    res.error,
+                    opensExplorer = prompt.opensExplorer,
+                )
             }
         }
     }
 
-    private suspend fun handleConnectionError(hostId: String, targetPath: String?, error: SftpError) {
+    private suspend fun handleConnectionError(
+        hostId: String,
+        targetPath: String?,
+        error: SftpError,
+        opensExplorer: Boolean,
+    ) {
         val hostName = _state.value.hosts.find { it.id == hostId }?.name ?: hostId
         when (error) {
             is SftpError.HostKeyUnknown -> {
@@ -299,6 +335,7 @@ class HostsStore(
                             sha256 = error.fingerprint.sha256,
                             isKeyChanged = false,
                             pendingTargetPath = targetPath,
+                            opensExplorer = opensExplorer,
                         ),
                     )
                 }
@@ -316,6 +353,7 @@ class HostsStore(
                             expectedSha256 = error.expected.sha256,
                             isKeyChanged = true,
                             pendingTargetPath = targetPath,
+                            opensExplorer = opensExplorer,
                         ),
                     )
                 }

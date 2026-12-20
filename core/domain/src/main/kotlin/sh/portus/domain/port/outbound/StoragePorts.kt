@@ -14,6 +14,7 @@ import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.LocalFileRef
 import sh.portus.domain.model.LocalSourceInfo
 import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.ThumbnailKind
 import sh.portus.domain.model.TransferTask
@@ -85,14 +86,14 @@ interface LocalFileGateway {
         mimeType: String,
         writer: suspend (RandomAccessSink) -> DomainResult<Long, SftpError>,
     ): DomainResult<LocalFileRef, SftpError> =
-        DomainResult.err(SftpError.Unknown("Random-access cache writes not supported"))
+        DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
 
     suspend fun writeRandomAccessToDownloads(
         fileName: String,
         mimeType: String,
         writer: suspend (RandomAccessSink) -> DomainResult<Long, SftpError>,
     ): DomainResult<LocalFileRef, SftpError> =
-        DomainResult.err(SftpError.Unknown("Random-access download writes not supported"))
+        DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
 }
 
 /**
@@ -113,7 +114,7 @@ interface LocalSourceGateway {
 object NoLocalSourceGateway : LocalSourceGateway {
     override suspend fun describe(refs: List<String>): List<LocalSourceInfo> = emptyList()
     override suspend fun open(ref: String): DomainResult<UploadSource, SftpError> =
-        DomainResult.err(SftpError.Unknown("Subidas no disponibles en esta plataforma"))
+        DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
 }
 
 data class NetworkStatus(
