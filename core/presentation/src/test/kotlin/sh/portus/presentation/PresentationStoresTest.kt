@@ -44,6 +44,11 @@ import sh.portus.domain.service.SessionCoordinator
 import sh.portus.domain.service.TransferRemoteFileService
 import sh.portus.presentation.browser.BrowserDialogUi
 import sh.portus.presentation.browser.BrowserEffect
+import sh.portus.domain.service.ByteSizeFormatter
+import sh.portus.presentation.browser.pasteSheetOf
+import sh.portus.presentation.browser.ClipboardUi
+import sh.portus.presentation.browser.ClipItemUi
+import sh.portus.presentation.browser.PasteSheetUi
 import sh.portus.presentation.browser.BrowserIntent
 import sh.portus.presentation.browser.BrowserStore
 import sh.portus.presentation.browser.ClipboardMode
@@ -864,6 +869,129 @@ class PresentationStoresTest {
         } finally {
             h.close()
         }
+    }
+
+    @Test
+    fun `The plus bar opens over the dock and closes once it has started something`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            fun open(): Boolean {
+                h.browserStore.dispatch(BrowserIntent.OpenAddBar)
+                return h.browserStore.state.value.addBarOpen
+            }
+            assertFalse(h.browserStore.state.value.addBarOpen, "closed to begin with")
+
+            assertTrue(open())
+            h.browserStore.dispatch(BrowserIntent.CloseAddBar)
+            assertFalse(h.browserStore.state.value.addBarOpen, "the × closes it")
+
+            assertTrue(open())
+            h.browserStore.dispatch(BrowserIntent.OpenCreateFolder)
+            assertFalse(h.browserStore.state.value.addBarOpen, "Carpeta closes it")
+            h.browserStore.dispatch(BrowserIntent.DismissDialog)
+
+            assertTrue(open())
+            h.browserStore.dispatch(BrowserIntent.OpenCreateFile)
+            assertFalse(h.browserStore.state.value.addBarOpen, "Archivo vacío closes it")
+            h.browserStore.dispatch(BrowserIntent.DismissDialog)
+
+            assertTrue(open())
+            h.browserStore.dispatch(BrowserIntent.LongPressItem("/srv/nginx.conf"))
+            assertTrue(h.browserStore.state.value.selectionMode)
+            assertFalse(h.browserStore.state.value.addBarOpen, "selecting takes the dock")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `The plus bar does not open without a folder to add to`() = runTest {
+        val h = Harness(this)
+        try {
+            h.storeScope.advanceUntilIdle()
+            h.browserStore.dispatch(BrowserIntent.OpenAddBar)
+            assertFalse(h.browserStore.state.value.addBarOpen)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Pegar opens a sheet with what will be pasted, how much, and where to`() = runTest {
+        val h = connectedBrowser(this, "/srv/backup")
+        try {
+            h.browserStore.dispatch(BrowserIntent.StageClipboard(listOf("/srv/nginx.conf", "/srv/conf.d"), ClipboardMode.COPY))
+            h.go(BrowserIntent.ClickItem("/srv/backup"))
+            h.browserStore.dispatch(BrowserIntent.OpenAddBar)
+
+            h.browserStore.dispatch(BrowserIntent.OpenPasteSheet)
+
+            assertFalse(h.browserStore.state.value.addBarOpen, "the bar gives way to the sheet")
+            assertEquals(
+                PasteSheetUi(
+                    isMove = false,
+                    count = 2,
+                    destination = "nas:/srv/backup",
+                    names = "nginx.conf · conf.d",
+                    total = "${ByteSizeFormatter.format(3400)} + 1 carpeta",
+                ),
+                h.browserStore.state.value.pasteSheet,
+            )
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `From the sheet, Pegar aqui pastes, the cross keeps what was copied and Descartar empties it`() = runTest {
+        val h = connectedBrowser(this, "/srv/backup")
+        try {
+            h.browserStore.dispatch(BrowserIntent.StageClipboard(listOf("/srv/nginx.conf"), ClipboardMode.MOVE))
+            h.go(BrowserIntent.ClickItem("/srv/backup"))
+
+            h.browserStore.dispatch(BrowserIntent.OpenPasteSheet)
+            assertTrue(h.browserStore.state.value.pasteSheet!!.isMove)
+            h.browserStore.dispatch(BrowserIntent.DismissPasteSheet)
+            assertNull(h.browserStore.state.value.pasteSheet)
+            assertTrue(h.browserStore.state.value.clipboard != null, "× keeps it for another folder")
+
+            h.browserStore.dispatch(BrowserIntent.OpenPasteSheet)
+            assertTrue(h.browserStore.state.value.pasteSheet != null)
+            h.browserStore.dispatch(BrowserIntent.PasteClipboard)
+            h.storeScope.advanceUntilIdle()
+            assertNull(h.browserStore.state.value.pasteSheet)
+            assertNull(h.browserStore.state.value.clipboard)
+            assertTrue(h.browserStore.state.value.items.any { it.fullName == "nginx.conf" }, "moved here")
+
+            h.browserStore.dispatch(BrowserIntent.StageClipboard(listOf("/srv/backup/nginx.conf"), ClipboardMode.COPY))
+            h.browserStore.dispatch(BrowserIntent.OpenPasteSheet)
+            assertTrue(h.browserStore.state.value.pasteSheet != null)
+            h.browserStore.dispatch(BrowserIntent.CancelClipboard)
+            assertNull(h.browserStore.state.value.pasteSheet)
+            assertNull(h.browserStore.state.value.clipboard, "Descartar empties it")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `With nothing to paste here, Pegar opens nothing`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            h.browserStore.dispatch(BrowserIntent.OpenPasteSheet)
+            assertNull(h.browserStore.state.value.pasteSheet)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `The sheet totals files by size and counts folders apart`() {
+        fun total(vararg items: ClipItemUi) = pasteSheetOf(ClipboardUi("h", items.map { "/x/${it.name}" }, ClipboardMode.COPY, items.toList()), "nas", "/srv").total
+        assertEquals(ByteSizeFormatter.format(3_000), total(ClipItemUi("a", 1_000, false), ClipItemUi("b", 2_000, false)))
+        assertEquals("2 carpetas", total(ClipItemUi("a", 4_096, true), ClipItemUi("b", 4_096, true)))
+        assertEquals("${ByteSizeFormatter.format(1_000)} + 1 carpeta", total(ClipItemUi("a", 1_000, false), ClipItemUi("d", 4_096, true)))
+        assertEquals(ByteSizeFormatter.format(0), total(ClipItemUi("a", -1, false)), "an unknown size counts as nothing")
     }
 
     private fun Harness.go(intent: BrowserIntent): String {

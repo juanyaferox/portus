@@ -300,25 +300,28 @@ class BrowserStore(
             }
 
             BrowserIntent.ToggleSelectionMode -> {
-                val enable = !_state.value.selectionMode
-                _state.update {
-                    it.copy(
-                        selectionMode = enable,
-                        selectedPaths = if (enable) it.selectedPaths else emptySet(),
-                    )
+                if (_state.value.selectionMode) {
+                    _state.update { it.copy(selectionMode = false, selectedPaths = emptySet()) }
+                } else {
+                    enterSelection(_state.value.selectedPaths)
                 }
                 reprojectState()
             }
             BrowserIntent.SelectAll -> {
-                val all = _state.value.items.map { it.path }.toSet()
-                _state.update { it.copy(selectionMode = true, selectedPaths = all) }
+                enterSelection(_state.value.items.map { it.path }.toSet())
                 reprojectState()
             }
+            BrowserIntent.OpenAddBar -> _state.update { it.copy(addBarOpen = it.canBrowse && !it.selectionMode) }
+            BrowserIntent.CloseAddBar -> _state.update { it.copy(addBarOpen = false) }
+            BrowserIntent.OpenPasteSheet -> _state.update {
+                if (it.canPasteHere) it.copy(pasteSheetOpen = true, addBarOpen = false) else it
+            }
+            BrowserIntent.DismissPasteSheet -> _state.update { it.copy(pasteSheetOpen = false) }
             BrowserIntent.ClearSelection -> clearSelectionState()
 
-            BrowserIntent.OpenCreateFile -> _state.update { it.copy(dialog = BrowserDialogUi.CreateFile()) }
+            BrowserIntent.OpenCreateFile -> _state.update { it.copy(dialog = BrowserDialogUi.CreateFile(), addBarOpen = false) }
             BrowserIntent.OpenCreateFolder -> _state.update {
-                it.copy(dialog = BrowserDialogUi.CreateFolder())
+                it.copy(dialog = BrowserDialogUi.CreateFolder(), addBarOpen = false)
             }
             BrowserIntent.OpenEditPath -> _state.update {
                 it.copy(dialog = BrowserDialogUi.EditPath(it.currentPath))
@@ -366,7 +369,7 @@ class BrowserStore(
 
             is BrowserIntent.StageClipboard -> stageClipboard(intent.paths, intent.mode)
             BrowserIntent.PasteClipboard -> pasteClipboard()
-            BrowserIntent.CancelClipboard -> _state.update { it.copy(clipboard = null) }
+            BrowserIntent.CancelClipboard -> _state.update { it.copy(clipboard = null, pasteSheetOpen = false) }
 
             BrowserIntent.OpenHostPicker -> _state.update { it.copy(hostPicker = buildHostPicker()) }
             BrowserIntent.DismissHostPicker -> _state.update { it.copy(hostPicker = null) }
@@ -723,9 +726,14 @@ class BrowserStore(
         if (refreshNeeded) refresh(isPullRefresh = false)
     }
 
+    /** Selecting takes the dock: the «+» bar closes. The one way into selection. */
+    private fun enterSelection(paths: Set<String>) {
+        _state.update { it.copy(selectionMode = true, selectedPaths = paths, addBarOpen = false) }
+    }
+
     private fun onLongPressItem(path: String) {
         if (!_state.value.selectionMode) {
-            _state.update { it.copy(selectionMode = true, selectedPaths = setOf(path)) }
+            enterSelection(setOf(path))
             reprojectState()
         } else {
             toggleSelectedPath(path)
@@ -928,9 +936,15 @@ class BrowserStore(
     private fun stageClipboard(paths: List<String>, mode: ClipboardMode) {
         val hostId = _state.value.activeHostId ?: return
         if (paths.isEmpty()) return
+        // What the listing shows of each, now: the paste sheet tells names and sizes later.
+        val shown = _state.value.items.associateBy { it.path }
+        val items = paths.map { path ->
+            shown[path]?.let { ClipItemUi(it.fullName, it.sizeBytes, it.isDirectory) }
+                ?: ClipItemUi(path.substringAfterLast('/'), -1L, isDirectory = false)
+        }
         _state.update {
             it.copy(
-                clipboard = ClipboardUi(hostId, paths, mode),
+                clipboard = ClipboardUi(hostId, paths, mode, items),
                 selectionMode = false,
                 selectedPaths = emptySet(),
                 inspector = null,
@@ -949,7 +963,7 @@ class BrowserStore(
         val destDir = RemotePath.of(_state.value.currentPath)
         val sources = clip.paths.map { RemotePath.of(it) }
 
-        _state.update { it.copy(isMutating = true) }
+        _state.update { it.copy(isMutating = true, pasteSheetOpen = false) }
         scope.launch {
             val res = when (clip.mode) {
                 ClipboardMode.COPY -> mutateRemote.copyAll(HostId(hostId), sources, destDir)

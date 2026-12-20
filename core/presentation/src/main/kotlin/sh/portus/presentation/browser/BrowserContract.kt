@@ -1,5 +1,7 @@
 package sh.portus.presentation.browser
 
+import sh.portus.presentation.common.countLabel
+import sh.portus.domain.service.ByteSizeFormatter
 import sh.portus.presentation.common.DensityVariant
 import sh.portus.presentation.common.FileVisualKind
 import sh.portus.presentation.common.SortLabel
@@ -93,11 +95,45 @@ enum class ClipboardMode {
     MOVE,
 }
 
+/** One item on the clipboard, as the listing showed it when it was copied or cut. */
+data class ClipItemUi(val name: String, val sizeBytes: Long, val isDirectory: Boolean)
+
 data class ClipboardUi(
     val sourceHostId: String,
     val paths: List<String>,
     val mode: ClipboardMode,
+    val items: List<ClipItemUi> = paths.map { ClipItemUi(it.substringAfterLast('/'), -1L, isDirectory = false) },
 )
+
+/**
+ * What «Pegar» shows before anything is pasted (the CE1 sheet): copy or move, how many, where to
+ * («host:/ruta»), their names on one line and the total (files by size, folders counted apart).
+ */
+data class PasteSheetUi(
+    val isMove: Boolean,
+    val count: Int,
+    val destination: String,
+    val names: String,
+    val total: String,
+)
+
+fun pasteSheetOf(clipboard: ClipboardUi, hostName: String, folder: String): PasteSheetUi {
+    val files = clipboard.items.filterNot { it.isDirectory }
+    val folders = clipboard.items.count { it.isDirectory }
+    val bytes = ByteSizeFormatter.format(files.sumOf { it.sizeBytes.coerceAtLeast(0L) })
+    val total = when {
+        folders == 0 -> bytes
+        files.isEmpty() -> countLabel(folders, "carpeta", "carpetas")
+        else -> "$bytes + ${countLabel(folders, "carpeta", "carpetas")}"
+    }
+    return PasteSheetUi(
+        isMove = clipboard.mode == ClipboardMode.MOVE,
+        count = clipboard.items.size,
+        destination = "$hostName:$folder",
+        names = clipboard.items.joinToString(" · ") { it.name },
+        total = total,
+    )
+}
 
 /** A saved host offered by the "+" chip to open another simultaneous session. */
 data class HostPickUi(
@@ -161,6 +197,10 @@ data class BrowserState(
     val searchOpen: Boolean = false,
     val searchQuery: String = "",
     val selectionMode: Boolean = false,
+    /** The «+» bar holds the dock (Subir · Carpeta · Pegar · Más); never together with selection. */
+    val addBarOpen: Boolean = false,
+    /** «Pegar» was pressed: the sheet with what will be pasted is up. */
+    val pasteSheetOpen: Boolean = false,
     val selectedPaths: Set<String> = emptySet(),
     val clipboard: ClipboardUi? = null,
     val inspector: ChmodEditorUi? = null,
@@ -179,6 +219,10 @@ data class BrowserState(
     val canBrowse: Boolean get() = hasActiveSession && link == SessionLinkUi.Connected
     val selectedCount: Int get() = selectedPaths.size
     val canPasteHere: Boolean get() = clipboard != null && clipboard.sourceHostId == activeHostId
+
+    /** The paste sheet, while it is open and there is something to paste here. */
+    val pasteSheet: PasteSheetUi?
+        get() = clipboard?.takeIf { pasteSheetOpen && canPasteHere }?.let { pasteSheetOf(it, activeHostName ?: "", currentPath) }
     val isAtDefaultPath: Boolean get() = currentPath == defaultPath
 
     /** The folder above exists: false only at the root. */
@@ -256,6 +300,16 @@ sealed interface BrowserIntent {
 
     data object OpenCreateFolder : BrowserIntent
     data object OpenCreateFile : BrowserIntent
+
+    /** The «+»: the dock turns into the bar of things to add here. */
+    data object OpenAddBar : BrowserIntent
+    data object CloseAddBar : BrowserIntent
+
+    /** «Pegar»: shows what will be pasted here first; the sheet's «Pegar aquí» is PasteClipboard. */
+    data object OpenPasteSheet : BrowserIntent
+
+    /** The sheet's ×: closes it and keeps the clipboard for another folder. */
+    data object DismissPasteSheet : BrowserIntent
     data object OpenEditPath : BrowserIntent
     data object OpenAddBookmark : BrowserIntent
     data class OpenRename(val path: String) : BrowserIntent
