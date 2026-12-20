@@ -315,7 +315,7 @@ private fun HostModuleWidget(
         HostCardStatus.Connected -> "conectado"
         HostCardStatus.Connecting -> "conectando"
         HostCardStatus.Lost -> "conexión perdida"
-        HostCardStatus.Idle -> "sin conexión"
+        HostCardStatus.Closed, HostCardStatus.Idle -> "sin conexión"
     }
     val nameFontSize = when {
         host.name.length <= 8 -> 40.sp
@@ -347,7 +347,7 @@ private fun HostModuleWidget(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     PortusSignalDot(
-                        active = status != HostCardStatus.Idle,
+                        active = status.isOpen || status == HostCardStatus.Lost,
                         activeColor = if (status == HostCardStatus.Lost) colors.warn else hostSignal,
                         size = 8.dp,
                     )
@@ -417,14 +417,14 @@ private fun HostModuleWidget(
                 val knobColor = when (status) {
                     HostCardStatus.Connecting -> colors.surfaceElevated
                     HostCardStatus.Connected -> colors.textPrimary
-                    HostCardStatus.Lost, HostCardStatus.Idle -> colors.accent
+                    HostCardStatus.Lost, HostCardStatus.Closed, HostCardStatus.Idle -> colors.accent
                 }
                 val knobInk = when (status) {
                     HostCardStatus.Connected -> colors.canvas
                     else -> colors.onAccent
                 }
                 val haloColor = when (status) {
-                    HostCardStatus.Lost, HostCardStatus.Idle ->
+                    HostCardStatus.Lost, HostCardStatus.Closed, HostCardStatus.Idle ->
                         colors.accent.copy(alpha = if (colors.isDark) 0.14f else 0.16f)
                     HostCardStatus.Connected, HostCardStatus.Connecting -> Color.Transparent
                 }
@@ -452,12 +452,12 @@ private fun HostModuleWidget(
                             Icon(
                                 imageVector = when (status) {
                                     HostCardStatus.Connected -> PortusIcons.ArrowUpRight
-                                    HostCardStatus.Lost -> PortusIcons.RotateCcw
+                                    HostCardStatus.Lost, HostCardStatus.Closed -> PortusIcons.RotateCcw
                                     HostCardStatus.Connecting, HostCardStatus.Idle -> PortusIcons.ArrowRight
                                 },
                                 contentDescription = when (status) {
                                     HostCardStatus.Connected -> "Explorar ${host.name}"
-                                    HostCardStatus.Lost -> "Reconectar a ${host.name}"
+                                    HostCardStatus.Lost, HostCardStatus.Closed -> "Reconectar a ${host.name}"
                                     HostCardStatus.Connecting, HostCardStatus.Idle -> "Conectar a ${host.name}"
                                 },
                                 tint = knobInk,
@@ -471,13 +471,13 @@ private fun HostModuleWidget(
                     text = when (status) {
                         HostCardStatus.Connected -> "explorar"
                         HostCardStatus.Connecting -> "conectando"
-                        HostCardStatus.Lost -> "reconectar"
+                        HostCardStatus.Lost, HostCardStatus.Closed -> "reconectar"
                         HostCardStatus.Idle -> "conectar"
                     },
                     color = when (status) {
                         HostCardStatus.Connecting -> colors.textMuted
                         HostCardStatus.Connected -> colors.textPrimary
-                        HostCardStatus.Lost, HostCardStatus.Idle -> colors.accent
+                        HostCardStatus.Lost, HostCardStatus.Closed, HostCardStatus.Idle -> colors.accent
                     },
                 )
             }

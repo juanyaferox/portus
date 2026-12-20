@@ -19,6 +19,7 @@ import sh.portus.domain.contract.FakeBookmarkRepository
 import sh.portus.domain.contract.FakeClock
 import sh.portus.domain.contract.FakeHostRepository
 import sh.portus.domain.contract.FakeKnownHostRepository
+import sh.portus.domain.contract.FakeLastSessionStore
 import sh.portus.domain.contract.FakeLocalFileGateway
 import sh.portus.domain.contract.FakeLocalSourceGateway
 import sh.portus.domain.contract.FakeNetworkMonitor
@@ -68,7 +69,7 @@ class TransferEngineTest {
             sessionFactory = { FakeSftpSession(homePath = RemotePath.of("/srv"), fs = fs) },
         )
         val coordinator = SessionCoordinator(
-            engine, hosts, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher),
+            engine, hosts, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher), FakeLastSessionStore(),
         )
         val localFiles = FakeLocalFileGateway()
         val sources = FakeLocalSourceGateway()

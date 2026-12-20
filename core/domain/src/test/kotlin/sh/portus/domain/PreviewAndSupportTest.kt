@@ -16,6 +16,7 @@ import sh.portus.domain.contract.FakeBookmarkRepository
 import sh.portus.domain.contract.FakeClock
 import sh.portus.domain.contract.FakeHostRepository
 import sh.portus.domain.contract.FakeKnownHostRepository
+import sh.portus.domain.contract.FakeLastSessionStore
 import sh.portus.domain.contract.FakeNetworkMonitor
 import sh.portus.domain.contract.FakePreferencesRepository
 import sh.portus.domain.contract.FakeRemoteFileSystem
@@ -178,7 +179,7 @@ class PreviewAndSupportTest {
             expectedPassword = "pw",
             sessionFactory = { FakeSftpSession(homePath = RemotePath.of("/srv"), fs = fs) },
         )
-        val coordinator = SessionCoordinator(engine, hosts, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher))
+        val coordinator = SessionCoordinator(engine, hosts, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher), FakeLastSessionStore())
         var hostId: HostId = HostId("unset")
 
         suspend fun connect() {

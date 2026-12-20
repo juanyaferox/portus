@@ -17,6 +17,7 @@ import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.HostProfile
 import sh.portus.domain.model.HostWithBookmarks
 import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.LastSession
 import sh.portus.domain.model.LocalFileRef
 import sh.portus.domain.model.LocalSourceInfo
 import sh.portus.domain.model.LockGracePeriod
@@ -80,12 +81,20 @@ interface ManageSessionsUseCase {
         targetPath: RemotePath? = null,
     ): DomainResult<ActiveSessionInfo, SftpError>
     suspend fun disconnect(hostId: HostId)
-    suspend fun findAutoConnectHost(probeTimeoutMillis: Long = 1_500L): HostProfile?
+
+    /** The last server connected to and how its session stands, kept between launches. */
+    fun observeLastSession(): Flow<LastSession?>
 
     /**
-     * Connects [hostId] to pick up where the app left it (the launch connect). If it fails for a
-     * host that has been connected before, the session is [SessionStatus.Lost]: a reconnection
-     * that did not work, not a first connect.
+     * The server that entering the app (launch or return) brings back by itself: the last
+     * session's, if it was left open or dropped, still exists and is not up already.
+     */
+    suspend fun sessionToResume(): HostId?
+
+    /**
+     * Connects [hostId] to pick up where the app left it (bringing back the last session). If it
+     * fails for a host that has been connected before, the session is [SessionStatus.Lost]: a
+     * reconnection that did not work, not a first connect.
      */
     suspend fun restore(hostId: HostId, targetPath: RemotePath? = null): DomainResult<ActiveSessionInfo, SftpError>
 

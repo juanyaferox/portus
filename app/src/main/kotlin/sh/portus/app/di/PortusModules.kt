@@ -19,7 +19,6 @@ import sh.portus.adapter.local.files.AndroidTransferBackgroundBridge
 import sh.portus.adapter.network.android.AndroidNetworkMonitor
 import sh.portus.adapter.prefs.datastore.PortusDataStoreFactory
 import sh.portus.adapter.sftp.jsch.JschSftpEngine
-import sh.portus.adapter.sftp.jsch.TcpHostReachabilityProbe
 import sh.portus.domain.port.inbound.BrowseRemoteUseCase
 import sh.portus.domain.port.inbound.ManageHostsUseCase
 import sh.portus.domain.port.inbound.ManagePreferencesUseCase
@@ -31,13 +30,13 @@ import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
 import sh.portus.domain.port.outbound.BookmarkRepository
 import sh.portus.domain.port.outbound.ClockPort
 import sh.portus.domain.port.outbound.DispatcherProvider
-import sh.portus.domain.port.outbound.HostReachabilityProbe
 import sh.portus.domain.port.outbound.HostRepository
 import sh.portus.domain.port.outbound.IdGenerator
 import sh.portus.domain.port.outbound.KnownHostRepository
 import sh.portus.domain.port.outbound.LocalFileGateway
 import sh.portus.domain.port.outbound.LocalSourceGateway
 import sh.portus.domain.port.outbound.NetworkMonitor
+import sh.portus.domain.port.outbound.LastSessionStore
 import sh.portus.domain.port.outbound.PreferencesRepository
 import sh.portus.domain.port.outbound.SecretVault
 import sh.portus.domain.port.outbound.SftpEngine
@@ -87,7 +86,6 @@ val sftpJschModule: Module = module {
             telemetry = { msg -> runCatching { Log.i("PortusPerf", msg) } },
         )
     }
-    single<HostReachabilityProbe> { TcpHostReachabilityProbe() }
 }
 
 val databaseRoomModule: Module = module {
@@ -99,6 +97,7 @@ val databaseRoomModule: Module = module {
 
 val prefsDataStoreModule: Module = module {
     single<PreferencesRepository> { PortusDataStoreFactory.createRepository(androidContext()) }
+    single<LastSessionStore> { PortusDataStoreFactory.createLastSessionStore(androidContext()) }
 }
 
 val cryptoKeystoreModule: Module = module {
@@ -144,7 +143,7 @@ val domainModule: Module = module {
             secretVault = get(),
             clock = get(),
             dispatchers = get(),
-            reachabilityProbe = get(),
+            lastSessionStore = get(),
         )
     }
 

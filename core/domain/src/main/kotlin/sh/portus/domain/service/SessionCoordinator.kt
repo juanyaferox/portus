@@ -3,8 +3,8 @@ package sh.portus.domain.service
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -26,6 +26,9 @@ import sh.portus.domain.model.HostId
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.HostProfile
 import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.LastSession
+import sh.portus.domain.model.LastSessionState
+import sh.portus.domain.model.after
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.ResolvedCredentials
 import sh.portus.domain.model.SessionStatus
@@ -35,9 +38,9 @@ import sh.portus.domain.port.outbound.ClockPort
 import sh.portus.domain.port.outbound.DispatcherProvider
 import sh.portus.domain.port.outbound.HostKeyVerificationResult
 import sh.portus.domain.port.outbound.HostKeyVerifier
-import sh.portus.domain.port.outbound.HostReachabilityProbe
 import sh.portus.domain.port.outbound.HostRepository
 import sh.portus.domain.port.outbound.KnownHostRepository
+import sh.portus.domain.port.outbound.LastSessionStore
 import sh.portus.domain.port.outbound.SecretVault
 import sh.portus.domain.port.outbound.SftpEngine
 import sh.portus.domain.port.outbound.SftpSession
@@ -56,7 +59,7 @@ class SessionCoordinator(
     private val secretVault: SecretVault,
     private val clock: ClockPort,
     private val dispatchers: DispatcherProvider,
-    private val reachabilityProbe: HostReachabilityProbe = HostReachabilityProbe { _, _ -> true },
+    private val lastSessionStore: LastSessionStore,
 ) {
     private val mutex = Mutex()
     private val liveSessions = LinkedHashMap<HostId, SftpSession>()
@@ -84,6 +87,9 @@ class SessionCoordinator(
 
     /** Each session that just became [SessionStatus.Lost]; failing again while lost is not news. */
     val connectionLosses: SharedFlow<ActiveSessionInfo> = _connectionLosses.asSharedFlow()
+
+    /** The last server connected to and how its session stands; this coordinator is its only writer. */
+    val lastSession: Flow<LastSession?> = lastSessionStore.observe()
 
     /**
      * Opens (or reuses) the session of [hostId]. When it fails for a session that was open — or,
@@ -124,9 +130,8 @@ class SessionCoordinator(
         val before = _sessions.value[hostId]?.status
         val reconnecting = before is SessionStatus.Connected || before is SessionStatus.Lost ||
             (restoring && profile.lastConnectedAtEpochMillis != null)
-        val fail = { path: RemotePath, error: SftpError ->
+        suspend fun fail(path: RemotePath, error: SftpError) =
             failSession(profile, path, error, lost = reconnecting, wasLost = before is SessionStatus.Lost)
-        }
 
         val initialPath = targetPath ?: profile.initialPath ?: RemotePath.ROOT
         updateSessionInfo(
@@ -173,6 +178,7 @@ class SessionCoordinator(
                 }
                 val now = clock.nowEpochMillis()
                 hostRepository.updateLastConnected(profile.id, now)
+                lastSessionStore.update { it.after(profile.id, LastSessionState.OPEN) }
                 val info = ActiveSessionInfo(
                     hostId = profile.id,
                     hostName = profile.name,
@@ -270,20 +276,10 @@ class SessionCoordinator(
 
     suspend fun disconnect(hostId: HostId) = withContext(dispatchers.io) {
         _explicitDisconnects.tryEmit(hostId)
+        lastSessionStore.update { it.after(hostId, LastSessionState.CLOSED_BY_USER) }
         val removed = mutex.withLock { liveSessions.remove(hostId) }
         removed?.let { runCatching { it.close() } }
         _sessions.update { it - hostId }
-    }
-
-    suspend fun disconnectAll() = withContext(dispatchers.io) {
-        val toClose = mutex.withLock {
-            val copy = liveSessions.toMap()
-            liveSessions.clear()
-            copy
-        }
-        toClose.keys.forEach { _explicitDisconnects.tryEmit(it) }
-        toClose.values.forEach { runCatching { it.close() } }
-        _sessions.value = emptyMap()
     }
 
     /**
@@ -320,35 +316,12 @@ class SessionCoordinator(
         return !dropped && session.isAlive
     }
 
-    /**
-     * Resolves whether the app should auto-connect on startup:
-     * - If any session is already connected or connecting, returns null.
-     * - If there is exactly 1 configured SSH host, returns it directly.
-     * - If there are multiple configured hosts, probes them concurrently and returns the
-     *   single reachable host (or null if 0 or 2+ hosts are reachable).
-     */
-    suspend fun findAutoConnectHost(probeTimeoutMillis: Long = 1_500L): HostProfile? = withContext(dispatchers.io) {
-        val hasActive = _sessions.value.values.any {
-            it.status is SessionStatus.Connected || it.status is SessionStatus.Connecting
-        }
-        if (hasActive) return@withContext null
-
-        val hosts = hostRepository.observeHostsWithBookmarks().first().map { it.profile }
-        if (hosts.isEmpty()) return@withContext null
-        if (hosts.size == 1) return@withContext hosts.single()
-
-        val reachable = coroutineScope {
-            hosts.map { profile ->
-                async(dispatchers.io) {
-                    val ok = runCatching {
-                        reachabilityProbe.isReachable(profile.address, probeTimeoutMillis)
-                    }.getOrDefault(false)
-                    profile to ok
-                }
-            }.awaitAll()
-        }.filter { it.second }.map { it.first }
-
-        reachable.singleOrNull()
+    /** The server that entering the app brings back by itself; see [ManageSessionsUseCase.sessionToResume]. */
+    suspend fun sessionToResume(): HostId? {
+        val last = lastSession.first()?.takeIf { it.resumes } ?: return null
+        val status = _sessions.value[last.hostId]?.status
+        if (status is SessionStatus.Connected || status is SessionStatus.Connecting) return null
+        return last.hostId.takeIf { hostRepository.getById(it) != null }
     }
 
     private suspend fun getOrReconnect(hostId: HostId): DomainResult<SftpSession, SftpError> {
@@ -396,7 +369,7 @@ class SessionCoordinator(
         }
     }
 
-    private fun failSession(
+    private suspend fun failSession(
         profile: HostProfile,
         path: RemotePath,
         error: SftpError,
@@ -412,6 +385,7 @@ class SessionCoordinator(
             currentPath = path,
         )
         updateSessionInfo(info)
+        if (lost) lastSessionStore.update { it.after(profile.id, LastSessionState.DROPPED) }
         if (lost && !wasLost) _connectionLosses.tryEmit(info)
         return DomainResult.err(error)
     }

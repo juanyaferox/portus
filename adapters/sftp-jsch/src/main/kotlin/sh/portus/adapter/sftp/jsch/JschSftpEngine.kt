@@ -21,7 +21,6 @@ import kotlinx.coroutines.withContext
 import sh.portus.domain.model.ByteSpan
 import sh.portus.domain.model.ConnectionTarget
 import sh.portus.domain.model.DomainResult
-import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemoteNode
@@ -30,7 +29,6 @@ import sh.portus.domain.model.ResolvedCredentials
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.outbound.HostKeyVerificationResult
 import sh.portus.domain.port.outbound.HostKeyVerifier
-import sh.portus.domain.port.outbound.HostReachabilityProbe
 import sh.portus.domain.port.outbound.RandomAccessSink
 import sh.portus.domain.port.outbound.SftpEngine
 import sh.portus.domain.port.outbound.SftpSession
@@ -39,9 +37,7 @@ import sh.portus.domain.port.outbound.UploadSource
 import java.io.IOException
 import java.io.OutputStream
 import java.net.ConnectException
-import java.net.InetSocketAddress
 import java.net.NoRouteToHostException
-import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -296,24 +292,6 @@ class JschSftpEngine(
         private const val FAST_MACS =
             "hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-512,hmac-sha1-etm@openssh.com,hmac-sha1"
     }
-}
-
-/**
- * Fast, non-intrusive TCP reachability probe for auto-connect discovery on startup.
- */
-class TcpHostReachabilityProbe : HostReachabilityProbe {
-    override suspend fun isReachable(address: HostAddress, timeoutMillis: Long): Boolean =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                Socket().use { socket ->
-                    socket.connect(
-                        InetSocketAddress(address.normalizedHost, address.port),
-                        timeoutMillis.toInt().coerceIn(200, 5_000),
-                    )
-                }
-                true
-            }.getOrDefault(false)
-        }
 }
 
 internal class JschSftpSession(

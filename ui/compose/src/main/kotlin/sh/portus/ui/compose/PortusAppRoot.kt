@@ -261,18 +261,15 @@ fun PortusAppRoot(
         onDarkThemeChanged(themeStyle != PortusThemeStyle.LIGHT)
     }
 
-    LaunchedEffect(Unit) {
-        hostsViewModel.dispatch(HostsIntent.AutoConnectOnLaunch)
-    }
-
-    // The servers may go down while nobody looks: each time the app comes back they must answer,
-    // and while it is on screen what the links already know is looked at now and then (free).
+    // Each time the app comes to the front (the launch too) the open sessions must answer their
+    // servers and the last session comes back if it was left open or dropped. While it stays on
+    // screen, what the links already know is looked at now and then (free).
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            hostsViewModel.dispatch(HostsIntent.CheckConnections(roundTrip = true))
+            hostsViewModel.dispatch(HostsIntent.AppEntered)
             while (true) {
                 delay(CONNECTION_WATCH_MILLIS)
-                hostsViewModel.dispatch(HostsIntent.CheckConnections(roundTrip = false))
+                hostsViewModel.dispatch(HostsIntent.CheckConnections)
             }
         }
     }

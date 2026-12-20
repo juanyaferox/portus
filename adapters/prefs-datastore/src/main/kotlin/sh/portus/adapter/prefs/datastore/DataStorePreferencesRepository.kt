@@ -25,6 +25,7 @@ import sh.portus.domain.model.ThemeMode
 import sh.portus.domain.model.ThumbnailKind
 import sh.portus.domain.model.ThumbnailMode
 import sh.portus.domain.model.UserPreferences
+import sh.portus.domain.port.outbound.LastSessionStore
 import sh.portus.domain.port.outbound.PreferencesRepository
 
 object PortusDataStoreFactory {
@@ -35,6 +36,14 @@ object PortusDataStoreFactory {
 
     fun createRepository(context: Context): PreferencesRepository =
         DataStorePreferencesRepository(create(context))
+
+    /** Its own file: one DataStore per file, and the last session is no preference. */
+    fun createLastSessionStore(context: Context): LastSessionStore =
+        DataStoreLastSessionStore(
+            PreferenceDataStoreFactory.create(
+                produceFile = { context.applicationContext.preferencesDataStoreFile("portus_last_session") },
+            ),
+        )
 }
 
 /**

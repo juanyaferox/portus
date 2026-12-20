@@ -11,6 +11,7 @@ import sh.portus.domain.model.HostId
 import sh.portus.domain.model.HostProfile
 import sh.portus.domain.model.HostWithBookmarks
 import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.LastSession
 import sh.portus.domain.model.LocalFileRef
 import sh.portus.domain.model.LocalSourceInfo
 import sh.portus.domain.model.RemotePath
@@ -40,6 +41,14 @@ interface KnownHostRepository {
     suspend fun find(host: String, port: Int): KnownHost?
     suspend fun trust(knownHost: KnownHost)
     suspend fun revoke(host: String, port: Int)
+}
+
+/** Keeps the [LastSession] between launches; absent until a first connection. */
+interface LastSessionStore {
+    fun observe(): Flow<LastSession?>
+
+    /** Replaces the record with what [transform] makes of it, in one step. */
+    suspend fun update(transform: (LastSession?) -> LastSession?)
 }
 
 interface PreferencesRepository {

@@ -10,8 +10,12 @@ data class BookmarkChipUi(
     val path: String,
 )
 
-/** The card's connection state, from its session's status; a failed connect or no session is [Idle]. */
-enum class HostCardStatus { Connected, Connecting, Lost, Idle }
+/**
+ * The card's connection state, from its session's status. With no session (or a failed connect) it
+ * is [Closed] if it is the last server and the user disconnected it (the card offers to reconnect),
+ * and [Idle] otherwise.
+ */
+enum class HostCardStatus { Connected, Connecting, Lost, Closed, Idle }
 
 data class HostCardUi(
     val id: String,
@@ -91,10 +95,15 @@ sealed interface HostsIntent {
     data class Disconnect(val hostId: String) : HostsIntent
     data object ConfirmDisconnect : HostsIntent
     data object DismissDisconnect : HostsIntent
-    data object AutoConnectOnLaunch : HostsIntent
+    /**
+     * The app came to the front, at launch or on return: every open session must answer its server,
+     * and the last session comes back by itself if it was left open or dropped (never if the user
+     * closed it).
+     */
+    data object AppEntered : HostsIntent
 
-    /** The app is on screen: check the open sessions still reach their servers (fully with [roundTrip]). */
-    data class CheckConnections(val roundTrip: Boolean) : HostsIntent
+    /** The app is still on screen: look at what the open sessions' links already know (free). */
+    data object CheckConnections : HostsIntent
     data object AcceptTofuAndConnect : HostsIntent
     data object DismissTofu : HostsIntent
 
