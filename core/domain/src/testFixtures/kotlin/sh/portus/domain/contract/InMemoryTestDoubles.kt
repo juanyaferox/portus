@@ -323,6 +323,9 @@ class FakeRemoteFileSystem(
     /** Mimics servers with posix-rename@openssh.com, as OpenSSH: a rename told to can replace a file. */
     var posixRename: Boolean = true
 
+    /** Mimics servers where «Foto.jpg» and «foto.jpg» are the same name (macOS, Windows). Only renames mind it. */
+    var ignoresCase: Boolean = false
+
     /** Files whose reads fail with the given error (e.g. PermissionDenied for a root-owned file). */
     val unreadable = LinkedHashMap<RemotePath, SftpError>()
 
@@ -331,6 +334,9 @@ class FakeRemoteFileSystem(
 
     /** Called before every rename; tests change the folder here just before it, as another client would. */
     var renameGate: (suspend (from: RemotePath, to: RemotePath) -> Unit)? = null
+
+    /** Called before every copy through the phone; tests leave half of it or drop the link here. */
+    var copyGate: (suspend (from: RemotePath, to: RemotePath) -> Unit)? = null
 
     /** Called before every deletion; tests suspend here to catch a long one half way. */
     var deleteGate: (suspend (path: RemotePath) -> Unit)? = null
@@ -625,12 +631,12 @@ class FakeSftpSession(
         fs.renameGate?.invoke(from, to)
         checkFailure()?.let { return DomainResult.err(it) }
         val existing = nodes[from] ?: return DomainResult.err(SftpError.NotFound(from))
-        val target = nodes[to]
-        if (target != null) {
+        val target = if (fs.ignoresCase) nodes.values.firstOrNull { it.path.value.equals(to.value, ignoreCase = true) } else nodes[to]
+        if (target != null && !(replace && target === existing)) {
             val canReplace = replace && fs.posixRename && !target.isNavigableDirectory && !existing.isNavigableDirectory
             if (!canReplace) return DomainResult.err(SftpError.AlreadyExists(to))
-            nodes.remove(to)
-            fileContents.remove(to)
+            nodes.remove(target.path)
+            fileContents.remove(target.path)
         }
         val prefix = from.value + "/"
         val descendants = nodes.entries.filter { it.key.value.startsWith(prefix) }.toList()
@@ -671,6 +677,7 @@ class FakeSftpSession(
     }
 
     override suspend fun copy(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> {
+        fs.copyGate?.invoke(from, to)
         checkFailure()?.let { return DomainResult.err(it) }
         return copyTree(from, to).also { if (it is DomainResult.Success) phoneCopies++ }
     }

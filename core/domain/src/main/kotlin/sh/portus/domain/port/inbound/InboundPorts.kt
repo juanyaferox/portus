@@ -9,7 +9,6 @@ import sh.portus.domain.model.Bookmark
 import sh.portus.domain.model.CellDensity
 import sh.portus.domain.model.ConcurrentTransfers
 import sh.portus.domain.model.ConflictPolicy
-import sh.portus.domain.model.CopyReport
 import sh.portus.domain.model.DeleteReport
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.FolderUpload
@@ -24,6 +23,8 @@ import sh.portus.domain.model.LastSession
 import sh.portus.domain.model.LocalFileRef
 import sh.portus.domain.model.LocalSourceInfo
 import sh.portus.domain.model.LockGracePeriod
+import sh.portus.domain.model.PasteConflict
+import sh.portus.domain.model.PasteReport
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.PreviewWindow
 import sh.portus.domain.model.RemoteNode
@@ -124,7 +125,8 @@ interface BrowseRemoteUseCase {
 }
 
 /**
- * Changes on the server. Deleting, renaming and moving are refused whole, before touching anything
+ * Changes on the server. None of them writes over what is already there, unless told to for a file.
+ * Deleting, renaming and moving are refused whole, before touching anything
  * ([SftpError.TransferInProgress]), when a transfer still under way is using any of the items.
  */
 interface MutateRemoteNodeUseCase {
@@ -144,21 +146,39 @@ interface MutateRemoteNodeUseCase {
         paths: List<RemotePath>,
         permissions: PosixPermissions,
     ): DomainResult<Int, SftpError>
+
     /**
-     * Copies [sources] into [destinationDir]. With the host's «copiar en el servidor» on, the server
-     * copies them itself; if its `cp` fails the copy goes on through the phone and the setting is
-     * turned off ([CopyReport.serverCopyTurnedOff]).
+     * Which of [sources] would find their name taken in [destinationDir], to ask before pasting them. A
+     * paste that could not even start is refused here already.
+     */
+    suspend fun findPasteConflicts(
+        hostId: HostId,
+        sources: List<RemotePath>,
+        destinationDir: RemotePath,
+        moving: Boolean,
+    ): DomainResult<List<PasteConflict>, SftpError>
+
+    /**
+     * Copies [sources] into [destinationDir] one by one, until the server refuses one. What is already
+     * there stays and the copy becomes «name (1)», in its own folder too; only the files of [replacing]
+     * replace the one there. With the host's «copiar en el servidor» on, the server copies them itself;
+     * if its `cp` fails the copy goes on through the phone and the setting is turned off
+     * ([PasteReport.serverCopyTurnedOff]).
      */
     suspend fun copyAll(
         hostId: HostId,
         sources: List<RemotePath>,
         destinationDir: RemotePath,
-    ): DomainResult<CopyReport, SftpError>
+        replacing: Set<RemotePath> = emptySet(),
+    ): PasteReport
+
+    /** Moves [sources] into [destinationDir], under the same rules as [copyAll]. */
     suspend fun moveAll(
         hostId: HostId,
         sources: List<RemotePath>,
         destinationDir: RemotePath,
-    ): DomainResult<Int, SftpError>
+        replacing: Set<RemotePath> = emptySet(),
+    ): PasteReport
 }
 
 interface ManagePreferencesUseCase {

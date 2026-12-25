@@ -15,9 +15,7 @@ import sh.portus.domain.model.ActiveSessionInfo
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.FileKindClassifier
 import sh.portus.domain.model.GridColumns
-import sh.portus.domain.model.CopyReport
 import sh.portus.domain.model.HostId
-import sh.portus.domain.model.map
 import sh.portus.domain.model.HostWithBookmarks
 import sh.portus.domain.model.PermissionBit
 import sh.portus.domain.model.PermissionScope
@@ -974,32 +972,32 @@ class BrowserStore(
     private fun pasteClipboard() {
         val hostId = _state.value.activeHostId ?: return
         val clip = _state.value.clipboard ?: return
-        if (clip.sourceHostId != hostId) return
+        if (clip.sourceHostId != hostId || _state.value.isMutating) return
         val destDir = RemotePath.of(_state.value.currentPath)
         val sources = clip.paths.map { RemotePath.of(it) }
 
         _state.update { it.copy(isMutating = true, pasteSheetOpen = false) }
-        scope.launch {
-            val res = when (clip.mode) {
-                ClipboardMode.COPY -> mutateRemote.copyAll(HostId(hostId), sources, destDir)
-                ClipboardMode.MOVE -> mutateRemote.moveAll(HostId(hostId), sources, destDir).map { CopyReport(it) }
-            }
-            _state.update { it.copy(isMutating = false) }
-            when (res) {
-                is DomainResult.Success -> {
-                    _state.update { it.copy(clipboard = null) }
-                    // A copy that had to go through the phone says that, which also tells it was copied.
-                    val msg = when {
-                        res.value.serverCopyTurnedOff -> UiMessage.ServerCopyTurnedOff(_state.value.activeHostName ?: hostId)
-                        clip.mode == ClipboardMode.MOVE -> UiMessage.Moved(res.value.count)
-                        else -> UiMessage.Copied(res.value.count)
-                    }
-                    _effects.emit(BrowserEffect.ShowMessage(msg))
-                    refresh(isPullRefresh = false)
-                }
-                is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage(BlockedChange.MOVE)))
-            }
+        scope.launch { paste(HostId(hostId), clip, sources, destDir) }
+    }
+
+    private suspend fun paste(hostId: HostId, clip: ClipboardUi, sources: List<RemotePath>, destDir: RemotePath) {
+        val report = when (clip.mode) {
+            ClipboardMode.COPY -> mutateRemote.copyAll(hostId, sources, destDir)
+            ClipboardMode.MOVE -> mutateRemote.moveAll(hostId, sources, destDir)
         }
+        val pasted = report.pasted.mapTo(HashSet()) { it.value }
+        _state.update {
+            // Only what is left to paste stays, unless the user has copied something else meanwhile.
+            it.copy(isMutating = false, clipboard = if (it.clipboard === clip) clip.without(pasted) else it.clipboard)
+        }
+        val message = report.error?.toUiMessage(BlockedChange.MOVE) ?: when {
+            // A copy that had to go through the phone says that, which also tells it was copied.
+            report.serverCopyTurnedOff -> UiMessage.ServerCopyTurnedOff(_state.value.activeHostName ?: hostId.value)
+            clip.mode == ClipboardMode.MOVE -> UiMessage.Moved(pasted.size)
+            else -> UiMessage.Copied(pasted.size)
+        }
+        _effects.emit(BrowserEffect.ShowMessage(message))
+        if (pasted.isNotEmpty()) refresh(isPullRefresh = false)
     }
 
     /** Sorting is the expensive part of a re-projection; thumbnails and selection don't change it. */

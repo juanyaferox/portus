@@ -104,6 +104,7 @@ private fun FailureReason.toErrorKind(): ErrorKind = when (this) {
     FailureReason.NOT_SUPPORTED -> ErrorKind.NOT_SUPPORTED
     FailureReason.SPECIAL_FILE -> ErrorKind.SPECIAL_FILE
     FailureReason.OTHER_DISK -> ErrorKind.OTHER_DISK
+    FailureReason.INTO_ITSELF -> ErrorKind.INTO_ITSELF
     FailureReason.HOST_MISSING -> ErrorKind.HOST_MISSING
     FailureReason.NO_SAVED_CREDENTIALS -> ErrorKind.NO_SAVED_CREDENTIALS
     FailureReason.INCOMPLETE_HOST -> ErrorKind.INCOMPLETE_HOST

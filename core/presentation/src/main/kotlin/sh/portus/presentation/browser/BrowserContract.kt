@@ -103,7 +103,13 @@ data class ClipboardUi(
     val paths: List<String>,
     val mode: ClipboardMode,
     val items: List<ClipItemUi> = paths.map { ClipItemUi(it.substringAfterLast('/'), -1L, isDirectory = false) },
-)
+) {
+    /** What is left on the clipboard without [gone]; null when nothing is. */
+    fun without(gone: Set<String>): ClipboardUi? {
+        val left = paths.zip(items).filterNot { (path, _) -> path in gone }
+        return if (left.isEmpty()) null else copy(paths = left.map { it.first }, items = left.map { it.second })
+    }
+}
 
 /**
  * What «Pegar» shows before anything is pasted (the CE1 sheet): copy or move, how many, where to

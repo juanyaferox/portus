@@ -24,6 +24,7 @@ import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.FolderFiles
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.PasteReport
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.RetryReason
 import sh.portus.domain.model.SftpError
@@ -200,15 +201,17 @@ class ChangesDuringTransfersTest {
         h.connect()
         h.transfer("/srv/fotos/2026", download, wholeFolder = true)
         val before = h.fs.nodes.keys.toList()
-        val refused = DomainResult.err(SftpError.TransferInProgress(listOf(BusyItem("fotos", isUpload = false))))
+        val refused = SftpError.TransferInProgress(listOf(BusyItem("fotos", isUpload = false)))
         val fotos = RemotePath.of("/srv/fotos")
         val docs = RemotePath.of("/srv/docs")
 
-        assertEquals(refused, h.mutate.rename(h.hostId, fotos, "album"))
-        assertEquals(refused, h.mutate.moveAll(h.hostId, listOf(docs, fotos), RemotePath.of("/srv/otros")))
+        val otros = RemotePath.of("/srv/otros")
+        assertEquals(DomainResult.err(refused), h.mutate.rename(h.hostId, fotos, "album"))
+        assertEquals(DomainResult.err(refused), h.mutate.findPasteConflicts(h.hostId, listOf(docs, fotos), otros, moving = true))
+        assertEquals(PasteReport(emptyList(), refused), h.mutate.moveAll(h.hostId, listOf(docs, fotos), otros))
         assertEquals(before, h.fs.nodes.keys.toList())
 
         h.transfers.value = emptyList()
-        assertEquals(DomainResult.ok(2), h.mutate.moveAll(h.hostId, listOf(docs, fotos), RemotePath.of("/srv/otros")))
+        assertEquals(PasteReport(listOf(docs, fotos)), h.mutate.moveAll(h.hostId, listOf(docs, fotos), otros))
     }
 }
