@@ -22,6 +22,7 @@ import sh.portus.domain.contract.FakeSecretVault
 import sh.portus.domain.contract.SequentialIdGenerator
 import sh.portus.domain.contract.TestDispatcherProvider
 import sh.portus.domain.model.ActiveSessionInfo
+import sh.portus.domain.model.DeleteReport
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.KnownHost
@@ -151,7 +152,7 @@ class SessionCoordinatorAndUseCasesTest {
         val copied = mutate.copyAll(profile.id, listOf(RemotePath.of("/srv/nginx.conf")), RemotePath.of("/srv/certs")).map { it.count }
         assertEquals(DomainResult.ok(1), copied)
         val deleted = mutate.deleteAll(profile.id, listOf(RemotePath.of("/srv/certs")))
-        assertEquals(DomainResult.ok(1), deleted)
+        assertEquals(DeleteReport(listOf(RemotePath.of("/srv/certs"))), deleted)
 
         // Deleting host must purge its stored password from SecretVault
         manageHosts.deleteHost(profile.id)

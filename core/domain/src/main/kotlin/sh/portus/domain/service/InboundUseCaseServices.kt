@@ -9,6 +9,7 @@ import sh.portus.domain.model.Bookmark
 import sh.portus.domain.model.CellDensity
 import sh.portus.domain.model.ConcurrentTransfers
 import sh.portus.domain.model.CopyReport
+import sh.portus.domain.model.DeleteReport
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.ServerCopyCheck
 import sh.portus.domain.model.GridColumns
@@ -281,18 +282,20 @@ class MutateRemoteNodeService(
     override suspend fun deleteAll(
         hostId: HostId,
         paths: List<RemotePath>,
-    ): DomainResult<Int, SftpError> {
-        if (paths.isEmpty()) return DomainResult.ok(0)
-        return coordinator.withActiveSession(hostId) { session ->
-            var count = 0
+    ): DeleteReport {
+        if (paths.isEmpty()) return DeleteReport(emptyList())
+        // Outside the block, which runs again from the start if the link drops half way.
+        val deleted = LinkedHashSet<RemotePath>()
+        val outcome = coordinator.withActiveSession(hostId) { session ->
             for (path in paths) {
-                when (val res = session.delete(path, recursive = true)) {
-                    is DomainResult.Failure -> return@withActiveSession res
-                    is DomainResult.Success -> count++
-                }
+                if (path in deleted) continue
+                val res = session.delete(path, recursive = true)
+                if (res is DomainResult.Failure && res.error !is SftpError.NotFound) return@withActiveSession res
+                deleted += path
             }
-            DomainResult.ok(count)
+            DomainResult.ok(Unit)
         }
+        return DeleteReport(deleted.toList(), outcome.errorOrNull())
     }
 
     override suspend fun chmodAll(

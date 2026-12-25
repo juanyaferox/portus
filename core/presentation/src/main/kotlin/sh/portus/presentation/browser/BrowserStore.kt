@@ -83,6 +83,9 @@ class BrowserStore(
     private var hostsById: Map<String, HostWithBookmarks> = emptyMap()
     private var thumbnailPaths: Map<String, String> = emptyMap()
     private var loadJob: Job? = null
+
+    /** What the user confirmed deleting and the server is still at: already out of the listing. */
+    private val deleting = HashSet<Pair<HostId, RemotePath>>()
     private var lastLoadedSessionKey: Pair<String, Boolean>? = null
     /** Per host, the folders opened before the current one, oldest first: what system back retraces. */
     private val historyByHost = mutableMapOf<String, ArrayDeque<RemotePath>>()
@@ -899,17 +902,7 @@ class BrowserStore(
                     is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
                 }
             }
-            is BrowserDialogUi.DeleteConfirm -> scope.launch {
-                val targets = dialog.paths.map { RemotePath.of(it) }
-                when (val res = mutateRemote.deleteAll(HostId(hostId), targets)) {
-                    is DomainResult.Success -> {
-                        _state.update { it.copy(selectionMode = false, selectedPaths = emptySet()) }
-                        _effects.emit(BrowserEffect.ShowMessage(UiMessage.Deleted(res.value)))
-                        refresh(isPullRefresh = false)
-                    }
-                    is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
-                }
-            }
+            is BrowserDialogUi.DeleteConfirm -> delete(HostId(hostId), dialog.paths.map { RemotePath.of(it) })
             is BrowserDialogUi.EditPath -> {
                 when (val parsed = RemotePath.parseOrError(dialog.rawPath)) {
                     is DomainResult.Success -> navigateTo(parsed.value, pushHistory = true)
@@ -923,6 +916,24 @@ class BrowserStore(
                 _effects.emit(BrowserEffect.ShowMessage(UiMessage.BookmarkAdded(bm.label)))
             }
             is BrowserDialogUi.ConfirmDisconnect -> Unit
+        }
+    }
+
+    /** The rows leave the listing at once; whatever the server then does not delete comes back. */
+    private fun delete(hostId: HostId, targets: List<RemotePath>) {
+        scope.launch {
+            val leaving = targets.mapTo(HashSet()) { hostId to it }
+            deleting += leaving
+            clearSelectionState()
+            val report = mutateRemote.deleteAll(hostId, targets)
+            deleting -= leaving
+            if (_state.value.activeHostId == hostId.value) {
+                val gone = report.deleted.toSet()
+                rawNodes = rawNodes.filterNot { it.path in gone }
+            }
+            reprojectState()
+            _effects.emit(BrowserEffect.ShowMessage(report.error?.toUiMessage() ?: UiMessage.Deleted(report.deleted.size)))
+            refresh(isPullRefresh = false)
         }
     }
 
@@ -993,11 +1004,12 @@ class BrowserStore(
 
     private fun reprojectState() {
         val current = _state.value
-        val sorted = sortedView(current.searchQuery)
-        val hiddenTotal = rawNodes.count { it.isHidden }
+        val activeHost = current.activeHostId?.let(::HostId)
+        val leaving = deleting.filter { it.first == activeHost }.map { it.second }.toSet()
+        val sorted = sortedView(current.searchQuery).filterNot { it.path in leaving }
+        val hiddenTotal = rawNodes.count { it.isHidden && it.path !in leaving }
         val cols = currentPrefs.columns
         val thumbsOn = thumbnails != null && currentPrefs.thumbnailMode != ThumbnailMode.NEVER
-        val activeHost = current.activeHostId?.let(::HostId)
         // A file shows its thumbnail if its kind is on and the user hasn't removed its own.
         fun canShowThumbnail(node: RemoteNode) =
             PreviewClassifier.thumbnailKindOf(node)?.let(currentPrefs::showsThumbnailsOf) == true
