@@ -5,6 +5,7 @@ import sh.portus.designsystem.compose.components.PortusMenuItem
 import sh.portus.designsystem.compose.components.PortusMenu
 import sh.portus.designsystem.compose.components.PortusFileName
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animate
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -38,13 +39,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import sh.portus.designsystem.compose.components.PortusTextField
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.center
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -61,14 +66,17 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.toSize
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import sh.portus.designsystem.compose.components.PortusCircleButton
 import sh.portus.designsystem.compose.components.PortusDottedDivider
 import sh.portus.designsystem.compose.components.PortusIconButton
 import sh.portus.designsystem.compose.components.PortusMiniPill
+import sh.portus.designsystem.compose.components.PortusMotion
 import sh.portus.designsystem.compose.components.PortusPillButton
 import sh.portus.designsystem.compose.components.PortusProgressBar
 import sh.portus.designsystem.compose.components.PortusSegmentedBar
@@ -89,6 +97,8 @@ import sh.portus.presentation.viewer.ViewerWindow
 import sh.portus.ui.compose.common.LocalImageState
 import sh.portus.ui.compose.common.rememberViewerImage
 import sh.portus.ui.compose.common.toSpanishText
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 @Composable
@@ -560,16 +570,7 @@ private fun MediaViewerBody(
 @Composable
 private fun ZoomableLocalImage(path: String) {
     val colors = PortusThemeTokens.colors
-    val image by rememberViewerImage(path, maxDimensionPx = 2560)
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    var viewport by remember { mutableStateOf(IntSize.Zero) }
-
-    fun clamp(raw: Offset, s: Float): Offset {
-        val maxX = viewport.width * (s - 1f) / 2f
-        val maxY = viewport.height * (s - 1f) / 2f
-        return Offset(raw.x.coerceIn(-maxX, maxX), raw.y.coerceIn(-maxY, maxY))
-    }
+    val image by rememberViewerImage(path)
 
     when (val state = image) {
         LocalImageState.Loading -> CircularProgressIndicator(color = colors.accent)
@@ -577,40 +578,70 @@ private fun ZoomableLocalImage(path: String) {
             title = "Formato no compatible",
             detail = "Android no puede mostrar esta imagen. Prueba «Abrir con otra app».",
         )
-        is LocalImageState.Ready -> Image(
-            bitmap = state.bitmap,
-            contentDescription = null,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .fillMaxSize()
-                .onSizeChanged { viewport = it }
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onDoubleTap = {
-                            if (scale > 1f) {
-                                scale = 1f
-                                offset = Offset.Zero
-                            } else {
-                                scale = 2.5f
-                            }
-                        },
-                    )
-                }
-                .pointerInput(Unit) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val newScale = (scale * zoom).coerceIn(1f, 8f)
-                        scale = newScale
-                        offset = if (newScale > 1f) clamp(offset + pan, newScale) else Offset.Zero
-                    }
-                }
-                .graphicsLayer(
-                    scaleX = scale,
-                    scaleY = scale,
-                    translationX = offset.x,
-                    translationY = offset.y,
-                ),
-        )
+        is LocalImageState.Ready -> ZoomableImage(state.bitmap)
     }
+}
+
+/** Pinch and double tap zoom where the fingers are; one finger moves the zoomed image. */
+@Composable
+private fun ZoomableImage(bitmap: ImageBitmap) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    var viewport by remember { mutableStateOf(Size(1f, 1f)) }
+    val scope = rememberCoroutineScope()
+    var doubleTapZoom by remember { mutableStateOf<Job?>(null) }
+
+    val fit = min(viewport.width / bitmap.width, viewport.height / bitmap.height)
+    val fitted = Size(bitmap.width * fit, bitmap.height * fit)
+    val actualPixels = 1f / fit
+    // A long screenshot grows until it fills the width, if it has the detail for it.
+    val fill = max(viewport.width / fitted.width, viewport.height / fitted.height)
+    val readingScale = max(2.5f, min(fill, actualPixels))
+    val maxScale = max(8f, actualPixels * 2f)
+
+    /** Zooms keeping the point at [focus] under the finger, which has moved by [pan]. */
+    fun zoomTo(target: Float, focus: Offset, pan: Offset = Offset.Zero) {
+        val newScale = target.coerceIn(1f, maxScale)
+        val fromCenter = focus - viewport.center
+        val moved = (offset - fromCenter) * (newScale / scale) + fromCenter + pan
+        val maxX = max(0f, (fitted.width * newScale - viewport.width) / 2f)
+        val maxY = max(0f, (fitted.height * newScale - viewport.height) / 2f)
+        scale = newScale
+        offset = Offset(moved.x.coerceIn(-maxX, maxX), moved.y.coerceIn(-maxY, maxY))
+    }
+
+    Image(
+        bitmap = bitmap,
+        contentDescription = null,
+        contentScale = ContentScale.Fit,
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { viewport = it.toSize() }
+            .pointerInput(bitmap, viewport) {
+                detectTapGestures(
+                    onDoubleTap = { finger ->
+                        doubleTapZoom?.cancel()
+                        doubleTapZoom = scope.launch {
+                            animate(scale, if (scale > 1f) 1f else readingScale, animationSpec = PortusMotion.arrive()) { value, _ ->
+                                zoomTo(value, finger)
+                            }
+                        }
+                    },
+                )
+            }
+            .pointerInput(bitmap, viewport) {
+                detectTransformGestures { centroid, pan, zoom, _ ->
+                    doubleTapZoom?.cancel()
+                    zoomTo(scale * zoom, centroid, pan)
+                }
+            }
+            .graphicsLayer(
+                scaleX = scale,
+                scaleY = scale,
+                translationX = offset.x,
+                translationY = offset.y,
+            ),
+    )
 }
 
 @Composable
