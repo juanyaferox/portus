@@ -17,6 +17,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ServiceController
+import org.robolectric.shadows.ShadowPowerManager
 import org.robolectric.shadows.ShadowSystemClock
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.RemotePath
@@ -104,6 +105,35 @@ class PortusTransferServiceTest {
 
         assertNull(ongoing())
     }
+
+    @Test
+    fun theCpuStaysAwakeWhileATransferMovesOrWaitsToRetryAndNoLonger() {
+        bridge.onActiveTransfersChanged(listOf(task("a.txt")))
+        assertTrue(cpuAwake())
+
+        bridge.onActiveTransfersChanged(listOf(task("a.txt", waitingForNetwork)))
+        assertTrue(cpuAwake())
+
+        bridge.onActiveTransfersChanged(emptyList())
+        assertFalse(cpuAwake())
+    }
+
+    @Test
+    fun theCpuIsLetGoAfterALongSilenceEvenIfNobodySaysTheTransferEnded() {
+        bridge.onActiveTransfersChanged(listOf(task("a.txt")))
+        // Waiting for the network says nothing for up to 10 minutes.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(11))
+        assertTrue(cpuAwake())
+
+        bridge.onActiveTransfersChanged(listOf(task("a.txt")))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(11))
+        assertTrue("every update renews it", cpuAwake())
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(5))
+        assertFalse(cpuAwake())
+    }
+
+    private fun cpuAwake(): Boolean = ShadowPowerManager.getLatestWakeLock()?.isHeld == true
 
     private val waitingForNetwork = TransferState.Retrying(
         attempt = 1,

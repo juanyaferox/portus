@@ -112,7 +112,7 @@ Ningún adaptador conoce a otro adaptador. Gradle impide los imports cruzados en
 
 Cada adaptador Android declara **sus propios permisos** en su `AndroidManifest.xml`; el manifiesto fusionado los reúne:
 * `:app` pide `INTERNET` y `REQUEST_INSTALL_PACKAGES`. Sin este último, el instalador del sistema se cierra sin decir nada al abrir un `.apk` (Android 8+).
-* `FOREGROUND_SERVICE*` y `POST_NOTIFICATIONS` los declara `local-files`.
+* `FOREGROUND_SERVICE*`, `POST_NOTIFICATIONS` y `WAKE_LOCK` los declara `local-files`.
 * `ACCESS_NETWORK_STATE` lo declara `network-android`.
 
 ### 4. `:domain` blindado (sin excepciones filtradas ni dependencias implícitas)

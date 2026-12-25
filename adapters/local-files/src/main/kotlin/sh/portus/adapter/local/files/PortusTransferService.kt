@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -193,6 +194,11 @@ class AndroidTransferBackgroundBridge(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lateUpdate = Runnable { showLateUpdate() }
 
+    /** The foreground service keeps the process, not the CPU: with the screen off, a retry's wait would stop. */
+    private val wakeLock = context.getSystemService(PowerManager::class.java)
+        .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Portus:transfers")
+        .apply { setReferenceCounted(false) }
+
     private val completionNotificationIds = HashMap<String, Int>()
 
     fun bindCancelAllHandler(handler: () -> Unit) {
@@ -216,6 +222,7 @@ class AndroidTransferBackgroundBridge(
                 // A service that has not started yet sees for itself that nothing is active.
                 PortusTransferService.running.get()?.let { mainHandler.post(it::stopIfIdle) }
             }
+            if (wakeLock.isHeld) wakeLock.release()
             nm?.cancel(PortusTransferService.ONGOING_NOTIFICATION_ID)
             return
         }
@@ -225,6 +232,7 @@ class AndroidTransferBackgroundBridge(
         if (!serviceActive) {
             serviceActive = true
             lastNotifyAtMs = SystemClock.uptimeMillis()
+            wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS)
             val started = runCatching {
                 val start = Intent(appContext, PortusTransferService::class.java).apply {
                     action = PortusTransferService.ACTION_UPDATE
@@ -252,6 +260,7 @@ class AndroidTransferBackgroundBridge(
         val appContext = context.applicationContext
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         lastNotifyAtMs = SystemClock.uptimeMillis()
+        wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS)
         runCatching {
             nm.notify(
                 PortusTransferService.ONGOING_NOTIFICATION_ID,
@@ -529,6 +538,9 @@ class AndroidTransferBackgroundBridge(
 
     private companion object {
         const val MIN_UPDATE_GAP_MS = 400L
+
+        /** Safety net, renewed by every update: longer than the 10 minutes a transfer waits for the network. */
+        const val WAKE_LOCK_TIMEOUT_MS = 15 * 60_000L
     }
 }
 
