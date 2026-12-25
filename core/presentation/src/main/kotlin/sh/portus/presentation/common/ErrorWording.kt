@@ -64,6 +64,9 @@ private fun ErrorKind.wording(): Wording = when (this) {
     ErrorKind.SPECIAL_FILE -> Wording("No es un archivo normal") {
         "${if (it != null) "«$it»" else "Eso"} no es un archivo normal y no se puede copiar."
     }
+    ErrorKind.OTHER_DISK -> Wording("Está en otro disco") {
+        "${if (it != null) "«$it»" else "Eso"} no se puede mover a otro disco del servidor. Cópialo y borra el original."
+    }
     ErrorKind.HOST_MISSING -> Wording("Servidor ya no guardado") { "Ese servidor ya no está guardado." }
     ErrorKind.NO_SAVED_CREDENTIALS -> Wording("Sin contraseña guardada") {
         "No hay contraseña guardada para este servidor. Edítalo y vuelve a escribirla."

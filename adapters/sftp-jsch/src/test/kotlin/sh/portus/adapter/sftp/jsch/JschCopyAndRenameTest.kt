@@ -144,6 +144,23 @@ class JschCopyAndRenameTest {
         }
     }
 
+    @Test
+    fun `a move to another disk says so and leaves the original`(@TempDir tempDir: Path) {
+        val otherDisk = Path.of("/dev/shm")
+        assumeTrue(Files.isWritable(otherDisk) && Files.getFileStore(otherDisk) != Files.getFileStore(tempDir), "There is no other disk")
+        val folder = tempDir.resolve("fotos").createDirectories()
+        val file = tempDir.resolve("a.txt").apply { writeText("a") }
+        withSession(Server.OPENSSH, tempDir) { session ->
+            for (item in listOf(folder, file)) {
+                val target = otherDisk.resolve("${tempDir.fileName}-${item.fileName}").remote()
+                val expected = DomainResult.err(SftpError.Failed(FailureReason.OTHER_DISK, item.fileName.toString()))
+                assertEquals(expected, session.rename(item.remote(), target))
+                assertEquals(expected, session.rename(item.remote(), target, replace = true))
+                assertTrue(item.exists())
+            }
+        }
+    }
+
     private companion object {
         val OPENSSH_SFTP_SERVER: Path = Path.of("/usr/lib/openssh/sftp-server")
     }

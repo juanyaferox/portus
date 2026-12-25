@@ -101,6 +101,9 @@ enum class FailureReason {
     /** A pipe, a socket or a device: it holds nothing to copy, and opening it could wait forever. */
     SPECIAL_FILE,
 
+    /** A move to another disk of the server, which it cannot do by renaming. */
+    OTHER_DISK,
+
     /** The server profile is no longer saved. */
     HOST_MISSING,
 

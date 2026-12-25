@@ -597,7 +597,12 @@ internal class JschSftpSession(
     override suspend fun rename(from: RemotePath, to: RemotePath, replace: Boolean): DomainResult<Unit, SftpError> = execute(to) {
         val replaces = replace && channel.getExtension(POSIX_RENAME) == "1"
         usesPosixRename.setBoolean(channel, replaces)
-        if (replaces) channel.rename(from.value, to.value) else refusingTaken(to) { channel.rename(from.value, to.value) }
+        try {
+            if (replaces) channel.rename(from.value, to.value) else refusingTaken(to) { channel.rename(from.value, to.value) }
+        } catch (e: SftpException) {
+            if (e.id == ChannelSftp.SSH_FX_FAILURE && areOnDifferentDisks(from, to)) throw ExpectedFailure(SftpError.Failed(FailureReason.OTHER_DISK, from.name))
+            throw e
+        }
     }
 
     override suspend fun delete(path: RemotePath, recursive: Boolean): DomainResult<Unit, SftpError> = execute(path) {
@@ -642,6 +647,11 @@ internal class JschSftpSession(
             throw e
         }
     }
+
+    /** Whether a rename between them can never work (EXDEV), which OpenSSH also calls just «Failure». */
+    private fun areOnDifferentDisks(from: RemotePath, to: RemotePath): Boolean = runCatching {
+        channel.statVFS(from.parent().value).fileSystemID != channel.statVFS(to.parent().value).fileSystemID
+    }.getOrDefault(false)
 
     private fun deleteRecursive(path: RemotePath, recursive: Boolean) {
         val attrs = channel.lstat(path.value)
