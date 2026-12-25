@@ -1,5 +1,6 @@
 package sh.portus.app
 
+import android.app.KeyguardManager
 import android.os.Build
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
@@ -48,8 +49,19 @@ class BiometricDeviceAuthenticator(
         },
     )
 
-    override fun isAvailable(): Boolean =
-        BiometricManager.from(activity).canAuthenticate(allowed) == BiometricManager.BIOMETRIC_SUCCESS
+    /**
+     * Whether the phone has a biometric or screen lock to verify against. Returning false makes the
+     * app drop its own lock, so temporary hardware, lockout or unknown errors still return true;
+     * only "nothing enrolled and no screen lock" returns false.
+     */
+    override fun isAvailable(): Boolean {
+        if (activity.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true) return true
+        return when (BiometricManager.from(activity).canAuthenticate(allowed)) {
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED,
+            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> false
+            else -> true
+        }
+    }
 
     override fun authenticate(title: String, subtitle: String, onResult: (AuthResult) -> Unit) {
         if (!isAvailable()) {
@@ -63,7 +75,7 @@ class BiometricDeviceAuthenticator(
             .setAllowedAuthenticators(allowed)
             .build()
         runCatching { prompt.authenticate(info) }.onFailure {
-            deliver(AuthResult.Error(it.message ?: "No se pudo mostrar la verificación"))
+            deliver(AuthResult.Error("No se pudo mostrar la verificación"))
         }
     }
 

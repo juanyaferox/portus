@@ -30,6 +30,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -118,10 +119,13 @@ class AppLockTest {
         },
     )
 
+    /** Whether the phone has a fingerprint or a screen lock to ask for. */
+    private var phoneHasLock = true
+
     /** The phone's fingerprint prompt: it answers when the test says. */
     private val authenticator = object : DeviceAuthenticator {
         val asked = mutableListOf<(AuthResult) -> Unit>()
-        override fun isAvailable() = true
+        override fun isAvailable() = phoneHasLock
         override fun authenticate(title: String, subtitle: String, onResult: (AuthResult) -> Unit) {
             asked += onResult
         }
@@ -471,6 +475,17 @@ class AppLockTest {
     }
 
     @Test
+    fun aPromptErrorShowsTheReasonAndLeavesTheButtonUsable() {
+        launch()
+        answer(AuthResult.Error("Sensor ocupado"))
+        assertLocked(true)
+        compose.onNodeWithText("Sensor ocupado").assertExists()
+        compose.onNodeWithText("Desbloquear").assertIsEnabled().performClick()
+        answer(AuthResult.Success)
+        assertLocked(false)
+    }
+
+    @Test
     fun cancellingTheLockTogglePromptDoesNotLeaveTheNextReturnUnlocked() {
         launchUnlocked()
         compose.onNodeWithContentDescription("Ajustes").performClick()
@@ -507,5 +522,14 @@ class AppLockTest {
         assertEquals(2, authenticator.asked.size)
         answer(AuthResult.Success)
         assertLocked(false)
+    }
+
+    @Test
+    fun noDeviceLockDropsTheAppLockAndTurnsItOff() {
+        phoneHasLock = false
+        launch()
+        assertLocked(false)
+        assertEquals(0, authenticator.asked.size)
+        assertEquals(false, runBlocking { preferences.observePreferences().first().appLockEnabled })
     }
 }
