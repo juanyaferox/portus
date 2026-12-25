@@ -1,10 +1,14 @@
 package sh.portus.adapter.local.files
 
 import android.app.Application
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.ComponentName
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
@@ -45,6 +49,7 @@ class PortusTransferServiceTest {
     fun endTransfers() {
         bridge.onActiveTransfersChanged(emptyList())
         shadowOf(Looper.getMainLooper()).idle()
+        PortusTransferService.running.set(null)
     }
 
     @Test
@@ -210,6 +215,81 @@ class PortusTransferServiceTest {
         val shown = shadowOf(startedService(startId = 1).get()).lastForegroundNotification
 
         assertEquals(listOf("Cancelar"), shown.actions.map { it.title.toString() })
+    }
+
+    /** Android 15 lets a data transfer service run 6 hours a day with the app in the background. */
+    @Test
+    fun atAndroidsTimeLimitEverythingIsPausedAndTheServiceStopsAtOnce() {
+        bindActions()
+        val left = listOf(task("a.txt"), task("b.txt", purpose = TransferPurpose.OPEN_PREVIEW))
+        bridge.onActiveTransfersChanged(left)
+        val service = startedService(startId = 1)
+
+        service.get().onTimeout(1, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+
+        assertEquals(listOf("pause a.txt", "pause b.txt"), pressed)
+        assertTrue(shadowOf(service.get()).isForegroundStopped)
+        assertEquals(1, shadowOf(service.get()).stopSelfId)
+
+        // One task may finish pausing before the other: never restart the service mid-drain.
+        shadowOf(app).clearStartedServices()
+        bridge.onActiveTransfersChanged(listOf(left[1]), pausedTasks = listOf(left[0].copy(state = paused)))
+        assertNull(shadowOf(app).nextStartedService)
+        assertNull(ongoing())
+
+        bridge.onActiveTransfersChanged(emptyList(), pausedTasks = left.map { it.copy(state = paused) })
+        val shown = pausedNotification()!!
+        assertEquals("2 transferencias en pausa", shown.title)
+        assertEquals("Android solo da 6 horas al día. Abre Portus para seguir.", shown.text)
+        assertEquals(PortusTransferService.CHANNEL_DONE, shown.channelId)
+        // Until the app is opened Android refuses another service, so nothing could resume from here.
+        assertNull(shown.actions)
+
+        bridge.setAppInForeground(true)
+        assertEquals("Seguirán desde donde iban", pausedNotification()?.text)
+        assertEquals(listOf("Reanudar"), pausedNotification()?.actions?.map { it.title.toString() })
+    }
+
+    @Test
+    fun aRefusedForegroundStopsTheServiceAndKeepsTheProgressNotification() {
+        bridge.onActiveTransfersChanged(listOf(task("a.txt")))
+        val service = Robolectric.buildService(PortusTransferService::class.java).create()
+        shadowOf(service.get()).setThrowInStartForeground(ForegroundServiceStartNotAllowedException("Time limit already exhausted"))
+
+        // Rethrown by name: Gradle counts a test that dies of an Android class as passed.
+        runCatching { service.startCommand(0, 1) }.onFailure { throw AssertionError("The app dies of $it") }
+
+        assertEquals(1, shadowOf(service.get()).stopSelfId)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
+        bridge.onActiveTransfersChanged(listOf(task("a.txt")))
+        assertEquals("Descargando a.txt", ongoing()?.title)
+
+        // Back in the app the system allows it again.
+        service.destroy()
+        shadowOf(app).clearStartedServices()
+        bridge.setAppInForeground(true)
+        assertNotNull(shadowOf(app).nextStartedService)
+    }
+
+    @Test
+    fun aRefusedStartIsNotRepeatedWithEveryUpdate() {
+        val refusing = object : ContextWrapper(app) {
+            var attempts = 0
+            override fun getApplicationContext(): Context = this
+            override fun startForegroundService(service: Intent): ComponentName? {
+                attempts++
+                throw ForegroundServiceStartNotAllowedException("App is in the background")
+            }
+        }
+        val bridge = AndroidTransferBackgroundBridge(refusing, openApp, failureReason = { "Error" })
+        bridge.onActiveTransfersChanged(listOf(task("a.txt")))
+        bridge.onActiveTransfersChanged(listOf(task("a.txt")))
+
+        assertEquals(1, refusing.attempts)
+        assertEquals("Descargando a.txt", ongoing()?.title)
+
+        bridge.onActiveTransfersChanged(emptyList())
+        assertNull(ongoing())
     }
 
     private val pressed = mutableListOf<String>()

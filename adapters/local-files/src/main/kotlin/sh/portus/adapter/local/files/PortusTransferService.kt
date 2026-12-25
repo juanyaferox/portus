@@ -56,20 +56,40 @@ class PortusTransferService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
         // Always satisfy startForegroundService() contract before anything else
-        val notification = buildOngoingNotification(this, currentSummary.get())
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                ONGOING_NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-            )
+        if (enterForeground()) {
+            running.set(this)
+            stopIfIdle()
         } else {
-            startForeground(ONGOING_NOTIFICATION_ID, notification)
+            stopSelf(startId)
         }
-
-        running.set(this)
-        stopIfIdle()
         return START_NOT_STICKY
+    }
+
+    /** False when Android refuses it: the app is in the background, or its daily time limit is spent. */
+    private fun enterForeground(): Boolean {
+        val notification = buildOngoingNotification(this, currentSummary.get())
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    ONGOING_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                )
+            } else {
+                startForeground(ONGOING_NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (_: IllegalStateException) {
+            false
+        }
+    }
+
+    /** Android 15 gives data transfers 6 hours a day in the background and kills the app if this goes on. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        running.set(null)
+        onAction.get()?.invoke(ACTION_TIME_LIMIT)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
     }
 
     override fun onDestroy() {
@@ -107,11 +127,14 @@ class PortusTransferService : Service() {
         const val ACTION_RESUME = "sh.portus.action.TRANSFER_RESUME"
         const val ACTION_CANCEL = "sh.portus.action.TRANSFER_CANCEL"
 
+        /** Not a button: the service itself, when Android gives it no more time. */
+        const val ACTION_TIME_LIMIT = "sh.portus.action.TRANSFER_TIME_LIMIT"
+
         /** The service, once it has entered the foreground. */
         internal val running = AtomicReference<PortusTransferService?>(null)
         internal val currentSummary = AtomicReference(OngoingSummary())
         internal val openApp = AtomicReference<Intent?>(null)
-        internal val onButton = AtomicReference<((action: String?) -> Unit)?>(null)
+        internal val onAction = AtomicReference<((action: String?) -> Unit)?>(null)
         private val completionNotificationId = AtomicInteger(4200)
 
         fun ensureChannels(context: Context) {
@@ -182,7 +205,7 @@ class PortusTransferService : Service() {
 /** The buttons of the transfer notifications: they work with the service stopped too. */
 class TransferActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        PortusTransferService.onButton.get()?.invoke(intent.action)
+        PortusTransferService.onAction.get()?.invoke(intent.action)
     }
 }
 
@@ -195,11 +218,12 @@ class AndroidTransferBackgroundBridge(
     private val failureReason: (SftpError) -> String,
 ) : TransferBackgroundBridge {
 
-    private var serviceActive: Boolean = false
-
     private var activeTasks: List<TransferTask> = emptyList()
 
     private var pausedTasks: List<TransferTask> = emptyList()
+
+    /** Android stopped the transfers and lets no service start until the app is opened. */
+    private var timeLimitReached: Boolean = false
 
     private var lastNotifyAtMs: Long = 0L
 
@@ -223,10 +247,14 @@ class AndroidTransferBackgroundBridge(
 
     /** What the notification buttons do to each transfer they are about. */
     fun bindActions(pause: (TransferId) -> Unit, resume: (TransferId) -> Unit, cancel: (TransferId) -> Unit) {
-        PortusTransferService.onButton.set { action ->
+        PortusTransferService.onAction.set { action ->
             // Called without the lock: the queue answers through onActiveTransfersChanged.
-            val (active, paused) = synchronized(this) { activeTasks to pausedTasks }
+            val (active, paused) = synchronized(this) {
+                if (action == PortusTransferService.ACTION_TIME_LIMIT) timeLimitReached = true
+                activeTasks to pausedTasks
+            }
             when (action) {
+                PortusTransferService.ACTION_TIME_LIMIT -> active.forEach { pause(it.id) }
                 PortusTransferService.ACTION_PAUSE ->
                     active.filter { it.purpose != TransferPurpose.OPEN_PREVIEW }.forEach { pause(it.id) }
                 PortusTransferService.ACTION_RESUME -> paused.forEach { resume(it.id) }
@@ -238,6 +266,13 @@ class AndroidTransferBackgroundBridge(
     @Synchronized
     fun setAppInForeground(inForeground: Boolean) {
         appInForeground = inForeground
+        if (!inForeground) return
+        // Android refuses the service in the background or past its time limit; from here it does not.
+        if (activeTasks.isNotEmpty() && PortusTransferService.running.get() == null) startService()
+        if (timeLimitReached) {
+            timeLimitReached = false
+            if (activeTasks.isEmpty() && pausedTasks.isNotEmpty()) showPaused()
+        }
     }
 
     @Synchronized
@@ -251,11 +286,8 @@ class AndroidTransferBackgroundBridge(
 
         if (activeTasks.isEmpty()) {
             PortusTransferService.currentSummary.set(PortusTransferService.OngoingSummary(activeCount = 0))
-            if (serviceActive) {
-                serviceActive = false
-                // A service that has not started yet sees for itself that nothing is active.
-                PortusTransferService.running.get()?.let { mainHandler.post(it::stopIfIdle) }
-            }
+            // A service that has not started yet sees for itself that nothing is active.
+            PortusTransferService.running.get()?.let { mainHandler.post(it::stopIfIdle) }
             if (wakeLock.isHeld) wakeLock.release()
             nm?.cancel(PortusTransferService.ONGOING_NOTIFICATION_ID)
             when {
@@ -265,23 +297,11 @@ class AndroidTransferBackgroundBridge(
             return
         }
 
-        if (!wasActive) nm?.cancel(PortusTransferService.PAUSED_NOTIFICATION_ID)
         PortusTransferService.currentSummary.set(buildSummary(activeTasks))
-
-        if (!serviceActive) {
-            serviceActive = true
-            lastNotifyAtMs = SystemClock.uptimeMillis()
-            wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS)
-            val started = runCatching {
-                val start = Intent(appContext, PortusTransferService::class.java).apply {
-                    action = PortusTransferService.ACTION_UPDATE
-                }
-                ContextCompat.startForegroundService(appContext, start)
-            }.isSuccess
-            if (!started) {
-                serviceActive = false
-                showOngoing()
-            }
+        if (!wasActive) {
+            timeLimitReached = false
+            nm?.cancel(PortusTransferService.PAUSED_NOTIFICATION_ID)
+            startService()
         } else {
             // Android drops updates that come too fast, so they are spaced; the last one always shows.
             val wait = lastNotifyAtMs + MIN_UPDATE_GAP_MS - SystemClock.uptimeMillis()
@@ -290,12 +310,27 @@ class AndroidTransferBackgroundBridge(
         }
     }
 
+    private fun startService() {
+        val appContext = context.applicationContext
+        lastNotifyAtMs = SystemClock.uptimeMillis()
+        wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS)
+        val started = runCatching {
+            val start = Intent(appContext, PortusTransferService::class.java).apply {
+                action = PortusTransferService.ACTION_UPDATE
+            }
+            ContextCompat.startForegroundService(appContext, start)
+        }.isSuccess
+        if (!started) showOngoing()
+    }
+
     @Synchronized
     private fun showLateUpdate() {
-        if (serviceActive) showOngoing()
+        if (activeTasks.isNotEmpty()) showOngoing()
     }
 
     private fun showOngoing() {
+        // Being paused: the notification that says so is next.
+        if (timeLimitReached) return
         val appContext = context.applicationContext
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         lastNotifyAtMs = SystemClock.uptimeMillis()
@@ -308,26 +343,35 @@ class AndroidTransferBackgroundBridge(
         }
     }
 
-    /** Everything left is paused: the service is gone, so this one waits quietly and can be swiped away. */
+    /**
+     * Everything left is paused: the service is gone, so this one waits quietly and can be swiped away.
+     * At Android's time limit it is heard, and offers no «Reanudar»: only opening the app gives more time.
+     */
     private fun showPaused() {
         val appContext = context.applicationContext
         PortusTransferService.ensureChannels(appContext)
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val single = pausedTasks.singleOrNull()
-        val notification = NotificationCompat.Builder(appContext, PortusTransferService.CHANNEL_ONGOING)
+        val builder = NotificationCompat.Builder(
+            appContext,
+            if (timeLimitReached) PortusTransferService.CHANNEL_DONE else PortusTransferService.CHANNEL_ONGOING,
+        )
             .setColor(ContextCompat.getColor(appContext, R.color.portus_notification_accent))
             .setSmallIcon(R.drawable.ic_portus_notif_pause)
             .setContentTitle(if (single != null) "Transferencia en pausa" else "${pausedTasks.size} transferencias en pausa")
-            .setContentText(single?.fileName ?: "Seguirán desde donde iban")
-            .setSilent(true)
             .setContentIntent(PortusTransferService.openAppPendingIntent(appContext))
-            .addAction(
-                0,
-                "Reanudar",
-                PortusTransferService.buttonPendingIntent(appContext, PortusTransferService.ACTION_RESUME),
-            )
-            .build()
-        runCatching { nm.notify(PortusTransferService.PAUSED_NOTIFICATION_ID, notification) }
+        if (timeLimitReached) {
+            builder.setContentText("Android solo da 6 horas al día. Abre Portus para seguir.")
+        } else {
+            builder.setContentText(single?.fileName ?: "Seguirán desde donde iban")
+                .setSilent(true)
+                .addAction(
+                    0,
+                    "Reanudar",
+                    PortusTransferService.buttonPendingIntent(appContext, PortusTransferService.ACTION_RESUME),
+                )
+        }
+        runCatching { nm.notify(PortusTransferService.PAUSED_NOTIFICATION_ID, builder.build()) }
     }
 
     @Synchronized
@@ -387,7 +431,7 @@ class AndroidTransferBackgroundBridge(
         completionNotificationIds.remove(localFilePath)?.let { notifId ->
             runCatching { nm.cancel(notifId) }
         }
-        if (!serviceActive) {
+        if (activeTasks.isEmpty()) {
             runCatching { nm.cancel(PortusTransferService.ONGOING_NOTIFICATION_ID) }
         }
     }

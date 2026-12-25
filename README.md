@@ -66,6 +66,7 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
 * **Pausa, reanudación, cancelación y reintento** por transferencia o de golpe («Pausar todo», «Reanudar todo», «Cancelar todo», «Limpiar»); cada fila terminada se puede quitar por separado.
   * La notificación ofrece «Pausar» y «Cancelar», que solo toca lo que está activo: lo pausado se queda. Con todo en pausa queda otra, sin sonido, con «Reanudar».
 * **Con la pantalla apagada siguen igual:** mientras algo se mueve o espera para reintentar, el móvil no se duerme del todo. En pausa, sí.
+  * Android 15 solo da 6 horas al día en segundo plano. Si se agotan, Portus pausa lo que queda y lo avisa; al abrir la app se puede seguir desde donde iba.
 * **Reconexión automática:** ante un corte de red o de VPN se reintenta con *backoff* exponencial (hasta 8 intentos). Sin red, la transferencia espera a que vuelva (hasta 10 min) y **continúa donde se quedó**:
   * Descargas: se recuerdan los rangos ya escritos (`ByteRangeSet`) y solo se piden los huecos.
   * Subidas: se escriben en `.nombre.portus-part` y se reanudan desde el tamaño remoto (con margen de seguridad). Al terminar se publican con un *rename* atómico (`posix-rename@openssh.com`).
