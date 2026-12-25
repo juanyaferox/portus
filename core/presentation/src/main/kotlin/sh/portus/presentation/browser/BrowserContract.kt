@@ -6,6 +6,8 @@ import sh.portus.presentation.common.DensityVariant
 import sh.portus.presentation.common.FileVisualKind
 import sh.portus.presentation.common.SortLabel
 import sh.portus.presentation.common.UiMessage
+import sh.portus.presentation.transfers.ConflictChoice
+import sh.portus.presentation.transfers.NameConflictUi
 
 data class SessionTabUi(
     val hostId: String,
@@ -237,6 +239,8 @@ data class BrowserState(
     val pasteSheetOpen: Boolean = false,
     val selectedPaths: Set<String> = emptySet(),
     val clipboard: ClipboardUi? = null,
+    /** Some of what was going to be pasted is already in the folder: what to do with it is being asked. */
+    val pasteConflict: NameConflictUi? = null,
     val inspector: ChmodEditorUi? = null,
     val dialog: BrowserDialogUi? = null,
     val hostPicker: List<HostPickUi>? = null,
@@ -360,6 +364,10 @@ sealed interface BrowserIntent {
 
     data class StageClipboard(val paths: List<String>, val mode: ClipboardMode) : BrowserIntent
     data object PasteClipboard : BrowserIntent
+    data class ResolvePasteConflict(val choice: ConflictChoice) : BrowserIntent
+
+    /** Pastes nothing and keeps the clipboard. */
+    data object DismissPasteConflict : BrowserIntent
     data object CancelClipboard : BrowserIntent
 
     data object OpenHostPicker : BrowserIntent

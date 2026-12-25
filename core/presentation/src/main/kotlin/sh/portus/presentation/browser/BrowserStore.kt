@@ -17,6 +17,7 @@ import sh.portus.domain.model.FileKindClassifier
 import sh.portus.domain.model.GridColumns
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.HostWithBookmarks
+import sh.portus.domain.model.PasteConflict
 import sh.portus.domain.model.PermissionBit
 import sh.portus.domain.model.PermissionScope
 import sh.portus.domain.model.PosixPermissions
@@ -44,6 +45,8 @@ import sh.portus.domain.port.inbound.ThumbnailUseCase
 import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
 import sh.portus.domain.service.ByteSizeFormatter
 import sh.portus.domain.service.FolderArchive
+import sh.portus.presentation.transfers.ConflictChoice
+import sh.portus.presentation.transfers.NameConflictUi
 import sh.portus.presentation.transfers.TransferBatches
 import sh.portus.domain.service.NameTruncator
 import sh.portus.domain.service.NodeSorter
@@ -92,6 +95,9 @@ class BrowserStore(
 
     /** The name dialog the server's answer is for: it may have been closed, and another opened, meanwhile. */
     private var nameBeingSent: BrowserDialogUi.Naming? = null
+
+    /** The paste waiting for the user to say what to do with the names already taken. */
+    private var pendingPaste: PendingPaste? = null
 
     /** Per host, the folders opened before the current one, oldest first: what system back retraces. */
     private val historyByHost = mutableMapOf<String, ArrayDeque<RemotePath>>()
@@ -382,6 +388,11 @@ class BrowserStore(
 
             is BrowserIntent.StageClipboard -> stageClipboard(intent.paths, intent.mode)
             BrowserIntent.PasteClipboard -> pasteClipboard()
+            is BrowserIntent.ResolvePasteConflict -> resolvePasteConflict(intent.choice)
+            BrowserIntent.DismissPasteConflict -> {
+                pendingPaste = null
+                _state.update { it.copy(pasteConflict = null) }
+            }
             BrowserIntent.CancelClipboard -> _state.update { it.copy(clipboard = null, pasteSheetOpen = false) }
 
             BrowserIntent.OpenHostPicker -> _state.update { it.copy(hostPicker = buildHostPicker()) }
@@ -978,21 +989,60 @@ class BrowserStore(
         }
     }
 
+    /** Names already in the folder are asked about once, before anything is pasted. */
     private fun pasteClipboard() {
-        val hostId = _state.value.activeHostId ?: return
         val clip = _state.value.clipboard ?: return
-        if (clip.sourceHostId != hostId || _state.value.isMutating) return
+        if (!_state.value.canPasteHere || _state.value.isMutating) return
         val destDir = RemotePath.of(_state.value.currentPath)
-        val sources = clip.paths.map { RemotePath.of(it) }
 
         _state.update { it.copy(isMutating = true, pasteSheetOpen = false) }
-        scope.launch { paste(HostId(hostId), clip, sources, destDir) }
+        scope.launch {
+            val found = mutateRemote.findPasteConflicts(clip.hostId, clip.sources, destDir, moving = clip.mode == ClipboardMode.MOVE)
+            when (found) {
+                is DomainResult.Success -> if (found.value.isEmpty()) paste(clip, destDir) else ask(PendingPaste(clip, destDir, found.value))
+                is DomainResult.Failure -> {
+                    _state.update { it.copy(isMutating = false) }
+                    _effects.emit(BrowserEffect.ShowMessage(found.error.toUiMessage(BlockedChange.MOVE)))
+                }
+            }
+        }
     }
 
-    private suspend fun paste(hostId: HostId, clip: ClipboardUi, sources: List<RemotePath>, destDir: RemotePath) {
+    private fun ask(paste: PendingPaste) {
+        pendingPaste = paste
+        val conflict = NameConflictUi(
+            destinationPath = paste.destDir.value,
+            conflictingNames = paste.taken.map { it.name },
+            totalCount = paste.clip.paths.size,
+            directoryConflicts = paste.taken.size - paste.replaceable.size,
+        )
+        _state.update { it.copy(isMutating = false, pasteConflict = conflict) }
+    }
+
+    private fun resolvePasteConflict(choice: ConflictChoice) {
+        val asked = pendingPaste ?: return
+        pendingPaste = null
+        val clip = if (choice == ConflictChoice.SKIP) asked.clip.without(asked.taken.mapTo(HashSet()) { it.value }) else asked.clip
+        _state.update {
+            it.copy(
+                pasteConflict = null,
+                isMutating = clip != null,
+                clipboard = if (it.clipboard === asked.clip) clip else it.clipboard,
+            )
+        }
+        scope.launch {
+            if (clip == null) {
+                _effects.emit(BrowserEffect.ShowMessage(UiMessage.PasteSkipped(asked.taken.size)))
+            } else {
+                paste(clip, asked.destDir, replacing = if (choice == ConflictChoice.REPLACE) asked.replaceable else emptySet())
+            }
+        }
+    }
+
+    private suspend fun paste(clip: ClipboardUi, destDir: RemotePath, replacing: Set<RemotePath> = emptySet()) {
         val report = when (clip.mode) {
-            ClipboardMode.COPY -> mutateRemote.copyAll(hostId, sources, destDir)
-            ClipboardMode.MOVE -> mutateRemote.moveAll(hostId, sources, destDir)
+            ClipboardMode.COPY -> mutateRemote.copyAll(clip.hostId, clip.sources, destDir, replacing)
+            ClipboardMode.MOVE -> mutateRemote.moveAll(clip.hostId, clip.sources, destDir, replacing)
         }
         val pasted = report.pasted.mapTo(HashSet()) { it.value }
         _state.update {
@@ -1001,7 +1051,7 @@ class BrowserStore(
         }
         val message = report.error?.toUiMessage(BlockedChange.MOVE) ?: when {
             // A copy that had to go through the phone says that, which also tells it was copied.
-            report.serverCopyTurnedOff -> UiMessage.ServerCopyTurnedOff(_state.value.activeHostName ?: hostId.value)
+            report.serverCopyTurnedOff -> UiMessage.ServerCopyTurnedOff(_state.value.activeHostName ?: clip.sourceHostId)
             clip.mode == ClipboardMode.MOVE -> UiMessage.Moved(pasted.size)
             else -> UiMessage.Copied(pasted.size)
         }
@@ -1100,6 +1150,20 @@ class BrowserStore(
         const val MAX_HISTORY = 50
     }
 }
+
+/** A paste of [clip] in [destDir] that found [conflicts] there. */
+private class PendingPaste(val clip: ClipboardUi, val destDir: RemotePath, conflicts: List<PasteConflict>) {
+    val taken: List<RemotePath> = conflicts.map { it.source }
+
+    /** A file in the place of a file. A folder neither replaces nor is replaced: that would lose what it holds. */
+    val replaceable: Set<RemotePath> = run {
+        val folders = clip.sources.filterIndexedTo(HashSet()) { i, _ -> clip.items[i].isDirectory }
+        conflicts.filterNot { it.existing.isNavigableDirectory || it.source in folders }.mapTo(HashSet()) { it.source }
+    }
+}
+
+private val ClipboardUi.hostId: HostId get() = HostId(sourceHostId)
+private val ClipboardUi.sources: List<RemotePath> get() = paths.map { RemotePath.of(it) }
 
 /**
  * The folder directly inside [visible] that [target] lies in, when [target] is deeper than that

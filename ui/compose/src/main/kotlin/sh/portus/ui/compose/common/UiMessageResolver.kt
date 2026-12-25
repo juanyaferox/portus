@@ -220,6 +220,11 @@ fun UiMessage.toSpanishText(): String = when (this) {
     } else {
         "$count archivos omitidos: ya existían"
     }
+    is UiMessage.PasteSkipped -> if (count == 1) {
+        "1 elemento omitido: ya existía"
+    } else {
+        "$count elementos omitidos: ya existían"
+    }
     is UiMessage.SharedFilesReady -> if (count == 1) {
         "1 archivo listo: abre la carpeta destino y pulsa «Subir aquí»"
     } else {

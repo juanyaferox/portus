@@ -43,6 +43,8 @@ import sh.portus.presentation.browser.BrowserStore
 import sh.portus.presentation.browser.ClipboardMode
 import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.UiMessage
+import sh.portus.presentation.transfers.ConflictChoice
+import sh.portus.presentation.transfers.NameConflictUi
 
 /** Pasting from the explorer: what is asked, what the clipboard keeps and what is told when it ends. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -139,6 +141,89 @@ class BrowserPasteTest {
         assertEquals(setOf("/dst/a.txt", "/dst/b.txt", "/dst/c.txt"), h.texts().keys)
         assertNull(h.state.clipboard)
         assertEquals(UiMessage.Moved(2), h.messages.last())
+    }
+
+    @Test
+    fun `Names already in the folder are asked about once, and nothing is pasted before the answer`() = paste { h ->
+        h.openDst("/srv/a.txt", "/srv/b.txt", "/srv/fotos/1.jpg", "/dst/a.txt", "/dst/fotos/2.jpg")
+        val before = h.texts()
+
+        h.paste(ClipboardMode.COPY, "a.txt", "b.txt", "fotos")
+
+        val asked = NameConflictUi("/dst", listOf("a.txt", "fotos"), totalCount = 3, directoryConflicts = 1)
+        assertEquals(asked, h.state.pasteConflict)
+        assertEquals(before, h.texts())
+
+        h.send(BrowserIntent.DismissPasteConflict)
+        assertNull(h.state.pasteConflict)
+        assertEquals(before, h.texts())
+        assertEquals(listOf("/srv/a.txt", "/srv/b.txt", "/srv/fotos"), h.state.clipboard?.paths, "still there to paste elsewhere")
+        assertEquals(emptyList<UiMessage>(), h.messages)
+    }
+
+    @Test
+    fun `Replace answers for every file, and a folder is kept beside the one there`() = paste { h ->
+        h.openDst("/srv/a.txt", "/srv/b.txt", "/srv/fotos/1.jpg", "/srv/c", "/dst/a.txt", "/dst/b.txt", "/dst/fotos/2.jpg", "/dst/c/3.jpg")
+
+        h.paste(ClipboardMode.MOVE, "a.txt", "b.txt", "fotos", "c")
+        h.send(BrowserIntent.ResolvePasteConflict(ConflictChoice.REPLACE))
+
+        val expected = mapOf(
+            "/dst/a.txt" to "/srv/a.txt",
+            "/dst/b.txt" to "/srv/b.txt",
+            "/dst/fotos (1)/1.jpg" to "/srv/fotos/1.jpg",
+            "/dst/fotos/2.jpg" to "/dst/fotos/2.jpg",
+            "/dst/c (1)" to "/srv/c",
+            "/dst/c/3.jpg" to "/dst/c/3.jpg",
+        )
+        assertEquals(expected, h.texts())
+        assertEquals(listOf<UiMessage>(UiMessage.Moved(4)), h.messages)
+        assertNull(h.state.pasteConflict)
+        assertNull(h.state.clipboard)
+    }
+
+    @Test
+    fun `A folder never replaces the file that has its name`() = paste { h ->
+        h.openDst("/srv/fotos/1.jpg", "/dst/fotos")
+
+        h.paste(ClipboardMode.MOVE, "fotos")
+        assertEquals(1, h.state.pasteConflict?.directoryConflicts)
+        h.send(BrowserIntent.ResolvePasteConflict(ConflictChoice.REPLACE))
+
+        assertEquals(mapOf("/dst/fotos" to "/dst/fotos", "/dst/fotos (1)/1.jpg" to "/srv/fotos/1.jpg"), h.texts())
+    }
+
+    @Test
+    fun `Keep both numbers the new ones and skip leaves them out`() = paste { h ->
+        h.openDst("/srv/a.txt", "/srv/b.txt", "/dst/a.txt")
+
+        h.paste(ClipboardMode.COPY, "a.txt", "b.txt")
+        h.send(BrowserIntent.ResolvePasteConflict(ConflictChoice.KEEP_BOTH))
+        assertEquals("/srv/a.txt", h.texts()["/dst/a (1).txt"])
+        assertEquals("/dst/a.txt", h.texts()["/dst/a.txt"])
+        assertEquals("/srv/b.txt", h.texts()["/dst/b.txt"])
+        assertEquals(UiMessage.Copied(2), h.messages.last())
+        val before = h.texts()
+
+        h.send(BrowserIntent.NavigateToPath("/srv"))
+        h.paste(ClipboardMode.MOVE, "a.txt")
+        h.send(BrowserIntent.ResolvePasteConflict(ConflictChoice.SKIP))
+        assertEquals(before, h.texts())
+        assertEquals(UiMessage.PasteSkipped(1), h.messages.last())
+        assertNull(h.state.clipboard, "nothing is left to paste")
+    }
+
+    @Test
+    fun `A folder pasted inside itself is refused without asking anything`() = paste { h ->
+        h.openDst("/srv/fotos/1.jpg")
+        h.send(
+            BrowserIntent.StageClipboard(listOf("/srv/fotos"), ClipboardMode.COPY),
+            BrowserIntent.NavigateToPath("/srv/fotos"),
+            BrowserIntent.PasteClipboard,
+        )
+        assertEquals(UiMessage.ConnectionError(ErrorKind.INTO_ITSELF, "fotos"), h.messages.last())
+        assertEquals(setOf("/srv/fotos/1.jpg"), h.texts().keys)
+        assertEquals(false, h.state.isMutating)
     }
 
     @Test
