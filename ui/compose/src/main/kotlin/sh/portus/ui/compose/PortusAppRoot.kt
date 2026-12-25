@@ -143,8 +143,8 @@ fun PortusAppRoot(
         if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             return
         }
-        lockViewModel.dispatch(LockIntent.ExpectExternalActivity)
         if (platform.openLocalFile(path, name, mime)) {
+            lockViewModel.dispatch(LockIntent.ExpectExternalActivity)
             browserViewModel.dispatch(BrowserIntent.LocalFileOpened(path))
         } else {
             browserViewModel.dispatch(BrowserIntent.LocalFileOpened(path))
@@ -154,7 +154,7 @@ fun PortusAppRoot(
 
     // --- The «+» bar's system pickers: files, or a whole folder ---
     val uploadPickers = rememberUploadPickers(
-        beforeLeaving = { lockViewModel.dispatch(LockIntent.ExpectExternalActivity) },
+        onLeaving = { lockViewModel.dispatch(LockIntent.ExpectExternalActivity) },
         onFiles = { host, folder, refs -> transfersViewModel.dispatch(TransfersIntent.UploadFiles(host, folder, refs)) },
         onFolder = { host, folder, ref -> transfersViewModel.dispatch(TransfersIntent.UploadFolder(host, folder, ref)) },
     )
@@ -168,6 +168,8 @@ fun PortusAppRoot(
                     lockViewModel.dispatch(LockIntent.AppBackgrounded)
                 }
                 Lifecycle.Event.ON_START -> lockViewModel.dispatch(LockIntent.AppForegrounded)
+                // A share sheet closed without choosing never stops the app: it only comes back in front.
+                Lifecycle.Event.ON_RESUME -> lockViewModel.dispatch(LockIntent.ExternalActivityOver)
                 else -> Unit
             }
         }
@@ -184,7 +186,6 @@ fun PortusAppRoot(
             showMessage(UiMessage.DeviceAuthUnavailable)
         } else {
             lockViewModel.dispatch(LockIntent.AuthenticationStarted)
-            lockViewModel.dispatch(LockIntent.ExpectExternalActivity)
             auth.authenticate("Desbloquear Portus", "Confirma que eres tú") { result ->
                 when (result) {
                     AuthResult.Success -> lockViewModel.dispatch(LockIntent.AuthenticationSucceeded)
@@ -199,11 +200,13 @@ fun PortusAppRoot(
         if (auth == null || !auth.isAvailable()) {
             if (!enable) settingsViewModel.dispatch(SettingsIntent.SetAppLock(false)) else showMessage(UiMessage.DeviceAuthUnavailable)
         } else {
+            // Older phones ask for the PIN in an activity of its own.
             lockViewModel.dispatch(LockIntent.ExpectExternalActivity)
             auth.authenticate(
                 title = if (enable) "Activar bloqueo" else "Desactivar bloqueo",
                 subtitle = "Confirma con tu huella, rostro o PIN",
             ) { result ->
+                lockViewModel.dispatch(LockIntent.ExternalActivityOver)
                 if (result == AuthResult.Success) settingsViewModel.dispatch(SettingsIntent.SetAppLock(enable))
             }
         }
@@ -291,8 +294,9 @@ fun PortusAppRoot(
             when (effect) {
                 is ViewerEffect.OpenLocalFile -> openExternally(effect.absolutePath, effect.fileName, effect.mimeType)
                 is ViewerEffect.ShareLocalFile -> {
-                    lockViewModel.dispatch(LockIntent.ExpectExternalActivity)
-                    if (!platform.shareLocalFile(effect.absolutePath, effect.fileName, effect.mimeType)) {
+                    if (platform.shareLocalFile(effect.absolutePath, effect.fileName, effect.mimeType)) {
+                        lockViewModel.dispatch(LockIntent.ExpectExternalActivity)
+                    } else {
                         showMessage(UiMessage.NoViewerApp(effect.fileName))
                     }
                 }
