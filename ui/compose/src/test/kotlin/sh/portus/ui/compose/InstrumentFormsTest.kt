@@ -288,7 +288,7 @@ class InstrumentFormsTest {
                 PortusSheetBody {
                     HostPickerContent(
                         hosts = listOf(
-                            HostPickUi("pc", "PC", "ferox@feroxmain.duckdns.org:2222", "emerald", isConnected = true),
+                            HostPickUi("pc", "PC", "ferox@servidor1.example.org:2222", "emerald", isConnected = true),
                             HostPickUi("nas", "NAS", "admin@10.8.0.4:22", "sky", isConnected = false),
                         ),
                         onIntent = {},
