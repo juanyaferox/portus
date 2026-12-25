@@ -781,8 +781,33 @@ class FakeLocalSourceGateway : LocalSourceGateway {
     var mostOpenAtOnce: Int = 0
         private set
 
-    fun add(ref: String, displayName: String, bytes: ByteArray) {
+    private val shared = HashSet<String>()
+    private var appLeft = false
+
+    /** What stays readable once the app is left ([leaveApp]). */
+    val kept: MutableSet<String> = LinkedHashSet()
+
+    /** [isShared]: it came from another app's share, so its access can not be kept. */
+    fun add(ref: String, displayName: String, bytes: ByteArray, isShared: Boolean = false) {
         files[ref] = displayName to bytes
+        if (isShared) shared += ref
+    }
+
+    /** The app is closed: whatever was not kept, or is not open already, can no longer be read. */
+    fun leaveApp() {
+        appLeft = true
+        files.keys.retainAll { ref -> kept.any { ref == it || ref.startsWith("$it/") } }
+        folders.keys.retainAll(kept)
+    }
+
+    override suspend fun keepAccess(ref: String): Boolean {
+        if (ref !in shared) kept += ref
+        return ref in kept
+    }
+
+    override suspend fun releaseAccess(ref: String) {
+        kept.remove(ref)
+        if (appLeft) leaveApp()
     }
 
     /** A picked folder: [contents] maps each file's path inside it to its bytes; [emptyFolders] adds bare subfolders. */

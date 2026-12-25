@@ -2,8 +2,10 @@ package sh.portus.adapter.local.files
 
 import android.content.ContentResolver
 import android.content.Context
+import android.content.Intent
 import android.database.Cursor
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
@@ -47,11 +49,12 @@ fun Uri.isContentOfAnotherApp(context: Context): Boolean {
 /**
  * Resolves the `content://` references of other apps (SAF picker, share sheet) for uploads.
  *
- * Sources are opened eagerly: Android checks URI grants only when a descriptor is opened, so keeping
- * it open lets the upload finish even after the granting Activity is gone.
+ * Android lets them be read only while the Activity that received them lives, unless a descriptor is
+ * open already or, for what was picked, the permission is persisted ([keepAccess]).
  */
 class AndroidLocalSourceGateway(
     private val context: Context,
+    private val maxKept: Int = MAX_PERSISTED_PERMISSIONS,
 ) : LocalSourceGateway {
 
     private val resolver: ContentResolver = context.applicationContext.contentResolver
@@ -89,6 +92,35 @@ class AndroidLocalSourceGateway(
             // A revoked grant (SecurityException) or a vanished file read the same to the user.
             DomainResult.err(SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE, displayNameOf(uri)))
         }
+    }
+
+    /** The persisted permissions in use. The queue does not outlive the app, so those of an earlier run are let go first. */
+    private val kept: MutableSet<String> by lazy {
+        resolver.persistedUriPermissions.map { it.uri }.forEach(::forget)
+        HashSet()
+    }
+
+    override suspend fun keepAccess(ref: String): Boolean = withContext(Dispatchers.IO) {
+        synchronized(this@AndroidLocalSourceGateway) {
+            // One more than the system keeps, and it would silently drop the oldest.
+            if (ref !in kept && kept.size < maxKept) {
+                // Refused for a share: only what a picker returned can be persisted.
+                runCatching { resolver.takePersistableUriPermission(ref.toUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                    .onSuccess { kept += ref }
+            }
+            ref in kept
+        }
+    }
+
+    override suspend fun releaseAccess(ref: String): Unit = withContext(Dispatchers.IO) {
+        synchronized(this@AndroidLocalSourceGateway) {
+            if (kept.remove(ref)) forget(ref.toUri())
+        }
+    }
+
+    private fun forget(uri: Uri) {
+        // It throws when the permission is gone already (the document was deleted).
+        runCatching { resolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
     }
 
     override suspend fun folderName(folderRef: String): String? = withContext(Dispatchers.IO) {
@@ -191,6 +223,9 @@ class AndroidLocalSourceGateway(
     private fun Cursor.text(column: String): String? = getColumnIndex(column).takeIf { it >= 0 && !isNull(it) }?.let(::getString)
 
     private companion object {
+        /** The most the system persists for one app: UriGrantsManagerService.MAX_PERSISTED_URI_GRANTS. */
+        val MAX_PERSISTED_PERMISSIONS = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) 512 else 128
+
         val CHILD_COLUMNS = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE)
     }
 }

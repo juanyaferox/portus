@@ -9,6 +9,7 @@ import sh.portus.domain.model.CellDensity
 import sh.portus.domain.model.ConcurrentTransfers
 import sh.portus.domain.model.ConnectionTarget
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.GridColumns
 import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostId
@@ -17,6 +18,7 @@ import sh.portus.domain.model.HostProfile
 import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.LastSession
 import sh.portus.domain.model.LastSessionState
+import sh.portus.domain.model.LocalSourceInfo
 import sh.portus.domain.model.LockGracePeriod
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemoteNode
@@ -35,6 +37,7 @@ import sh.portus.domain.port.outbound.HostKeyVerifier
 import sh.portus.domain.port.outbound.HostRepository
 import sh.portus.domain.port.outbound.KnownHostRepository
 import sh.portus.domain.port.outbound.LastSessionStore
+import sh.portus.domain.port.outbound.LocalSourceGateway
 import sh.portus.domain.port.outbound.PreferencesRepository
 import sh.portus.domain.port.outbound.SecretVault
 import sh.portus.domain.port.outbound.SftpEngine
@@ -299,6 +302,19 @@ object SecretVaultContractSuite {
 
         vault.delete(key)
         contractCheck(vault.retrieve(key) == null) { "Deleted secret must return null" }
+    }
+}
+
+object LocalSourceGatewayContractSuite {
+    /** [picked] is a file its user just picked; [goneRef] one that was picked and deleted since. */
+    suspend fun verifyAll(gateway: LocalSourceGateway, picked: LocalSourceInfo, goneRef: String) {
+        val gone = gateway.open(goneRef).errorOrNull() as? SftpError.Failed
+        contractCheck(gone?.reason == FailureReason.LOCAL_FILE_UNREADABLE) { "A gone file must not open, got $gone" }
+
+        contractCheck(gateway.keepAccess(picked.ref)) { "The access to a picked file can be kept" }
+        contractCheck(gateway.keepAccess(picked.ref)) { "Keeping it again changes nothing" }
+        gateway.releaseAccess(picked.ref)
+        gateway.releaseAccess(picked.ref)
     }
 }
 

@@ -3,6 +3,7 @@ package sh.portus.adapter.local.files
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
 import android.content.pm.ProviderInfo
 import android.database.Cursor
 import android.database.MatrixCursor
@@ -13,6 +14,7 @@ import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -22,7 +24,9 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import sh.portus.domain.contract.LocalSourceGatewayContractSuite
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.LocalSourceInfo
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -116,5 +120,33 @@ class ContentOfOtherAppsTest {
 
         assertEquals(emptyList<Any>(), gateway.describe(refs))
         refs.forEach { ref -> assertTrue(ref, gateway.open(ref) is DomainResult.Failure) }
+    }
+
+    @Test
+    fun theGatewayKeepsItsContractWithAnotherAppsFiles() = runTest {
+        temp.newFile("foto.jpg").writeBytes(ByteArray(10))
+        LocalSourceGatewayContractSuite.verifyAll(
+            gateway,
+            picked = LocalSourceInfo("content://com.example.gallery/foto.jpg", "foto.jpg", 10L, "image/jpeg"),
+            goneRef = "content://com.example.gallery/borrada.jpg",
+        )
+    }
+
+    private fun persisted() = context.contentResolver.persistedUriPermissions.map { it.uri.toString() }.toSet()
+
+    @Test
+    fun permissionsArePersistedWhileInUseAndNeverMoreThanTheSystemKeeps() = runTest {
+        val (one, two, three) = (1..3).map { "content://com.example.gallery/$it" }
+        context.contentResolver.takePersistableUriPermission(Uri.parse("content://com.example.gallery/old"), FLAG_GRANT_READ_URI_PERMISSION)
+        val gateway = AndroidLocalSourceGateway(context, maxKept = 2)
+
+        assertTrue(gateway.keepAccess(one) && gateway.keepAccess(two))
+        assertEquals("the one an earlier run left behind is let go", setOf(one, two), persisted())
+        assertFalse(gateway.keepAccess(three))
+        assertEquals("the system would have dropped the first", setOf(one, two), persisted())
+
+        gateway.releaseAccess(one)
+        assertTrue(gateway.keepAccess(three))
+        assertEquals(setOf(two, three), persisted())
     }
 }
