@@ -1,0 +1,279 @@
+package sh.portus.presentation
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import sh.portus.domain.contract.FakeBookmarkRepository
+import sh.portus.domain.contract.FakeClock
+import sh.portus.domain.contract.FakeHostRepository
+import sh.portus.domain.contract.FakeKnownHostRepository
+import sh.portus.domain.contract.FakeLastSessionStore
+import sh.portus.domain.contract.FakeLocalFileGateway
+import sh.portus.domain.contract.FakePreferencesRepository
+import sh.portus.domain.contract.FakeRemoteFileSystem
+import sh.portus.domain.contract.FakeSecretVault
+import sh.portus.domain.contract.FakeSftpEngine
+import sh.portus.domain.contract.FakeSftpSession
+import sh.portus.domain.contract.SequentialIdGenerator
+import sh.portus.domain.contract.TestDispatcherProvider
+import sh.portus.domain.model.ConnectionTarget
+import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.HostId
+import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.ResolvedCredentials
+import sh.portus.domain.port.inbound.AuthInput
+import sh.portus.domain.port.inbound.SaveHostRequest
+import sh.portus.domain.port.outbound.HostKeyVerifier
+import sh.portus.domain.port.outbound.SftpEngine
+import sh.portus.domain.service.BrowseRemoteService
+import sh.portus.domain.service.ManageHostsService
+import sh.portus.domain.service.ManagePreferencesService
+import sh.portus.domain.service.ManageSessionsService
+import sh.portus.domain.service.MutateRemoteNodeService
+import sh.portus.domain.service.SessionCoordinator
+import sh.portus.domain.service.TransferRemoteFileService
+import sh.portus.presentation.browser.BrowserEffect
+import sh.portus.presentation.browser.BrowserIntent
+import sh.portus.presentation.browser.BrowserState
+import sh.portus.presentation.browser.BrowserStore
+import sh.portus.presentation.browser.ClipboardMode
+import sh.portus.presentation.common.ErrorKind
+import sh.portus.presentation.common.UiMessage
+
+/** What the explorer shows, and acts on, always belongs to the server and the folder it says. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class BrowserPlaceTest {
+
+    /** A saved server with files of its own; its session starts in /srv. */
+    private class Server(val name: String, val address: String) {
+        val fs = FakeRemoteFileSystem()
+        val engine = FakeSftpEngine(expectedPassword = "pw", sessionFactory = { FakeSftpSession(RemotePath.of("/srv"), fs = fs) })
+        var id = HostId("unset")
+
+        /** Files, and folders if they end in «/». */
+        fun put(vararg paths: String) = paths.forEach { path ->
+            val item = RemotePath.of(path)
+            if (path.endsWith("/")) fs.nodes[item] = FakeSftpSession.dirNode(item) else fs.putFile(item, path.toByteArray())
+        }
+    }
+
+    private class Harness(testScope: TestScope) {
+        val alfa = Server("alfa", "192.0.2.1")
+        val beta = Server("beta", "192.0.2.2")
+        val dispatcher = StandardTestDispatcher(testScope.testScheduler)
+        val dispatchers = TestDispatcherProvider(dispatcher)
+        val scope = TestScope(dispatcher)
+        val bookmarks = FakeBookmarkRepository()
+        val hosts = FakeHostRepository(bookmarks)
+        val knownHosts = FakeKnownHostRepository()
+        val vault = FakeSecretVault()
+        val engine = object : SftpEngine {
+            override suspend fun connect(target: ConnectionTarget, credentials: ResolvedCredentials, hostKeyVerifier: HostKeyVerifier) =
+                listOf(alfa, beta).first { it.address == target.address.host }.engine.connect(target, credentials, hostKeyVerifier)
+        }
+        val coordinator = SessionCoordinator(engine, hosts, knownHosts, vault, FakeClock(), dispatchers, FakeLastSessionStore())
+        val manageHosts = ManageHostsService(hosts, bookmarks, vault, coordinator, SequentialIdGenerator())
+        val manageSessions = ManageSessionsService(coordinator)
+        val transfers = TransferRemoteFileService(
+            coordinator = coordinator,
+            localFileGateway = FakeLocalFileGateway(),
+            clock = FakeClock(),
+            idGenerator = SequentialIdGenerator("tx"),
+            dispatchers = dispatchers,
+            managerScope = scope,
+        )
+        val browser = BrowserStore(
+            manageSessions, manageHosts, BrowseRemoteService(coordinator), MutateRemoteNodeService(coordinator, hosts, transfers.tasks),
+            transfers, ManagePreferencesService(FakePreferencesRepository(), knownHosts), scope,
+        )
+        val messages = mutableListOf<UiMessage>()
+        val state get() = browser.state.value
+
+        init {
+            scope.launch { browser.effects.collect { if (it is BrowserEffect.ShowMessage) messages += it.message } }
+        }
+
+        /** Connects [server], which becomes the open tab, looking at /srv. */
+        suspend fun open(server: Server) {
+            server.id = (manageHosts.saveHost(
+                SaveHostRequest(name = server.name, host = server.address, username = "demo", auth = AuthInput.Password("pw"), initialPath = "/srv"),
+            ) as DomainResult.Success).value.id
+            knownHosts.trust(KnownHost(server.address, 22, server.engine.serverFingerprint, 1L))
+            manageSessions.connect(server.id)
+            scope.advanceUntilIdle()
+            send(BrowserIntent.ActivateHost(server.id.value))
+        }
+
+        fun send(vararg intents: BrowserIntent) = intents.forEach {
+            browser.dispatch(it)
+            scope.advanceUntilIdle()
+        }
+
+        suspend fun close(server: Server) {
+            manageSessions.disconnect(server.id)
+            scope.advanceUntilIdle()
+        }
+
+        fun shown() = state.items.map { it.fullName }
+        fun close() = scope.cancel()
+    }
+
+    /** The server, its folder and what is listed of it, as the screen tells them. */
+    private fun BrowserState.place() = "$activeHostName:$currentPath ${items.map { it.fullName }}"
+
+    private fun browse(block: suspend (Harness) -> Unit) = runTest {
+        val h = Harness(this)
+        try {
+            block(h)
+        } finally {
+            h.close()
+        }
+    }
+
+    /** Both servers open, alfa's tab on top, each with a file of the same name in /srv. */
+    private suspend fun Harness.openBoth() {
+        alfa.put("/srv/", "/srv/a.txt", "/srv/www/", "/srv/www/index.html")
+        beta.put("/srv/", "/srv/a.txt", "/srv/b.txt")
+        open(beta)
+        open(alfa)
+    }
+
+    @Test
+    fun `Closing the tab where something is selected selects nothing on the server that takes its place`() = browse { h ->
+        h.openBoth()
+        h.send(
+            BrowserIntent.LongPressItem("/srv/a.txt"),
+            BrowserIntent.OpenDeleteConfirm(listOf("/srv/a.txt")),
+        )
+
+        h.close(h.alfa)
+
+        assertEquals("beta:/srv [a.txt, b.txt]", h.state.place())
+        assertFalse(h.state.selectionMode)
+        assertEquals(emptySet<String>(), h.state.selectedPaths)
+        assertTrue(h.state.items.none { it.isSelected })
+        assertNull(h.state.dialog)
+    }
+
+    @Test
+    fun `Another tab shows its own folder at once, and never what the last one listed`() = browse { h ->
+        h.openBoth()
+        h.send(BrowserIntent.ClickItem("/srv/www"))
+        val answer = CompletableDeferred<Unit>()
+        h.beta.fs.listGate = { answer.await() }
+
+        h.send(BrowserIntent.ActivateHost(h.beta.id.value))
+        assertEquals("beta:/srv []", h.state.place())
+        assertEquals(listOf("/", "srv"), h.state.breadcrumbs.map { it.label })
+        assertTrue(h.state.isLoading)
+
+        answer.complete(Unit)
+        h.scope.advanceUntilIdle()
+        assertEquals("beta:/srv [a.txt, b.txt]", h.state.place())
+    }
+
+    @Test
+    fun `A tab whose folder can not be opened says so in its own folder`() = browse { h ->
+        h.openBoth()
+        h.send(BrowserIntent.ClickItem("/srv/www"))
+        h.beta.fs.nodes.remove(RemotePath.of("/srv"))
+
+        h.send(BrowserIntent.ActivateHost(h.beta.id.value))
+
+        assertEquals("beta:/srv []", h.state.place())
+        assertEquals(UiMessage.ConnectionError(ErrorKind.NOT_FOUND, "srv"), h.state.errorMessage)
+
+        h.send(BrowserIntent.NavigateUp)
+        assertEquals("beta:/ []", h.state.place())
+        assertFalse(h.state.canNavigateBack, "a folder that never opened is no step back")
+    }
+
+    @Test
+    fun `A listing that arrives after moving to a tab without connection is not shown there`() = browse { h ->
+        h.openBoth()
+        h.beta.engine.reachable = false
+        h.beta.engine.lastSession!!.close()
+        h.manageSessions.checkSessions(roundTrip = false)
+        val answer = CompletableDeferred<Unit>()
+        h.alfa.fs.listGate = { answer.await() }
+
+        h.send(BrowserIntent.Refresh, BrowserIntent.ActivateHost(h.beta.id.value))
+        answer.complete(Unit)
+        h.scope.advanceUntilIdle()
+
+        assertEquals("beta:/srv []", h.state.place())
+        assertFalse(h.state.isLoading)
+    }
+
+    @Test
+    fun `Closing the last tab leaves nothing of its server behind`() = browse { h ->
+        h.scope.advanceUntilIdle()
+        val before = h.state
+        h.alfa.put("/srv/", "/srv/a.txt", "/srv/www/", "/srv/www/a.txt")
+        h.open(h.alfa)
+        h.send(
+            BrowserIntent.StageClipboard(listOf("/srv/a.txt"), ClipboardMode.COPY),
+            BrowserIntent.ClickItem("/srv/www"),
+            BrowserIntent.OpenPasteSheet,
+            BrowserIntent.PasteClipboard,
+            BrowserIntent.NavigateToPath("/srv/missing"),
+            BrowserIntent.ToggleSearch,
+            BrowserIntent.UpdateSearchQuery("a"),
+            BrowserIntent.OpenAddBar,
+            BrowserIntent.OpenRename("/srv/www/a.txt"),
+            BrowserIntent.OpenChmodBatch(listOf("/srv/www/a.txt")),
+            BrowserIntent.OpenBookmarks,
+            BrowserIntent.OpenHostPicker,
+        )
+        assertNotNull(h.state.clipboard)
+        assertNotNull(h.state.pasteConflict)
+        assertNotNull(h.state.errorMessage)
+        assertNotNull(h.state.dialog)
+        assertNotNull(h.state.hostPicker)
+
+        h.close(h.alfa)
+
+        assertEquals(before, h.state)
+    }
+
+    @Test
+    fun `What was copied goes with its server, and stays while only another one closes`() = browse { h ->
+        h.openBoth()
+        h.send(BrowserIntent.StageClipboard(listOf("/srv/a.txt"), ClipboardMode.COPY), BrowserIntent.ActivateHost(h.beta.id.value))
+        assertNotNull(h.state.clipboard, "waits for its server's tab")
+
+        h.close(h.alfa)
+        assertNull(h.state.clipboard)
+
+        h.open(h.alfa)
+        h.send(BrowserIntent.StageClipboard(listOf("/srv/a.txt"), ClipboardMode.COPY))
+        h.close(h.beta)
+        assertNotNull(h.state.clipboard)
+    }
+
+    @Test
+    fun `A server closed and connected again starts without steps back`() = browse { h ->
+        h.openBoth()
+        h.send(BrowserIntent.ClickItem("/srv/www"))
+        assertTrue(h.state.canNavigateBack)
+
+        h.close(h.alfa)
+        h.manageSessions.connect(h.alfa.id)
+        h.send(BrowserIntent.ActivateHost(h.alfa.id.value))
+
+        assertEquals("alfa:/srv [www, a.txt]", h.state.place())
+        assertFalse(h.state.canNavigateBack)
+    }
+}

@@ -89,6 +89,9 @@ class BrowserStore(
     private var loadJob: Job? = null
     private var loadingPath: RemotePath? = null
 
+    /** Whether the folder on screen was ever listed: one that never opened is no step to go back to. */
+    private var folderOpened = false
+
     /** What the user confirmed deleting and the server is still at: already out of the listing. */
     private val deleting = HashSet<Pair<HostId, RemotePath>>()
     private var lastLoadedSessionKey: Pair<String, Boolean>? = null
@@ -199,47 +202,24 @@ class BrowserStore(
                 val currentKey = nextActive?.let { it to isNowConnected }
                 val shouldLoad = nextActive != null && isNowConnected && currentKey != lastLoadedSessionKey
 
+                if (nextActive != previousActive) showHost(activeInfo)
+                historyByHost.keys.retainAll { HostId(it) in sessions }
                 _state.update {
-                    val path = activeInfo?.currentPath?.value ?: it.currentPath
-                    val defPath = activeInfo?.defaultPath?.value ?: it.defaultPath
                     it.copy(
                         tabs = tabs,
-                        activeHostId = nextActive,
-                        currentPath = path,
-                        defaultPath = defPath,
+                        defaultPath = activeInfo?.defaultPath?.value ?: it.defaultPath,
                         canNavigateBack = computeCanNavigateBack(nextActive),
+                        // What was copied can only be pasted on its server.
+                        clipboard = it.clipboard?.takeIf { clip -> clip.hostId in sessions },
                         hostPicker = it.hostPicker?.let { buildHostPicker(connectedIds) },
                         link = link,
                     )
                 }
 
-                if (nextActive == null) {
-                    lastLoadedSessionKey = null
-                    historyByHost.clear()
-                    rawNodes = emptyList()
-                    thumbnails?.cancelPending()
-                    _state.update {
-                        it.copy(
-                            items = emptyList(),
-                            breadcrumbs = emptyList(),
-                            totalCount = 0,
-                            hiddenCount = 0,
-                            canNavigateBack = false,
-                            selectionMode = false,
-                            selectedPaths = emptySet(),
-                            bookmarksSheet = null,
-                        )
-                    }
-                } else if (link != SessionLinkUi.Connected) {
-                    // The explorer hears of the drop: what it listed before is gone, not shown as current.
-                    lastLoadedSessionKey = currentKey
-                    dropListing()
-                } else if (shouldLoad) {
-                    lastLoadedSessionKey = currentKey
-                    loadDirectory(HostId(nextActive), activeInfo.currentPath, isRefresh = false)
-                } else {
-                    lastLoadedSessionKey = currentKey
-                }
+                lastLoadedSessionKey = currentKey
+                // The explorer hears of a drop too: what it listed before is gone, not shown as current.
+                if (nextActive == previousActive && (link != SessionLinkUi.Connected || shouldLoad)) dropListing(activeInfo)
+                if (shouldLoad) loadDirectory(HostId(nextActive), activeInfo.currentPath, isRefresh = false)
             }
         }
     }
@@ -420,28 +400,43 @@ class BrowserStore(
     private fun activateHost(hostId: String) {
         val sessions = manageSessions.observeSessions().value
         val target = sessions[HostId(hostId)] ?: return
-        val link = linkOf(target)
+        if (hostId == _state.value.activeHostId) {
+            if (target.currentPath != RemotePath.of(_state.value.currentPath) || !folderOpened) {
+                navigateTo(target.currentPath, pushHistory = true)
+            }
+            return
+        }
+        showHost(target)
         _state.update { current ->
             current.copy(
-                activeHostId = hostId,
-                defaultPath = target.defaultPath.value,
                 tabs = current.tabs.map { it.copy(isActive = it.hostId == hostId) },
                 canNavigateBack = computeCanNavigateBack(hostId),
-                selectionMode = false,
-                selectedPaths = emptySet(),
-                inspector = null,
-                dialog = null,
-                hostPicker = null,
-                bookmarksSheet = null,
-                link = link,
             )
         }
-        lastLoadedSessionKey = hostId to (link == SessionLinkUi.Connected)
         // A tab without a connection shows that (and offers to reconnect) instead of trying by itself.
-        if (link == SessionLinkUi.Connected) {
-            loadDirectory(HostId(hostId), target.currentPath, isRefresh = false)
-        } else {
-            dropListing()
+        val connected = target.status is SessionStatus.Connected
+        lastLoadedSessionKey = hostId to connected
+        if (connected) loadDirectory(HostId(hostId), target.currentPath, isRefresh = false)
+    }
+
+    /** Puts [info]'s server on screen, or none. Nothing of the one there until now stays: listing, search or questions. */
+    private fun showHost(info: ActiveSessionInfo?) {
+        loadJob?.cancel()
+        dropListing(info)
+        pendingPaste = null
+        _state.update {
+            it.copy(
+                activeHostId = info?.hostId?.value,
+                defaultPath = info?.defaultPath?.value ?: "/",
+                link = linkOf(info),
+                searchOpen = false,
+                searchQuery = "",
+                addBarOpen = false,
+                pasteSheetOpen = false,
+                pasteConflict = null,
+                dialog = null,
+                hostPicker = null,
+            )
         }
     }
 
@@ -452,14 +447,19 @@ class BrowserStore(
         SessionStatus.Connected, null -> SessionLinkUi.Connected
     }
 
-    /** Forgets the folder on screen: its server is not connected, so it can not be shown as current. */
-    private fun dropListing() {
+    /** Forgets the folder on screen: the explorer is where [info]'s session is, with nothing listed there yet. */
+    private fun dropListing(info: ActiveSessionInfo?) {
+        loadJob?.cancel()
+        loadingPath = null
         rawNodes = emptyList()
+        folderOpened = false
         thumbnails?.cancelPending()
+        val connected = info?.status is SessionStatus.Connected
         _state.update {
             it.copy(
+                currentPath = info?.currentPath?.value ?: "/",
+                breadcrumbs = if (connected) breadcrumbsOf(info.currentPath) else emptyList(),
                 items = emptyList(),
-                breadcrumbs = emptyList(),
                 totalCount = 0,
                 hiddenCount = 0,
                 selectionMode = false,
@@ -489,7 +489,6 @@ class BrowserStore(
     private fun disconnectNow(hostId: String) {
         scope.launch {
             val hostName = _state.value.tabs.find { it.hostId == hostId }?.hostName ?: hostId
-            historyByHost.remove(hostId)
             manageSessions.disconnect(HostId(hostId))
             _effects.emit(BrowserEffect.ShowMessage(UiMessage.Disconnected(hostName)))
             if (manageSessions.observeSessions().value.isEmpty()) {
@@ -547,7 +546,7 @@ class BrowserStore(
     private fun navigateTo(path: RemotePath, pushHistory: Boolean) {
         if (!_state.value.canBrowse) return
         val hostId = _state.value.activeHostId ?: return
-        val cameFrom = RemotePath.of(_state.value.currentPath).takeIf { pushHistory }
+        val cameFrom = RemotePath.of(_state.value.currentPath).takeIf { pushHistory && folderOpened }
         _state.update {
             it.copy(
                 selectionMode = false,
@@ -602,31 +601,25 @@ class BrowserStore(
     private fun loadDirectory(hostId: HostId, path: RemotePath, isRefresh: Boolean, cameFrom: RemotePath? = null) {
         loadJob?.cancel()
         loadingPath = path
+        _state.update {
+            it.copy(
+                isLoading = !isRefresh,
+                isRefreshing = isRefresh,
+                errorMessage = null,
+            )
+        }
         loadJob = scope.launch {
-            _state.update {
-                it.copy(
-                    isLoading = !isRefresh,
-                    isRefreshing = isRefresh,
-                    errorMessage = null,
-                )
-            }
             when (val res = browseRemote.listDirectory(hostId, path)) {
                 is DomainResult.Success -> {
                     rawNodes = res.value.nodes
+                    folderOpened = true
                     val resolved = res.value.resolvedPath
                     if (cameFrom != null && cameFrom != resolved) recordVisit(hostId.value, cameFrom)
-                    val segments = resolved.segments()
                     _state.update {
                         it.copy(
                             currentPath = resolved.value,
                             canNavigateBack = computeCanNavigateBack(hostId.value),
-                            breadcrumbs = segments.mapIndexed { idx, seg ->
-                                BreadcrumbSegmentUi(
-                                    label = seg.label,
-                                    fullPath = seg.fullPath.value,
-                                    isCurrent = idx == segments.lastIndex,
-                                )
-                            },
+                            breadcrumbs = breadcrumbsOf(resolved),
                             isLoading = false,
                             isRefreshing = false,
                             errorMessage = null,
@@ -1159,6 +1152,13 @@ private class PendingPaste(val clip: ClipboardUi, val destDir: RemotePath, confl
     val replaceable: Set<RemotePath> = run {
         val folders = clip.sources.filterIndexedTo(HashSet()) { i, _ -> clip.items[i].isDirectory }
         conflicts.filterNot { it.existing.isNavigableDirectory || it.source in folders }.mapTo(HashSet()) { it.source }
+    }
+}
+
+private fun breadcrumbsOf(path: RemotePath): List<BreadcrumbSegmentUi> {
+    val segments = path.segments()
+    return segments.mapIndexed { idx, seg ->
+        BreadcrumbSegmentUi(label = seg.label, fullPath = seg.fullPath.value, isCurrent = idx == segments.lastIndex)
     }
 }
 
