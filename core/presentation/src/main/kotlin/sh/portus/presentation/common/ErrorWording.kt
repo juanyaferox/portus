@@ -69,6 +69,9 @@ private fun ErrorKind.wording(): Wording = when (this) {
         "La passphrase de la clave falta o no es correcta."
     }
     ErrorKind.INCOMPLETE_HOST -> Wording("Faltan datos del servidor") { "Faltan datos del servidor. Revisa el formulario." }
+    ErrorKind.SERVER_TIMED_OUT -> Wording("El servidor no respondió a tiempo") {
+        "El servidor tardó demasiado en responder. Vuelve a intentarlo."
+    }
     ErrorKind.UNKNOWN -> Wording("Algo falló: reintenta") { "Algo falló en el servidor. Vuelve a intentarlo." }
 }
 

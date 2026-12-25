@@ -9,6 +9,8 @@ import kotlinx.coroutines.launch
 internal data class LinkPatience(
     /** For the network to take what is being written while nothing arrives either: the link is dead. */
     val stuckWriteMillis: Long = 45_000L,
+    /** For a browse/file-management operation to show any progress before being cut off. */
+    val browseIdleMillis: Long = 30_000L,
 )
 
 /**

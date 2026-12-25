@@ -101,6 +101,9 @@ enum class FailureReason {
 
     /** The server form reached the domain with fields missing or an invalid port. */
     INCOMPLETE_HOST,
+
+    /** The server stopped answering an operation while the session stayed open. */
+    SERVER_TIMED_OUT,
 }
 
 /** Why the phone could not write a file: it is full, or anything else. */

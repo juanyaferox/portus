@@ -315,9 +315,16 @@ class SessionCoordinator(
     /** Whether [session] answers a request within [timeoutMillis]; any reply but a dropped link counts. */
     private suspend fun answers(session: SftpSession, timeoutMillis: Long): Boolean {
         val reply = probeScope.async { session.realPath(RemotePath.ROOT) }
-        val result = withTimeoutOrNull(timeoutMillis) { reply.await() } ?: return false
-        val dropped = result is DomainResult.Failure && result.error is SftpError.Disconnected
-        return !dropped && session.isAlive
+        val result = withTimeoutOrNull(timeoutMillis) { reply.await() } ?: run {
+            reply.cancel()
+            return false
+        }
+        val unresponsive = result is DomainResult.Failure && (
+            result.error is SftpError.Disconnected ||
+                result.error is SftpError.Unreachable ||
+                (result.error as? SftpError.Failed)?.reason == FailureReason.SERVER_TIMED_OUT
+            )
+        return !unresponsive && session.isAlive
     }
 
     /** The server that entering the app brings back by itself; see [ManageSessionsUseCase.sessionToResume]. */

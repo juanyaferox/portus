@@ -17,8 +17,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import sh.portus.domain.model.ByteSpan
 import sh.portus.domain.model.ConnectionTarget
@@ -124,7 +122,7 @@ class JschSftpEngine internal constructor(
                 },
             )
 
-            DomainResult.ok(JschSftpSession(link, channel, transferPool, telemetry))
+            DomainResult.ok(JschSftpSession(link, channel, transferPool, timeoutMs, patience, telemetry))
         } catch (ce: CancellationException) {
             link?.cut()
             throw ce
@@ -316,13 +314,27 @@ class JschSftpEngine internal constructor(
 
 internal class JschSftpSession(
     private val link: SshLink,
-    private val channel: ChannelSftp,
+    initialChannel: ChannelSftp,
     private val transferPool: TransferSessionPool,
+    openTimeoutMs: Int = 10_000,
+    patience: LinkPatience = LinkPatience(),
     private val telemetry: ((String) -> Unit)? = null,
 ) : SftpSession {
 
     private val session: Session = link.session
-    private val mutex = Mutex()
+    private val browseChannels = BrowseChannels(
+        session = session,
+        initialChannel = initialChannel,
+        openTimeoutMs = openTimeoutMs,
+        patience = patience,
+        isReusableFailure = { t ->
+            t is ExpectedFailure ||
+                (t is SftpException &&
+                    t.id != ChannelSftp.SSH_FX_CONNECTION_LOST &&
+                    t.id != ChannelSftp.SSH_FX_NO_CONNECTION &&
+                    !isConnectionDropMessage(t.message.orEmpty()))
+        },
+    )
     private val fastDownloader = FastSftpDownloader(
         primarySession = session,
         sessionPool = transferPool,
@@ -337,7 +349,7 @@ internal class JschSftpSession(
     )
 
     override val isAlive: Boolean
-        get() = session.isConnected && channel.isConnected
+        get() = !browseChannels.isClosed && session.isConnected
 
     override val serverShell: ServerShellOps = JschServerShell(session)
 
@@ -500,16 +512,16 @@ internal class JschSftpSession(
     }
 
     override suspend fun listDirectory(path: RemotePath): DomainResult<List<RemoteNode>, SftpError> = execute(path) {
-        val entries = channel.ls(path.value)
+        val entries = lsEntries(path.value)
         // JSch answers `ls` of a plain file with that file alone (it globs the parent folder for its
         // name), which would read as a folder holding itself. Only that shape costs an extra stat.
-        val single = entries.singleOrNull() as? ChannelSftp.LsEntry
+        val single = entries.singleOrNull()
         if (single != null && single.filename == path.name && !channel.stat(path.value).isDir) {
             throw ExpectedFailure(SftpError.NotADirectory(path))
         }
         val result = ArrayList<RemoteNode>(entries.size)
-        for (raw in entries) {
-            val entry = raw as? ChannelSftp.LsEntry ?: continue
+        for (entry in entries) {
+            if (isAborted) throw IOException("Operación cancelada")
             val name = entry.filename
             if (name == "." || name == "..") continue
             val attrs = entry.attrs
@@ -520,8 +532,10 @@ internal class JschSftpSession(
 
             val node: RemoteNode = when {
                 attrs.isLink -> {
+                    touch()
                     val linkTarget = runCatching { channel.readlink(childPath.value) }.getOrDefault("")
                     val targetIsDir = runCatching { channel.stat(childPath.value).isDir }.getOrDefault(false)
+                    touch()
                     RemoteNode.Symlink(
                         name = name,
                         path = childPath,
@@ -641,53 +655,61 @@ internal class JschSftpSession(
         withContext(Dispatchers.IO) {
             transferPool.close()
             link.cut()
+            browseChannels.close()
         }
     }
 
-    private fun deleteRecursive(path: RemotePath, recursive: Boolean) {
+    private fun BrowseOp.deleteRecursive(path: RemotePath, recursive: Boolean) {
+        touch()
         val attrs = channel.lstat(path.value)
         if (!attrs.isDir || attrs.isLink) {
             channel.rm(path.value)
+            touch()
             return
         }
         if (recursive) {
-            val entries = channel.ls(path.value)
-            for (raw in entries) {
-                val entry = raw as? ChannelSftp.LsEntry ?: continue
+            val entries = lsEntries(path.value)
+            for (entry in entries) {
+                if (isAborted) throw IOException("Operación cancelada")
                 if (entry.filename == "." || entry.filename == "..") continue
                 deleteRecursive(path.resolve(entry.filename), recursive = true)
             }
         }
         channel.rmdir(path.value)
+        touch()
     }
 
-    private fun copyRecursive(from: RemotePath, to: RemotePath) {
+    private fun BrowseOp.copyRecursive(from: RemotePath, to: RemotePath) {
+        touch()
         val attrs = channel.lstat(from.value)
         if (attrs.isDir && !attrs.isLink) {
             channel.mkdir(to.value)
-            val entries = channel.ls(from.value)
-            for (raw in entries) {
-                val entry = raw as? ChannelSftp.LsEntry ?: continue
+            val entries = lsEntries(from.value)
+            for (entry in entries) {
+                if (isAborted) throw IOException("Operación cancelada")
                 if (entry.filename == "." || entry.filename == "..") continue
                 copyRecursive(from.resolve(entry.filename), to.resolve(entry.filename))
             }
             runCatching { channel.chmod(attrs.permissions and 0x1FF, to.value) }
         } else {
-            val writeChannel = (session.openChannel("sftp") as ChannelSftp).apply {
-                connect(10_000)
-            }
+            val writeChannel = (session.openChannel("sftp") as ChannelSftp).also { track(it) }
             try {
+                writeChannel.connect(10_000)
                 val buf = ByteArray(64 * 1024)
                 channel.get(from.value).use { input ->
                     writeChannel.put(to.value, ChannelSftp.OVERWRITE).use { output ->
-                        while (true) {
+                        while (!isAborted) {
                             val read = input.read(buf)
                             if (read <= 0) break
+                            touch()
                             output.write(buf, 0, read)
+                            touch()
                         }
                     }
                 }
+                if (isAborted) throw IOException("Operación cancelada")
             } finally {
+                untrack(writeChannel)
                 runCatching { writeChannel.disconnect() }
             }
             runCatching { channel.chmod(attrs.permissions and 0x1FF, to.value) }
@@ -696,30 +718,33 @@ internal class JschSftpSession(
 
     private suspend fun <T> execute(
         path: RemotePath?,
-        block: suspend () -> T,
-    ): DomainResult<T, SftpError> = withContext(Dispatchers.IO) {
-        if (!isAlive) return@withContext DomainResult.err(SftpError.Disconnected("Sesión SFTP desconectada"))
-        mutex.withLock {
-            try {
-                DomainResult.ok(block())
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: ExpectedFailure) {
-                DomainResult.err(e.error)
-            } catch (e: SftpException) {
-                DomainResult.err(mapSftpException(e, path))
-            } catch (e: JSchException) {
-                DomainResult.err(SftpError.Disconnected(e.message))
-            } catch (e: SocketException) {
-                DomainResult.err(SftpError.Disconnected(e.message))
-            } catch (e: IOException) {
-                DomainResult.err(
-                    if (!isAlive) SftpError.Disconnected(e.message)
-                    else SftpError.Unknown(e.message ?: "Error de E/S SFTP"),
-                )
-            } catch (t: Throwable) {
-                DomainResult.err(SftpError.Unknown(t.message ?: t::class.simpleName ?: "Error SFTP"))
-            }
+        block: BrowseOp.() -> T,
+    ): DomainResult<T, SftpError> {
+        if (!isAlive) return DomainResult.err(SftpError.Disconnected("Sesión SFTP desconectada"))
+        return try {
+            DomainResult.ok(browseChannels.run(block))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: ExpectedFailure) {
+            DomainResult.err(e.error)
+        } catch (e: BrowseTimeoutException) {
+            DomainResult.err(
+                if (!isAlive) SftpError.Disconnected(e.message)
+                else SftpError.Failed(FailureReason.SERVER_TIMED_OUT),
+            )
+        } catch (e: SftpException) {
+            DomainResult.err(mapSftpException(e, path))
+        } catch (e: JSchException) {
+            DomainResult.err(SftpError.Disconnected(e.message))
+        } catch (e: SocketException) {
+            DomainResult.err(SftpError.Disconnected(e.message))
+        } catch (e: IOException) {
+            DomainResult.err(
+                if (!isAlive) SftpError.Disconnected(e.message)
+                else SftpError.Unknown(e.message ?: "Error de E/S SFTP"),
+            )
+        } catch (t: Throwable) {
+            DomainResult.err(SftpError.Unknown(t.message ?: t::class.simpleName ?: "Error SFTP"))
         }
     }
 
