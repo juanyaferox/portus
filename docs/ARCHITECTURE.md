@@ -91,6 +91,7 @@ La mayor fuga de las apps Android es meter toda la lógica de pantalla dentro de
 `mwiede/jsch` no necesita Android. Mantener `:adapter-sftp-jsch` como módulo **JVM puro** permite:
 * Ejecutar tests de integración SFTP reales en segundos (sin emulador) usando un servidor SFTP embebido en tests.
 * Garantizar que el adaptador SFTP nunca toca `Context` ni APIs de Android.
+* Probar lo mismo que corre en el móvil. El JAR de JSch trae Ed25519 y X25519 en su parte *multi-release*, que Android ignora: allí JSch pasa a sus clases `bc.*`, que necesitan **BouncyCastle** (`bcprov`, sin registrarlo como proveedor). Los tests corren con `jdk.util.jar.enableMultiRelease=false` para ver esas mismas clases.
 * Mantener `SessionCoordinator` (pool multi-pestaña, reconexión *single-flight*, TOFU) dentro de **`:domain`**, dejando el adaptador SFTP reducido a protocolo puro + mapeo a `SftpError`.
 * Descargas y subidas usan *framing* SFTP v3 propio sobre `ChannelSubsystem` (`FastSftpDownloader` / `FastSftpUploader`):
   * Las peticiones van encadenadas (hasta 48 en vuelo) y las descargas reparten trabajo entre sesiones paralelas.

@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class JschHostKeysTest {
 
     private val hostKeys: List<KeyPair> = listOf(
+        KeyUtils.generateKeyPair("ssh-ed25519", 256),
         KeyUtils.generateKeyPair("ecdsa-sha2-nistp256", 256),
         KeyUtils.generateKeyPair("ssh-rsa", 2048),
     )
