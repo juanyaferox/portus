@@ -121,4 +121,19 @@ class ViewerScreenTest {
         val search = intents.filterIsInstance<ViewerIntent.UpdateSearch>().single()
         assertTrue("from ${search.fromLine}", search.fromLine in 290..300)
     }
+
+    @Test
+    fun backClosesTheSearchBeforeTheViewer() {
+        show(text("one line").copy(searchOpen = true))
+        fun back() {
+            compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+            compose.waitForIdle()
+        }
+        back()
+        assertEquals(listOf<ViewerIntent>(ViewerIntent.ToggleSearch), intents)
+        content = content.copy(searchOpen = false)
+        compose.waitForIdle()
+        back()
+        assertEquals(listOf(ViewerIntent.ToggleSearch, ViewerIntent.Close), intents)
+    }
 }

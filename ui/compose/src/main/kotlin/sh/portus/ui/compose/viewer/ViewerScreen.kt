@@ -98,8 +98,8 @@ fun ViewerScreen(
     scrollRequests: Flow<ViewerEffect.ScrollToLine>,
     modifier: Modifier = Modifier,
 ) {
-    val colors = PortusThemeTokens.colors
-    BackHandler { onIntent(ViewerIntent.Close) }
+    val searching = content is ViewerContentUi.Text && content.searchOpen
+    BackHandler { onIntent(if (searching) ViewerIntent.ToggleSearch else ViewerIntent.Close) }
 
     Column(
         modifier = modifier.fillMaxSize(),
