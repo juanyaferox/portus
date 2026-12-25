@@ -14,8 +14,8 @@ private fun ErrorKind.wording(): Wording = when (this) {
     ErrorKind.UNREACHABLE -> Wording("El servidor no responde (¿VPN activa?)") {
         "${it ?: "El servidor"} no responde. Comprueba la VPN o la red."
     }
-    ErrorKind.AUTH_FAILED -> Wording("Usuario o contraseña rechazados") {
-        "El servidor rechazó el usuario o la contraseña."
+    ErrorKind.AUTH_FAILED -> Wording("Usuario, contraseña o clave rechazados") {
+        "El servidor rechazó el usuario, la contraseña o la clave."
     }
     ErrorKind.HOST_KEY_UNKNOWN -> Wording("Servidor sin verificar") {
         "Hay que verificar la identidad de ${it ?: "este servidor"} antes de conectar."
@@ -65,8 +65,8 @@ private fun ErrorKind.wording(): Wording = when (this) {
     ErrorKind.PRIVATE_KEY_INVALID -> Wording("Clave privada no válida") {
         "La clave privada no es válida o está incompleta."
     }
-    ErrorKind.KEY_PASSPHRASE_REJECTED -> Wording("Frase de la clave incorrecta") {
-        "La frase de la clave falta o no es correcta."
+    ErrorKind.KEY_PASSPHRASE_REJECTED -> Wording("Passphrase incorrecta") {
+        "La passphrase de la clave falta o no es correcta."
     }
     ErrorKind.INCOMPLETE_HOST -> Wording("Faltan datos del servidor") { "Faltan datos del servidor. Revisa el formulario." }
     ErrorKind.UNKNOWN -> Wording("Algo falló: reintenta") { "Algo falló en el servidor. Vuelve a intentarlo." }

@@ -73,7 +73,7 @@ class ErrorWordingTest {
     @Test
     fun aKeyThatCannotBeUsedSaysWhichPartIsWrong() {
         assertEquals(
-            "La frase de la clave falta o no es correcta.",
+            "La passphrase de la clave falta o no es correcta.",
             SftpError.Failed(FailureReason.KEY_PASSPHRASE_REJECTED).failureSentence(),
         )
         assertEquals(
