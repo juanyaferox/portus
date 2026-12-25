@@ -12,8 +12,10 @@ import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.common.ValidationReason
 import sh.portus.presentation.common.countLabel
 import sh.portus.presentation.common.sentence
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** SYSTEM follows the device: Carbon at night, Light by day. */
@@ -90,23 +92,30 @@ fun graceLabel(seconds: Int): String = when {
     else -> "${seconds / 60} min"
 }
 
-private val dateFormat = ThreadLocal.withInitial { SimpleDateFormat("dd MMM yyyy · HH:mm", Locale.forLanguageTag("es-ES")) }
-private val shortDateFormat = ThreadLocal.withInitial { SimpleDateFormat("dd.MM", Locale.forLanguageTag("es-ES")) }
-private val shortTimeFormat = ThreadLocal.withInitial { SimpleDateFormat("HH:mm", Locale.forLanguageTag("es-ES")) }
+private fun spanishFormat(pattern: String) = DateTimeFormatter.ofPattern(pattern, Locale.forLanguageTag("es-ES"))
+private val dateFormat = spanishFormat("dd MMM yyyy · HH:mm")
+private val shortDateFormat = spanishFormat("dd.MM")
+private val shortDateWithYearFormat = spanishFormat("dd.MM.yy")
+private val shortTimeFormat = spanishFormat("HH:mm")
+
+private fun localTime(epochMillis: Long): ZonedDateTime = Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault())
+
+/** `ayer`, `03.12`, or `03.12.19` for another year. */
+private fun shortDay(time: ZonedDateTime, now: ZonedDateTime): String = when {
+    time.toLocalDate() == now.toLocalDate().minusDays(1) -> "ayer"
+    time.year == now.year -> shortDateFormat.format(time)
+    else -> shortDateWithYearFormat.format(time)
+}
 
 fun formatTimestamp(epochMillis: Long): String =
-    if (epochMillis <= 0L) "—" else dateFormat.get()!!.format(Date(epochMillis))
+    if (epochMillis <= 0L) "—" else dateFormat.format(localTime(epochMillis))
 
-/** Compact Instrument date for browser rows: `21:30`, `ayer`, or `03.12`. */
+/** Compact Instrument date for browser rows: `21:30` today, `ayer`, `03.12` or `03.12.19`. */
 fun formatCompactDate(epochMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
     if (epochMillis <= 0L) return ""
-    val diff = nowMillis - epochMillis
-    val dayMs = 86_400_000L
-    return when {
-        diff in 0L until dayMs -> shortTimeFormat.get()!!.format(Date(epochMillis))
-        diff in dayMs until (dayMs * 2L) -> "ayer"
-        else -> shortDateFormat.get()!!.format(Date(epochMillis))
-    }
+    val time = localTime(epochMillis)
+    val now = localTime(nowMillis)
+    return if (time.toLocalDate() == now.toLocalDate()) shortTimeFormat.format(time) else shortDay(time, now)
 }
 
 /** Compact relative recency for host module's `ÚLTIMA` telemetry cell. */
@@ -120,8 +129,7 @@ fun formatRelativeLastConnected(epochMillis: Long?, nowMillis: Long = System.cur
         diff < minute -> "ahora"
         diff < hour -> "hace ${diff / minute} m"
         diff < day -> "hace ${diff / hour} h"
-        diff < day * 2L -> "ayer"
-        else -> shortDateFormat.get()!!.format(Date(epochMillis))
+        else -> shortDay(localTime(epochMillis), localTime(nowMillis))
     }
 }
 
