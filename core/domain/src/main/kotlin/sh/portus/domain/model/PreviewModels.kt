@@ -39,6 +39,7 @@ enum class TextLanguage {
     INI,
     XML,
     C_LIKE,
+    RUST,
     PYTHON,
     SQL,
     MARKDOWN,
@@ -168,7 +169,8 @@ object PreviewClassifier {
             "editorconfig", "gitconfig", "repo", "conf" -> if (lower.contains("nginx")) TextLanguage.NGINX else TextLanguage.INI
             "nginx" -> TextLanguage.NGINX
             "xml", "html", "htm", "svg", "vue" -> TextLanguage.XML
-            "kt", "kts", "java", "rs", "go", "js", "mjs", "cjs", "ts", "tsx", "jsx", "c", "h", "cpp", "hpp",
+            "rs" -> TextLanguage.RUST
+            "kt", "kts", "java", "go", "js", "mjs", "cjs", "ts", "tsx", "jsx", "c", "h", "cpp", "hpp",
             "cc", "cs", "php", "swift", "css", "scss", "dart", "gradle", "tf", "hcl" -> TextLanguage.C_LIKE
             "py", "rb", "pl", "r" -> TextLanguage.PYTHON
             "sql" -> TextLanguage.SQL

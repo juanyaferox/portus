@@ -33,6 +33,7 @@ import sh.portus.domain.contract.TestDispatcherProvider
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.LockGracePeriod
+import sh.portus.domain.model.PreviewClassifier
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.ThumbnailMode
 import sh.portus.domain.port.inbound.AuthInput
@@ -763,5 +764,22 @@ class PhaseThreeFourStoresTest {
         assertEquals(TokenKind.KEYWORD, kindsOf("    listen 443 ssl;", SyntaxLanguage.NGINX)["listen"])
         assertTrue(SyntaxHighlighter.highlight("it's fine", SyntaxLanguage.YAML).none { it.kind == TokenKind.STRING })
         assertTrue(SyntaxHighlighter.highlight("anything", SyntaxLanguage.PLAIN).isEmpty())
+    }
+
+    @Test
+    fun `rust lifetimes and template literals do not swallow the rest of the line`() {
+        fun kindsOf(line: String, lang: SyntaxLanguage): Map<String, TokenKind> =
+            SyntaxHighlighter.highlight(line, lang).associate { line.substring(it.start, it.end) to it.kind }
+
+        val rust = SyntaxLanguage.valueOf(PreviewClassifier.languageOf("parser.rs").name)
+        val lifetimes = kindsOf("fn first<'a, 'b>(x: &'a str) -> &'static str { // ok", rust)
+        assertEquals(emptyList<String>(), lifetimes.filterValues { it == TokenKind.STRING }.keys.toList())
+        assertEquals(TokenKind.COMMENT, lifetimes["// ok"])
+        val chars = kindsOf("let quote = ['a', '\\n']; let s = \"it's\";", rust)
+        assertEquals(setOf("'a'", "'\\n'", "\"it's\""), chars.filterValues { it == TokenKind.STRING }.keys)
+
+        val template = kindsOf("get(`https://example.org/\${id}`); // list", SyntaxLanguage.C_LIKE)
+        assertEquals(TokenKind.STRING, template["`https://example.org/\${id}`"])
+        assertEquals(TokenKind.COMMENT, template["// list"])
     }
 }
