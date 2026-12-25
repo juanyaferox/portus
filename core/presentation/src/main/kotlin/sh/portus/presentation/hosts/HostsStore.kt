@@ -1,6 +1,7 @@
 package sh.portus.presentation.hosts
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -44,6 +45,9 @@ class HostsStore(
 
     private val _effects = MutableSharedFlow<HostsEffect>(extraBufferCapacity = 16)
     val effects: SharedFlow<HostsEffect> = _effects.asSharedFlow()
+
+    /** Belongs to the editor that asked: its answer must not reach the next one. */
+    private var serverCopyCheck: Job? = null
 
     init {
         scope.launch {
@@ -102,9 +106,9 @@ class HostsStore(
 
     fun dispatch(intent: HostsIntent) {
         when (intent) {
-            HostsIntent.OpenNewHost -> _state.update { it.copy(editor = HostEditorFormUi()) }
+            HostsIntent.OpenNewHost -> showEditor(HostEditorFormUi())
             is HostsIntent.OpenEditHost -> openEditHost(intent.hostId)
-            HostsIntent.DismissEditor -> _state.update { it.copy(editor = null) }
+            HostsIntent.DismissEditor -> showEditor(null)
             is HostsIntent.UpdateName -> updateEditor { copy(name = intent.value, validationError = null) }
             is HostsIntent.UpdateHost -> updateEditor { copy(host = intent.value, validationError = null) }
             is HostsIntent.UpdatePort -> updateEditor {
@@ -158,6 +162,11 @@ class HostsStore(
         }
     }
 
+    private fun showEditor(form: HostEditorFormUi?) {
+        serverCopyCheck?.cancel()
+        _state.update { it.copy(editor = form) }
+    }
+
     private fun updateEditor(block: HostEditorFormUi.() -> HostEditorFormUi) {
         _state.update { current ->
             val editor = current.editor ?: return@update current
@@ -174,7 +183,7 @@ class HostsStore(
         }
         val hostId = form.editingHostId
         val hostName = hostId?.let { id -> _state.value.hosts.find { it.id == id }?.name } ?: form.name.ifBlank { "el servidor" }
-        scope.launch {
+        serverCopyCheck = scope.launch {
             if (hostId == null) {
                 _effects.emit(HostsEffect.ShowMessage(UiMessage.ServerCopyNeedsConnection(hostName)))
                 return@launch
@@ -206,12 +215,12 @@ class HostsStore(
                 copyOnServer = profile.copyOnServer,
                 hasSavedPassphrase = auth is AuthMethod.SshKey && auth.passphraseSecretId != null,
             )
-            _state.update { it.copy(editor = form.copy(saved = form)) }
+            showEditor(form.copy(saved = form))
         }
     }
 
     private fun saveEditor(connectAfterSave: Boolean) {
-        val form = _state.value.editor ?: return
+        val form = _state.value.editor?.takeUnless { it.isSaving } ?: return
         val portNum = form.port.toIntOrNull()
         val validationError = when {
             form.name.isBlank() -> ValidationReason.EMPTY_NAME
@@ -258,7 +267,8 @@ class HostsStore(
                     _effects.emit(HostsEffect.ShowMessage(result.error.toUiMessage()))
                 }
                 is DomainResult.Success -> {
-                    _state.update { it.copy(editor = null) }
+                    // It may have been closed meanwhile, and another one opened.
+                    _state.update { if (it.editor?.isSaving == true) it.copy(editor = null) else it }
                     _effects.emit(HostsEffect.ShowMessage(UiMessage.HostSaved(result.value.name)))
                     if (connectAfterSave) {
                         connectToHost(result.value.id.value, result.value.initialPath?.value)

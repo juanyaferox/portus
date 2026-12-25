@@ -130,6 +130,51 @@ class HostEditorTest {
     }
 
     @Test
+    fun `Tapping save twice creates the server once`() = editorTest {
+        then(
+            HostsIntent.OpenNewHost,
+            HostsIntent.UpdateName("nas"),
+            HostsIntent.UpdateHost("192.0.2.5"),
+            HostsIntent.UpdateUsername("ana"),
+            HostsIntent.UpdatePassword("pw"),
+            HostsIntent.SaveEditor(connectAfterSave = false),
+            HostsIntent.SaveEditor(connectAfterSave = false),
+        )
+
+        assertEquals(listOf("nas"), store.state.value.hosts.map { it.name })
+    }
+
+    @Test
+    fun `The answer about cp never lands on another server's editor`() = editorTest {
+        val nas = saved("nas", "192.0.2.5")
+        val vps = saved("vps", "192.0.2.6")
+        coordinator.connect(HostId(nas))
+        engine.lastSession!!.shellCopyAllowed = true
+        then(HostsIntent.OpenEditHost(nas))
+
+        now(HostsIntent.SetCopyOnServer(true))
+        scope.advanceTimeBy(500)
+        assertTrue(editor!!.checkingServerCopy)
+        then(HostsIntent.DismissEditor, HostsIntent.OpenEditHost(vps))
+
+        assertEquals(vps, editor!!.editingHostId)
+        assertFalse(editor!!.copyOnServer, "it was asked about the other server")
+    }
+
+    @Test
+    fun `A save that ends late does not close another server's editor`() = editorTest {
+        val nas = saved("nas", "192.0.2.5")
+        val vps = saved("vps", "192.0.2.6")
+        then(HostsIntent.OpenEditHost(nas))
+
+        now(HostsIntent.SaveEditor(connectAfterSave = false))
+        scope.advanceTimeBy(500)
+        then(HostsIntent.DismissEditor, HostsIntent.OpenEditHost(vps))
+
+        assertEquals(vps, editor?.editingHostId)
+    }
+
+    @Test
     fun `A phone that can not keep the password says so and keeps the form`() = editorTest {
         val nas = saved("nas", "192.0.2.5")
         vault.storesLeft = 0
