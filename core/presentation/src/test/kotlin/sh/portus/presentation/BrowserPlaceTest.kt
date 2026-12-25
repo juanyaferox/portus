@@ -365,4 +365,64 @@ class BrowserPlaceTest {
         assertEquals("", h.state.searchQuery)
         assertEquals(listOf("locked", "nginx", "other.txt"), h.shown())
     }
+
+    @Test
+    fun `Hiding items with search or dotfiles removes them from the selection so nothing is acted on unseen`() = browse { h ->
+        h.alfa.put("/srv/", "/srv/a.txt", "/srv/b.txt", "/srv/.env")
+        h.open(h.alfa)
+
+        h.send(BrowserIntent.LongPressItem("/srv/a.txt"), BrowserIntent.ClickItem("/srv/b.txt"), BrowserIntent.ClickItem("/srv/.env"))
+        assertEquals(setOf("/srv/a.txt", "/srv/b.txt", "/srv/.env"), h.state.selectedPaths)
+
+        // Filtering by search drops hidden items from selection.
+        h.send(BrowserIntent.ToggleSearch, BrowserIntent.UpdateSearchQuery("a"))
+        assertEquals(listOf("a.txt"), h.shown())
+        assertEquals(setOf("/srv/a.txt"), h.state.selectedPaths)
+        assertEquals(1, h.state.selectedCount)
+
+        // SelectAll on the filtered view matches the visible set.
+        h.send(BrowserIntent.SelectAll)
+        assertEquals(setOf("/srv/a.txt"), h.state.selectedPaths)
+
+        // Clearing search keeps what remained selected, not what was dropped.
+        h.send(BrowserIntent.ClearSearch)
+        assertEquals(setOf("/srv/a.txt"), h.state.selectedPaths)
+
+        // Hiding dotfiles drops a selected dotfile so deleting never touches it unseen.
+        h.send(BrowserIntent.ClickItem("/srv/.env"))
+        assertEquals(setOf("/srv/a.txt", "/srv/.env"), h.state.selectedPaths)
+        h.send(BrowserIntent.ToggleDotfiles)
+        assertEquals(setOf("/srv/a.txt"), h.state.selectedPaths)
+        h.send(BrowserIntent.OpenDeleteConfirm(h.state.selectedPaths.toList()), BrowserIntent.ConfirmDialog)
+        assertTrue(RemotePath.of("/srv/.env") in h.alfa.fs.nodes, "hidden dotfile was not deleted unseen")
+        assertFalse(RemotePath.of("/srv/a.txt") in h.alfa.fs.nodes)
+    }
+
+    @Test
+    fun `Refreshing drops items from the selection that no longer exist on the server`() = browse { h ->
+        h.alfa.put("/srv/", "/srv/a.txt", "/srv/b.txt")
+        h.open(h.alfa)
+        h.send(BrowserIntent.LongPressItem("/srv/a.txt"), BrowserIntent.ClickItem("/srv/b.txt"))
+
+        h.alfa.fs.nodes.remove(RemotePath.of("/srv/b.txt"))
+        h.send(BrowserIntent.Refresh)
+
+        assertEquals(setOf("/srv/a.txt"), h.state.selectedPaths)
+        assertEquals(1, h.state.selectedCount)
+        assertEquals(listOf("/srv/a.txt"), h.state.items.filter { it.isSelected }.map { it.path })
+    }
+
+    @Test
+    fun `Navigating clears row selection even when the target folder fails to open`() = browse { h ->
+        h.alfa.put("/srv/", "/srv/a.txt")
+        h.open(h.alfa)
+        h.send(BrowserIntent.LongPressItem("/srv/a.txt"))
+        assertTrue(h.state.items.single().isSelected)
+
+        h.send(BrowserIntent.NavigateToPath("/srv/missing"))
+
+        assertFalse(h.state.selectionMode)
+        assertEquals(emptySet<String>(), h.state.selectedPaths)
+        assertTrue(h.state.items.none { it.isSelected }, "rows must not look selected after navigateTo failed")
+    }
 }

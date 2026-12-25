@@ -547,6 +547,7 @@ class BrowserStore(
         if (!_state.value.canBrowse) return
         val hostId = _state.value.activeHostId ?: return
         val cameFrom = RemotePath.of(_state.value.currentPath).takeIf { pushHistory && folderOpened }
+        val hadSelection = _state.value.selectionMode || _state.value.selectedPaths.isNotEmpty()
         _state.update {
             it.copy(
                 selectionMode = false,
@@ -555,6 +556,7 @@ class BrowserStore(
                 canNavigateBack = computeCanNavigateBack(hostId),
             )
         }
+        if (hadSelection) reprojectState()
         loadDirectory(HostId(hostId), path, isRefresh = false, cameFrom = cameFrom)
     }
 
@@ -1122,8 +1124,14 @@ class BrowserStore(
             previousItems[item.path]?.takeIf { it == item } ?: item
         }
         lastItemsByPath = uiItems.associateBy { it.path }
+        // Only items currently shown can stay selected: nothing hidden or gone can be acted on unseen.
+        val visibleSelected = if (current.selectedPaths.isEmpty()) {
+            emptySet()
+        } else {
+            current.selectedPaths.filterTo(LinkedHashSet()) { it in lastItemsByPath }
+        }
         val selectedWithThumbnails = if (thumbsOn && activeHost != null && current.selectionMode) {
-            sorted.filter { it.path.value in current.selectedPaths && canShowThumbnail(it) }
+            sorted.filter { it.path.value in visibleSelected && canShowThumbnail(it) }
         } else {
             emptyList()
         }
@@ -1135,6 +1143,7 @@ class BrowserStore(
         _state.update {
             it.copy(
                 items = uiItems,
+                selectedPaths = visibleSelected,
                 totalCount = uiItems.size,
                 hiddenCount = if (currentPrefs.showDotfiles) 0 else hiddenTotal,
                 gridColumns = cols.value,
