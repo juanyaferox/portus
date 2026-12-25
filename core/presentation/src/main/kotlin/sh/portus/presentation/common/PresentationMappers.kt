@@ -95,6 +95,13 @@ internal fun SftpError.toUiMessage(change: BlockedChange): UiMessage {
     return UiMessage.BlockedByTransfer(change, busy.first().name, busy.size - 1, busy.map { it.isUpload }.distinct().singleOrNull())
 }
 
+/** Why the server did not take a name, as its field says it. */
+internal fun SftpError.toNameError(): UiMessage = when (this) {
+    is SftpError.AlreadyExists -> UiMessage.ValidationError(ValidationReason.NAME_TAKEN)
+    is SftpError.InvalidPath -> UiMessage.ValidationError(ValidationReason.INVALID_NAME)
+    else -> toUiMessage(BlockedChange.RENAME)
+}
+
 private fun FailureReason.toErrorKind(): ErrorKind = when (this) {
     FailureReason.LOCAL_FILE_UNREADABLE -> ErrorKind.LOCAL_FILE_UNREADABLE
     FailureReason.LOCAL_SAVE_FAILED -> ErrorKind.LOCAL_SAVE_FAILED

@@ -63,6 +63,7 @@ enum class ValidationReason {
     MISSING_PASSWORD,
     MISSING_SSH_KEY,
     INVALID_NAME,
+    NAME_TAKEN,
 }
 
 enum class ErrorKind {

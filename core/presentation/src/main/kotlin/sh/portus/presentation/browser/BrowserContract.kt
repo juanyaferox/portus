@@ -165,11 +165,39 @@ data class BookmarksSheetUi(
 )
 
 sealed interface BrowserDialogUi {
-    data class CreateFolder(val name: String = "") : BrowserDialogUi
+    /** Asks for a name on the server and stays open until it takes it: [error] is why it did not. */
+    sealed interface Naming : BrowserDialogUi {
+        val isSending: Boolean
+        val error: UiMessage?
+        fun with(isSending: Boolean, error: UiMessage?): Naming
+    }
+
+    data class CreateFolder(
+        val name: String = "",
+        override val isSending: Boolean = false,
+        override val error: UiMessage? = null,
+    ) : Naming {
+        override fun with(isSending: Boolean, error: UiMessage?) = copy(isSending = isSending, error = error)
+    }
 
     /** «Archivo vacío»: the name of a new empty file in this folder. */
-    data class CreateFile(val name: String = "") : BrowserDialogUi
-    data class Rename(val targetPath: String, val currentName: String, val newName: String) : BrowserDialogUi
+    data class CreateFile(
+        val name: String = "",
+        override val isSending: Boolean = false,
+        override val error: UiMessage? = null,
+    ) : Naming {
+        override fun with(isSending: Boolean, error: UiMessage?) = copy(isSending = isSending, error = error)
+    }
+
+    data class Rename(
+        val targetPath: String,
+        val currentName: String,
+        val newName: String,
+        override val isSending: Boolean = false,
+        override val error: UiMessage? = null,
+    ) : Naming {
+        override fun with(isSending: Boolean, error: UiMessage?) = copy(isSending = isSending, error = error)
+    }
     data class DeleteConfirm(val paths: List<String>, val displayNames: List<String>) : BrowserDialogUi
     data class EditPath(val rawPath: String) : BrowserDialogUi
     data class AddBookmark(val path: String, val label: String) : BrowserDialogUi

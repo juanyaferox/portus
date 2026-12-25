@@ -50,6 +50,7 @@ import sh.portus.domain.service.NodeSorter
 import sh.portus.presentation.common.BlockedChange
 import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.common.toDomain
+import sh.portus.presentation.common.toNameError
 import sh.portus.presentation.common.toSortLabel
 import sh.portus.presentation.common.toUi
 import sh.portus.presentation.common.toUiMessage
@@ -88,6 +89,10 @@ class BrowserStore(
     /** What the user confirmed deleting and the server is still at: already out of the listing. */
     private val deleting = HashSet<Pair<HostId, RemotePath>>()
     private var lastLoadedSessionKey: Pair<String, Boolean>? = null
+
+    /** The name dialog the server's answer is for: it may have been closed, and another opened, meanwhile. */
+    private var nameBeingSent: BrowserDialogUi.Naming? = null
+
     /** Per host, the folders opened before the current one, oldest first: what system back retraces. */
     private val historyByHost = mutableMapOf<String, ArrayDeque<RemotePath>>()
 
@@ -853,9 +858,9 @@ class BrowserStore(
     private fun updateDialogInput(value: String) {
         _state.update { current ->
             val updated = when (val d = current.dialog) {
-                is BrowserDialogUi.CreateFolder -> d.copy(name = value)
-                is BrowserDialogUi.CreateFile -> d.copy(name = value)
-                is BrowserDialogUi.Rename -> d.copy(newName = value)
+                is BrowserDialogUi.CreateFolder -> d.copy(name = value, error = null)
+                is BrowserDialogUi.CreateFile -> d.copy(name = value, error = null)
+                is BrowserDialogUi.Rename -> d.copy(newName = value, error = null)
                 is BrowserDialogUi.EditPath -> d.copy(rawPath = value)
                 is BrowserDialogUi.AddBookmark -> d.copy(label = value)
                 else -> d
@@ -873,37 +878,18 @@ class BrowserStore(
             return
         }
         val hostId = _state.value.activeHostId ?: return
-        _state.update { it.copy(dialog = null) }
+        if (dialog !is BrowserDialogUi.Naming) _state.update { it.copy(dialog = null) }
 
         when (dialog) {
-            is BrowserDialogUi.CreateFile -> scope.launch {
-                val parent = RemotePath.of(_state.value.currentPath)
-                when (val res = mutateRemote.createFile(HostId(hostId), parent, dialog.name)) {
-                    is DomainResult.Success -> {
-                        _effects.emit(BrowserEffect.ShowMessage(UiMessage.FileCreated(res.value.name)))
-                        refresh(isPullRefresh = false)
-                    }
-                    is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
-                }
+            is BrowserDialogUi.CreateFile -> sendName(dialog, { UiMessage.FileCreated(it) }) {
+                mutateRemote.createFile(HostId(hostId), RemotePath.of(_state.value.currentPath), dialog.name)
             }
-            is BrowserDialogUi.CreateFolder -> scope.launch {
-                val parent = RemotePath.of(_state.value.currentPath)
-                when (val res = mutateRemote.createDirectory(HostId(hostId), parent, dialog.name)) {
-                    is DomainResult.Success -> {
-                        _effects.emit(BrowserEffect.ShowMessage(UiMessage.FolderCreated(res.value.name)))
-                        refresh(isPullRefresh = false)
-                    }
-                    is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
-                }
+            is BrowserDialogUi.CreateFolder -> sendName(dialog, { UiMessage.FolderCreated(it) }) {
+                mutateRemote.createDirectory(HostId(hostId), RemotePath.of(_state.value.currentPath), dialog.name)
             }
-            is BrowserDialogUi.Rename -> scope.launch {
-                when (val res = mutateRemote.rename(HostId(hostId), RemotePath.of(dialog.targetPath), dialog.newName)) {
-                    is DomainResult.Success -> {
-                        _state.update { it.copy(selectionMode = false, selectedPaths = emptySet()) }
-                        _effects.emit(BrowserEffect.ShowMessage(UiMessage.Renamed(dialog.currentName, res.value.name)))
-                        refresh(isPullRefresh = false)
-                    }
-                    is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage(BlockedChange.RENAME)))
+            is BrowserDialogUi.Rename -> sendName(dialog, { UiMessage.Renamed(dialog.currentName, it) }) {
+                mutateRemote.rename(HostId(hostId), RemotePath.of(dialog.targetPath), dialog.newName).also { renamed ->
+                    if (renamed is DomainResult.Success) _state.update { it.copy(selectionMode = false, selectedPaths = emptySet()) }
                 }
             }
             is BrowserDialogUi.DeleteConfirm -> delete(HostId(hostId), dialog.paths.map { RemotePath.of(it) })
@@ -920,6 +906,29 @@ class BrowserStore(
                 _effects.emit(BrowserEffect.ShowMessage(UiMessage.BookmarkAdded(bm.label)))
             }
             is BrowserDialogUi.ConfirmDisconnect -> Unit
+        }
+    }
+
+    /** Sends what [dialog] asks for. It closes when the server has done it; if not, it says why and keeps the text. */
+    private fun sendName(
+        dialog: BrowserDialogUi.Naming,
+        done: (name: String) -> UiMessage,
+        send: suspend () -> DomainResult<RemotePath, SftpError>,
+    ) {
+        if (dialog.isSending) return
+        nameBeingSent = dialog
+        _state.update { it.copy(dialog = dialog.with(isSending = true, error = null)) }
+        scope.launch {
+            val result = send()
+            val refusal = result.errorOrNull()?.toNameError()
+            val open = (_state.value.dialog as? BrowserDialogUi.Naming)?.takeIf { it.isSending && nameBeingSent === dialog }
+            if (open != null) _state.update { it.copy(dialog = refusal?.let { why -> open.with(isSending = false, error = why) }) }
+            if (result is DomainResult.Success) {
+                _effects.emit(BrowserEffect.ShowMessage(done(result.value.name)))
+                refresh(isPullRefresh = false)
+            } else if (open == null && refusal != null) {
+                _effects.emit(BrowserEffect.ShowMessage(refusal))
+            }
         }
     }
 
