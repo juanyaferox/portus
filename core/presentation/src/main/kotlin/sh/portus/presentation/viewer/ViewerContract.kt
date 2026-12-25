@@ -120,7 +120,8 @@ sealed interface ViewerIntent {
 sealed interface ViewerEffect {
     data class OpenLocalFile(val absolutePath: String, val fileName: String, val mimeType: String) : ViewerEffect
     data class ShareLocalFile(val absolutePath: String, val fileName: String, val mimeType: String) : ViewerEffect
-    data class CopyToClipboard(val label: String, val text: String) : ViewerEffect
+    /** [done] is told once the clipboard takes the text. */
+    data class CopyToClipboard(val label: String, val text: String, val done: UiMessage) : ViewerEffect
     data class ScrollToLine(val line: Int, val column: Int = 0) : ViewerEffect
     data class ShowMessage(val message: UiMessage) : ViewerEffect
 }

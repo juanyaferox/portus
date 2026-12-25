@@ -296,7 +296,8 @@ fun PortusAppRoot(
                         showMessage(UiMessage.NoViewerApp(effect.fileName))
                     }
                 }
-                is ViewerEffect.CopyToClipboard -> platform.copyToClipboard(effect.label, effect.text)
+                is ViewerEffect.CopyToClipboard ->
+                    showMessage(if (platform.copyToClipboard(effect.label, effect.text)) effect.done else UiMessage.CopyRefused)
                 is ViewerEffect.ScrollToLine -> viewerScrollRequests.tryEmit(effect)
                 is ViewerEffect.ShowMessage -> showMessage(effect.message)
             }

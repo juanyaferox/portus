@@ -339,6 +339,33 @@ class PhaseThreeFourStoresTest {
     }
 
     @Test
+    fun `copying a text bigger than the clipboard takes the part that was opened first and says so`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            fun copied(name: String, text: String): ViewerEffect.CopyToClipboard {
+                h.fs.putFile(RemotePath.of("/srv/$name"), text.toByteArray())
+                h.viewer.dispatch(ViewerIntent.OpenText(hostId, "/srv/$name", name, text.length.toLong()))
+                h.settleViewer()
+                h.viewer.dispatch(ViewerIntent.CopyContent)
+                h.settleViewer()
+                return h.viewerEffects.filterIsInstance<ViewerEffect.CopyToClipboard>().last()
+            }
+            val lines = (1..100_000).joinToString("\n") { "line number $it" }
+
+            val head = copied("big.txt", lines)
+            assertTrue(head.text.startsWith("line number 1\n") && head.text.length in 100_000..250_000, "${head.text.length}")
+            assertEquals(UiMessage.CopiedPartly(isEnd = false), head.done)
+            val tail = copied("big.log", lines)
+            assertTrue(tail.text.endsWith("line number 100000") && tail.text.length in 100_000..250_000, "${tail.text.length}")
+            assertEquals(UiMessage.CopiedPartly(isEnd = true), tail.done)
+            assertEquals(UiMessage.CopiedToClipboard("notes.txt"), copied("notes.txt", "hola").done)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
     fun `downloading from the viewer says so once the file is in Downloads`() = runTest {
         val h = Harness(this)
         try {

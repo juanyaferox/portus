@@ -115,7 +115,7 @@ class ViewerStore(
                 copy("Ruta", content.remotePath)
             }
             ViewerIntent.CopyContent -> (_state.value.content as? ViewerContentUi.Text)?.let { content ->
-                if (!content.isBinary && rawText.isNotEmpty()) copy(content.fileName, rawText)
+                if (!content.isBinary && rawText.isNotEmpty()) copyContent(content)
             }
         }
     }
@@ -323,11 +323,15 @@ class ViewerStore(
         scope.launch { _effects.emit(ViewerEffect.ShareLocalFile(path, media.fileName, media.mimeType)) }
     }
 
-    private fun copy(label: String, text: String) {
-        scope.launch {
-            _effects.emit(ViewerEffect.CopyToClipboard(label, text))
-            _effects.emit(ViewerEffect.ShowMessage(UiMessage.CopiedToClipboard(label)))
-        }
+    private fun copyContent(content: ViewerContentUi.Text) {
+        if (rawText.length <= MAX_CLIPBOARD_CHARS) return copy(content.fileName, rawText)
+        val isEnd = content.window == ViewerWindow.TAIL
+        val part = if (isEnd) rawText.takeLast(MAX_CLIPBOARD_CHARS) else rawText.take(MAX_CLIPBOARD_CHARS)
+        copy(content.fileName, part, done = UiMessage.CopiedPartly(isEnd))
+    }
+
+    private fun copy(label: String, text: String, done: UiMessage = UiMessage.CopiedToClipboard(label)) {
+        scope.launch { _effects.emit(ViewerEffect.CopyToClipboard(label, text, done)) }
     }
 
     private fun close() {
@@ -366,6 +370,9 @@ class ViewerStore(
 
     companion object {
         private const val MAX_LINE_CHARS = 2_000
+
+        /** 400 KB on their way to the clipboard; the binder calls of the app share 1 MB. */
+        private const val MAX_CLIPBOARD_CHARS = 200_000
         private const val LINES_PER_CHECK = 1_024
         private const val FONT_STEP = 0.1f
         private const val MIN_FONT_SCALE = 0.7f

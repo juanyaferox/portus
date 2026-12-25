@@ -28,7 +28,8 @@ interface PlatformActions {
 
     fun shareLocalFile(absolutePath: String, fileName: String, mimeType: String): Boolean
 
-    fun copyToClipboard(label: String, text: String)
+    /** False when the system does not take the text. */
+    fun copyToClipboard(label: String, text: String): Boolean
 
     /** Hide app contents from the recents screen (used while the app lock is enabled). */
     fun setSecureRecents(enabled: Boolean) = Unit
