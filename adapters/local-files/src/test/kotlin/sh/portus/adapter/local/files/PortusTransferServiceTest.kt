@@ -3,6 +3,8 @@ package sh.portus.adapter.local.files
 import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.ComponentName
+import android.content.Intent
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
@@ -22,7 +24,9 @@ import org.robolectric.shadows.ShadowSystemClock
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.RetryReason
+import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.TransferId
+import sh.portus.domain.model.TransferOutcome
 import sh.portus.domain.model.TransferPurpose
 import sh.portus.domain.model.TransferState
 import sh.portus.domain.model.TransferTask
@@ -34,7 +38,8 @@ class PortusTransferServiceTest {
 
     private val app: Application = ApplicationProvider.getApplicationContext()
     private val notifications = app.getSystemService(NotificationManager::class.java)
-    private val bridge = AndroidTransferBackgroundBridge(app, failureReason = { "Error" })
+    private val openApp = Intent().setClassName(app, "sh.portus.example.MainActivity")
+    private val bridge = AndroidTransferBackgroundBridge(app, openApp, failureReason = { "Error" })
 
     @After
     fun endTransfers() {
@@ -132,6 +137,26 @@ class PortusTransferServiceTest {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(5))
         assertFalse(cpuAwake())
     }
+
+    @Test
+    fun aTapOnAnyTransferNotificationOpensTheAppByItsActivity() {
+        bridge.onActiveTransfersChanged(listOf(task("a.txt")))
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
+        bridge.onActiveTransfersChanged(listOf(task("a.txt")))
+        assertEquals(openApp.component, ongoing()?.tapTarget)
+        bridge.onActiveTransfersChanged(emptyList())
+
+        bridge.onTransferFailed(task("a.txt", TransferState.Failed(SftpError.Unknown("x"))), SftpError.Unknown("x"))
+        assertEquals(openApp.component, shadowOf(notifications).allNotifications.single().tapTarget)
+        notifications.cancelAll()
+
+        val uploaded = TransferState.Completed(TransferOutcome.Uploaded(RemotePath.of("/srv/b.txt"), 1L))
+        bridge.onUploadCompleted(task("b.txt", uploaded, TransferPurpose.UPLOAD), RemotePath.of("/srv/b.txt"))
+        assertEquals(openApp.component, shadowOf(notifications).allNotifications.single().tapTarget)
+    }
+
+    private val Notification.tapTarget: ComponentName?
+        get() = contentIntent?.let { shadowOf(it).savedIntent.component }
 
     private fun cpuAwake(): Boolean = ShadowPowerManager.getLatestWakeLock()?.isHeld == true
 

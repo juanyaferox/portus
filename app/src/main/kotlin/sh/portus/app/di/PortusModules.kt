@@ -1,5 +1,6 @@
 package sh.portus.app.di
 
+import android.content.Intent
 import android.util.Log
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -19,6 +20,7 @@ import sh.portus.adapter.local.files.AndroidTransferBackgroundBridge
 import sh.portus.adapter.network.android.AndroidNetworkMonitor
 import sh.portus.adapter.prefs.datastore.PortusDataStoreFactory
 import sh.portus.adapter.sftp.jsch.JschSftpEngine
+import sh.portus.app.MainActivity
 import sh.portus.domain.port.inbound.BrowseRemoteUseCase
 import sh.portus.domain.port.inbound.ManageHostsUseCase
 import sh.portus.domain.port.inbound.ManagePreferencesUseCase
@@ -108,7 +110,13 @@ val localFilesModule: Module = module {
     single<LocalFileGateway> { AndroidLocalFileGateway(androidContext()) }
     single<LocalSourceGateway> { AndroidLocalSourceGateway(androidContext()) }
     single<ThumbnailStore> { AndroidThumbnailStore(androidContext()) }
-    single { AndroidTransferBackgroundBridge(androidContext(), failureReason = SftpError::failureSentence) }
+    single {
+        AndroidTransferBackgroundBridge(
+            context = androidContext(),
+            openApp = Intent(androidContext(), MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            failureReason = SftpError::failureSentence,
+        )
+    }
     single<TransferBackgroundBridge> { get<AndroidTransferBackgroundBridge>() }
 }
 

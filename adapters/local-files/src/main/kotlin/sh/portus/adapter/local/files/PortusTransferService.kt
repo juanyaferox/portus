@@ -107,6 +107,7 @@ class PortusTransferService : Service() {
         /** The service, once it has entered the foreground. */
         internal val running = AtomicReference<PortusTransferService?>(null)
         internal val currentSummary = AtomicReference(OngoingSummary())
+        internal val openApp = AtomicReference<Intent?>(null)
         internal val onCancelAllCallback = AtomicReference<(() -> Unit)?>(null)
         private val completionNotificationId = AtomicInteger(4200)
 
@@ -133,15 +134,6 @@ class PortusTransferService : Service() {
 
         internal fun buildOngoingNotification(context: Context, summary: OngoingSummary): Notification {
             ensureChannels(context)
-            val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
-            val contentPi = launchIntent?.let {
-                PendingIntent.getActivity(
-                    context,
-                    1,
-                    it,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            }
             val cancelIntent = Intent(context, PortusTransferService::class.java).apply {
                 action = ACTION_CANCEL_ALL
             }
@@ -169,9 +161,18 @@ class PortusTransferService : Service() {
                 .setOnlyAlertOnce(true)
                 .setSilent(true)
                 .setProgress(100, summary.progressPercent, summary.indeterminate)
-                .setContentIntent(contentPi)
+                .setContentIntent(openAppPendingIntent(context))
                 .addAction(0, cancelLabel, cancelPi)
                 .build()
+        }
+
+        internal fun openAppPendingIntent(context: Context): PendingIntent? = openApp.get()?.let {
+            PendingIntent.getActivity(
+                context,
+                1,
+                it,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
         }
 
         internal fun nextCompletionId(): Int = completionNotificationId.getAndIncrement()
@@ -181,6 +182,8 @@ class PortusTransferService : Service() {
 /** Called from the transfer threads and from the main one, so everything it does takes its lock. */
 class AndroidTransferBackgroundBridge(
     private val context: Context,
+    /** Opens the app from a notification. Names its activity: a launcher alias dies with the icon's colour. */
+    openApp: Intent,
     /** Why a transfer failed, in the app's own words (the composition root passes presentation's). */
     private val failureReason: (SftpError) -> String,
 ) : TransferBackgroundBridge {
@@ -200,6 +203,10 @@ class AndroidTransferBackgroundBridge(
         .apply { setReferenceCounted(false) }
 
     private val completionNotificationIds = HashMap<String, Int>()
+
+    init {
+        PortusTransferService.openApp.set(openApp)
+    }
 
     fun bindCancelAllHandler(handler: () -> Unit) {
         PortusTransferService.onCancelAllCallback.set(handler)
@@ -338,15 +345,6 @@ class AndroidTransferBackgroundBridge(
         val appContext = context.applicationContext
         PortusTransferService.ensureChannels(appContext)
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val launchIntent = appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)
-        val contentPi = launchIntent?.let {
-            PendingIntent.getActivity(
-                appContext,
-                3,
-                it,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-        }
         val ff = task.folderFiles
         val title = if (task.isFolderUpload) "Carpeta subida" else "Subida completada"
         val label = if (task.isFolderUpload) {
@@ -361,7 +359,7 @@ class AndroidTransferBackgroundBridge(
             .setContentTitle(title)
             .setContentText("$label → ${task.hostName}:${remotePath.parent().value}")
             .setAutoCancel(true)
-            .setContentIntent(contentPi)
+            .setContentIntent(PortusTransferService.openAppPendingIntent(appContext))
             .build()
         runCatching { nm.notify(PortusTransferService.nextCompletionId(), notification) }
     }
@@ -390,6 +388,7 @@ class AndroidTransferBackgroundBridge(
             .setContentTitle("$verb ${task.fileName}")
             .setContentText(reason)
             .setAutoCancel(true)
+            .setContentIntent(PortusTransferService.openAppPendingIntent(appContext))
             .build()
 
         runCatching { nm.notify(PortusTransferService.nextCompletionId(), notification) }
