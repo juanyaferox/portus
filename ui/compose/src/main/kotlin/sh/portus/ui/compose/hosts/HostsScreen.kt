@@ -711,7 +711,7 @@ internal fun HostEditorSheetContent(
                     value = form.password,
                     onValueChange = { onIntent(HostsIntent.UpdatePassword(it)) },
                     label = "Contraseña Linux",
-                    placeholder = if (form.isEditing) "Vacío = mantener la guardada" else null,
+                    placeholder = if (form.isEditing && !form.asksPasswordAgain) "Vacío = mantener la guardada" else null,
                     error = errorFor(EditorField.PASSWORD),
                     secure = true,
                     revealed = showPassword,
@@ -737,7 +737,8 @@ internal fun HostEditorSheetContent(
                     value = form.sshPassphrase,
                     onValueChange = { onIntent(HostsIntent.UpdateSshPassphrase(it)) },
                     label = "Passphrase",
-                    placeholder = "Opcional",
+                    placeholder = if (form.asksPassphraseAgain) null else "Opcional",
+                    error = errorFor(EditorField.PASSPHRASE),
                     secure = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
                 )
@@ -804,7 +805,7 @@ internal fun HostEditorSheetContent(
 }
 
 /** Where in the server form a validation message is printed: under the field it is about. */
-private enum class EditorField { NAME, ADDRESS, USER, PASSWORD, KEY }
+private enum class EditorField { NAME, ADDRESS, USER, PASSWORD, KEY, PASSPHRASE }
 
 /** A setting of the server in the editor: a title, what it does now, and its switch. */
 @Composable
@@ -859,8 +860,9 @@ private fun ValidationReason.field(): EditorField = when (this) {
     ValidationReason.EMPTY_NAME, ValidationReason.INVALID_NAME -> EditorField.NAME
     ValidationReason.EMPTY_HOST, ValidationReason.INVALID_PORT -> EditorField.ADDRESS
     ValidationReason.EMPTY_USERNAME -> EditorField.USER
-    ValidationReason.MISSING_PASSWORD -> EditorField.PASSWORD
+    ValidationReason.MISSING_PASSWORD, ValidationReason.RETYPE_PASSWORD -> EditorField.PASSWORD
     ValidationReason.MISSING_SSH_KEY -> EditorField.KEY
+    ValidationReason.RETYPE_PASSPHRASE -> EditorField.PASSPHRASE
 }
 
 /** The port takes digits only, at most five: what reaches the store is already clean. */

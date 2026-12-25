@@ -1,10 +1,17 @@
 package sh.portus.domain
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import sh.portus.domain.contract.FakeBookmarkRepository
@@ -12,8 +19,11 @@ import sh.portus.domain.contract.FakeClock
 import sh.portus.domain.contract.FakeHostRepository
 import sh.portus.domain.contract.FakeKnownHostRepository
 import sh.portus.domain.contract.FakeLastSessionStore
+import sh.portus.domain.contract.FakeLocalFileGateway
+import sh.portus.domain.contract.FakeRemoteFileSystem
 import sh.portus.domain.contract.FakeSecretVault
 import sh.portus.domain.contract.FakeSftpEngine
+import sh.portus.domain.contract.FakeSftpSession
 import sh.portus.domain.contract.SequentialIdGenerator
 import sh.portus.domain.contract.TestDispatcherProvider
 import sh.portus.domain.model.AuthMethod
@@ -22,34 +32,75 @@ import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.HostProfile
 import sh.portus.domain.model.HostWithBookmarks
+import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.TransferState
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.SaveHostRequest
 import sh.portus.domain.service.ManageHostsService
 import sh.portus.domain.service.SessionCoordinator
+import sh.portus.domain.service.TransferRemoteFileService
 
 /** Saving, editing and deleting a server: its secrets always match it, and go only to its machine. */
+@OptIn(ExperimentalCoroutinesApi::class)
 class SavedServerTest {
 
     private class Rig(dispatcher: TestDispatcher) {
         val hosts = FakeHostRepository()
         val vault = FakeSecretVault()
-        val engine = FakeSftpEngine(expectedPassword = "pw")
+        val scope = TestScope(dispatcher)
+        private val knownHosts = FakeKnownHostRepository()
+        private val fs = FakeRemoteFileSystem()
+
+        /** Every link opened so far, to any machine. */
+        val opened = mutableListOf<FakeSftpSession>()
+        val engine = FakeSftpEngine(expectedPassword = "pw", sessionFactory = {
+            FakeSftpSession(RemotePath.of("/srv"), fs = fs).also { opened += it }
+        })
         val coordinator = SessionCoordinator(
-            engine, hosts, FakeKnownHostRepository(), vault, FakeClock(), TestDispatcherProvider(dispatcher), FakeLastSessionStore(),
+            engine, hosts, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher), FakeLastSessionStore(),
+        )
+        val transfers = TransferRemoteFileService(
+            coordinator = coordinator,
+            localFileGateway = FakeLocalFileGateway(),
+            clock = FakeClock(),
+            idGenerator = SequentialIdGenerator("tx"),
+            dispatchers = TestDispatcherProvider(dispatcher),
+            managerScope = scope,
         )
         val manageHosts = ManageHostsService(hosts, FakeBookmarkRepository(), vault, coordinator, SequentialIdGenerator())
+
+        fun request(auth: AuthInput, existing: HostId? = null, host: String = "192.0.2.5", port: Int = 22) =
+            SaveHostRequest(existingId = existing, name = "nas", host = host, port = port, username = "ana", auth = auth)
 
         suspend fun save(
             auth: AuthInput,
             existing: HostId? = null,
             host: String = "192.0.2.5",
             port: Int = 22,
-        ): DomainResult<HostProfile, SftpError> = manageHosts.saveHost(
-            SaveHostRequest(existingId = existing, name = "nas", host = host, port = port, username = "ana", auth = auth),
-        )
+        ): DomainResult<HostProfile, SftpError> = manageHosts.saveHost(request(auth, existing, host, port))
 
         suspend fun saved(auth: AuthInput): HostId = (save(auth) as DomainResult.Success).value.id
+
+        suspend fun trust(vararg addresses: String) =
+            addresses.forEach { knownHosts.trust(KnownHost(it, 22, engine.serverFingerprint, 1L)) }
+
+        /** A server with an open session; the addresses the tests move it to are trusted already. */
+        suspend fun connected(): HostId {
+            val id = saved(AuthInput.Password("pw"))
+            trust("192.0.2.5", "192.0.2.6")
+            assertTrue(coordinator.connect(id).isSuccess)
+            return id
+        }
+
+        /** A download caught half way, on a link that sends nothing more. */
+        suspend fun startDownload(id: HostId) {
+            fs.putFile(RemotePath.of("/srv/big.bin"), ByteArray(256 * 1024))
+            fs.chunkGate = { _, _ -> awaitCancellation() }
+            transfers.enqueueDownloads(id, listOf(RemotePath.of("/srv/big.bin")))
+            scope.advanceUntilIdle()
+        }
 
         /** What the saved server would log in with: its password, or its key and passphrase. */
         suspend fun secretsOf(id: HostId): List<String?> = when (val auth = hosts.getById(id)!!.authMethod) {
@@ -100,5 +151,41 @@ class SavedServerTest {
 
         rig.manageHosts.deleteHost(id)
         assertTrue(rig.vault.snapshot().isEmpty(), "left behind: ${rig.vault.snapshot()}")
+    }
+
+    private val incomplete = DomainResult.err(SftpError.Failed(FailureReason.INCOMPLETE_HOST))
+
+    @Test
+    fun `A saved password is not carried over to another address or port`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.saved(AuthInput.Password("pw"))
+        val before = rig.hosts.getById(id)
+
+        assertEquals(incomplete, rig.save(AuthInput.Password(null), existing = id, host = "192.0.2.6"))
+        assertEquals(incomplete, rig.save(AuthInput.Password(null), existing = id, port = 2222))
+        assertEquals(before, rig.hosts.getById(id))
+
+        assertTrue(rig.save(AuthInput.Password("pw6"), existing = id, host = "192.0.2.6").isSuccess)
+        assertEquals(listOf("pw6"), rig.secretsOf(id))
+        // Same address again: the stored one is still for that machine.
+        assertTrue(rig.save(AuthInput.Password(null), existing = id, host = "192.0.2.6").isSuccess)
+        assertEquals(listOf("pw6"), rig.secretsOf(id))
+    }
+
+    @Test
+    fun `A key may follow its server to another address, its saved passphrase has to be typed again`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val bare = rig.saved(AuthInput.SshKey("key"))
+        assertTrue(rig.save(AuthInput.SshKey(null), existing = bare, host = "192.0.2.6").isSuccess)
+        assertEquals(listOf("key", null), rig.secretsOf(bare))
+
+        val locked = rig.saved(AuthInput.SshKey("key", "phrase"))
+        assertEquals(incomplete, rig.save(AuthInput.SshKey(null), existing = locked, host = "192.0.2.6"))
+        assertTrue(rig.save(AuthInput.SshKey(null, "phrase"), existing = locked, host = "192.0.2.6").isSuccess)
+        assertEquals(listOf("key", "phrase"), rig.secretsOf(locked))
+
+        // A new key comes with its own passphrase, or none.
+        assertTrue(rig.save(AuthInput.SshKey("other key"), existing = locked, host = "192.0.2.7").isSuccess)
+        assertEquals(listOf("other key", null), rig.secretsOf(locked))
     }
 }

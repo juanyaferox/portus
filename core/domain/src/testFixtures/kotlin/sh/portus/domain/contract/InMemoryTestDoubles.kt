@@ -744,6 +744,10 @@ class FakeSftpEngine(
 ) : SftpEngine {
     var connectCalls: Int = 0
     var lastSession: FakeSftpSession? = null
+    var lastTarget: ConnectionTarget? = null
+
+    /** Runs before every connect answers; tests change the server here while its link is opening. */
+    var beforeAnswer: (suspend () -> Unit)? = null
 
     /** False while the server is down (or the VPN off): every connect fails as unreachable. */
     var reachable: Boolean = true
@@ -754,6 +758,8 @@ class FakeSftpEngine(
         hostKeyVerifier: HostKeyVerifier,
     ): DomainResult<SftpSession, SftpError> {
         connectCalls++
+        lastTarget = target
+        beforeAnswer?.invoke()
         if (!reachable) return DomainResult.err(SftpError.Unreachable(target.address.normalizedHost, target.address.port))
         when (val verify = hostKeyVerifier.verify(target.address.normalizedHost, target.address.port, serverFingerprint)) {
             HostKeyVerificationResult.Trusted -> Unit

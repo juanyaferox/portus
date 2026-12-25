@@ -75,8 +75,11 @@ class ManageHostsService(
 
         val existing = request.existingId?.let { hostRepository.getById(it) }
         val hostId = existing?.id ?: HostId(idGenerator.nextId())
+        val address = HostAddress(cleanHost, request.port)
         val initialPath = request.initialPath?.trim()?.takeIf { it.isNotEmpty() }?.let { RemotePath.of(it) }
 
+        // A password or passphrase was typed for one machine: at another address it is asked for again.
+        val sameMachine = existing?.address == address
         // Each new secret gets an id of its own: until the host is saved it keeps the ones it had.
         val newSecrets = LinkedHashMap<String, String>()
         fun newSecret(kind: String, value: String): String =
@@ -88,7 +91,7 @@ class ManageHostsService(
                 if (!auth.password.isNullOrEmpty()) {
                     AuthMethod.Password(newSecret("password", auth.password))
                 } else {
-                    saved ?: return DomainResult.err(SftpError.Failed(FailureReason.INCOMPLETE_HOST))
+                    saved?.takeIf { sameMachine } ?: return DomainResult.err(SftpError.Failed(FailureReason.INCOMPLETE_HOST))
                 }
             }
             is AuthInput.SshKey -> {
@@ -99,10 +102,13 @@ class ManageHostsService(
                 } else {
                     saved?.privateKeySecretId ?: return DomainResult.err(SftpError.Failed(FailureReason.INCOMPLETE_HOST))
                 }
-                val passphraseId = if (!auth.passphrase.isNullOrEmpty()) {
-                    newSecret("ssh_passphrase", auth.passphrase)
-                } else {
-                    saved?.passphraseSecretId
+                val savedPassphraseId = saved?.passphraseSecretId
+                val passphraseId = when {
+                    !auth.passphrase.isNullOrEmpty() -> newSecret("ssh_passphrase", auth.passphrase)
+                    sameMachine || savedPassphraseId == null -> savedPassphraseId
+                    // A new key came along: it has no passphrase.
+                    !newKey.isNullOrEmpty() -> null
+                    else -> return DomainResult.err(SftpError.Failed(FailureReason.INCOMPLETE_HOST))
                 }
                 AuthMethod.SshKey(keyId, passphraseId)
             }
@@ -118,7 +124,7 @@ class ManageHostsService(
         val profile = HostProfile(
             id = hostId,
             name = cleanName,
-            address = HostAddress(cleanHost, request.port),
+            address = address,
             username = cleanUser,
             authMethod = authMethod,
             initialPath = initialPath,

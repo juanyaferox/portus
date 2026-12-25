@@ -1,0 +1,183 @@
+package sh.portus.presentation
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import sh.portus.domain.contract.FakeBookmarkRepository
+import sh.portus.domain.contract.FakeClock
+import sh.portus.domain.contract.FakeHostRepository
+import sh.portus.domain.contract.FakeKnownHostRepository
+import sh.portus.domain.contract.FakeLastSessionStore
+import sh.portus.domain.contract.FakeLocalFileGateway
+import sh.portus.domain.contract.FakeRemoteFileSystem
+import sh.portus.domain.contract.FakeSecretVault
+import sh.portus.domain.contract.FakeSftpEngine
+import sh.portus.domain.contract.FakeSftpSession
+import sh.portus.domain.contract.SequentialIdGenerator
+import sh.portus.domain.contract.TestDispatcherProvider
+import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.HostId
+import sh.portus.domain.model.HostProfile
+import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.ServerCopyCheck
+import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.TransferState
+import sh.portus.domain.port.inbound.AuthInput
+import sh.portus.domain.port.inbound.ManageHostsUseCase
+import sh.portus.domain.port.inbound.SaveHostRequest
+import sh.portus.domain.service.ManageHostsService
+import sh.portus.domain.service.ManageSessionsService
+import sh.portus.domain.service.SessionCoordinator
+import sh.portus.domain.service.TransferRemoteFileService
+import sh.portus.presentation.common.ErrorKind
+import sh.portus.presentation.common.UiMessage
+import sh.portus.presentation.common.ValidationReason
+import sh.portus.presentation.hosts.HostCardStatus
+import sh.portus.presentation.hosts.HostEditorFormUi
+import sh.portus.presentation.hosts.HostsEffect
+import sh.portus.presentation.hosts.HostsIntent
+import sh.portus.presentation.hosts.HostsStore
+
+/** The server editor: what it asks for, and that its answers land on the server they are about. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class HostEditorTest {
+
+    /** On a phone the Keystore, the disk and the server all take their time. */
+    private class SlowHosts(private val hosts: ManageHostsUseCase) : ManageHostsUseCase by hosts {
+        override suspend fun saveHost(request: SaveHostRequest): DomainResult<HostProfile, SftpError> {
+            delay(1_000)
+            return hosts.saveHost(request)
+        }
+
+        override suspend fun checkServerCopy(hostId: HostId): ServerCopyCheck {
+            delay(1_000)
+            return hosts.checkServerCopy(hostId)
+        }
+    }
+
+    private class Harness(testScope: TestScope) {
+        private val dispatcher = StandardTestDispatcher(testScope.testScheduler)
+        val scope = TestScope(dispatcher)
+        val hosts = FakeHostRepository()
+        private val knownHosts = FakeKnownHostRepository()
+        val vault = FakeSecretVault()
+        private val fs = FakeRemoteFileSystem()
+        val engine = FakeSftpEngine(expectedPassword = "pw", sessionFactory = { FakeSftpSession(RemotePath.of("/srv"), fs = fs) })
+        val coordinator = SessionCoordinator(
+            engine, hosts, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher), FakeLastSessionStore(),
+        )
+        private val manageHosts = ManageHostsService(hosts, FakeBookmarkRepository(), vault, coordinator, SequentialIdGenerator())
+        val transfers = TransferRemoteFileService(
+            coordinator = coordinator,
+            localFileGateway = FakeLocalFileGateway(),
+            clock = FakeClock(),
+            idGenerator = SequentialIdGenerator("tx"),
+            dispatchers = TestDispatcherProvider(dispatcher),
+            managerScope = scope,
+        )
+        val store = HostsStore(SlowHosts(manageHosts), ManageSessionsService(coordinator), scope, transfers)
+        val effects = mutableListOf<HostsEffect>()
+
+        init {
+            scope.launch { store.effects.collect { effects += it } }
+        }
+
+        val editor: HostEditorFormUi? get() = store.state.value.editor
+
+        suspend fun saved(name: String, host: String, auth: AuthInput = AuthInput.Password("pw")): String {
+            val request = SaveHostRequest(name = name, host = host, username = "ana", auth = auth)
+            knownHosts.trust(KnownHost(host, 22, engine.serverFingerprint, 1L))
+            return (manageHosts.saveHost(request) as DomainResult.Success).value.id.value
+        }
+
+        suspend fun startDownload(hostId: String) {
+            fs.putFile(RemotePath.of("/srv/big.bin"), ByteArray(256 * 1024))
+            fs.chunkGate = { _, _ -> awaitCancellation() }
+            coordinator.connect(HostId(hostId))
+            transfers.enqueueDownloads(HostId(hostId), listOf(RemotePath.of("/srv/big.bin")))
+            scope.advanceUntilIdle()
+        }
+
+        /** Dispatches one intent after another without letting anything finish in between. */
+        fun now(vararg intents: HostsIntent) = intents.forEach { store.dispatch(it) }
+
+        fun then(vararg intents: HostsIntent) {
+            now(*intents)
+            scope.advanceUntilIdle()
+        }
+    }
+
+    private fun editorTest(block: suspend Harness.() -> Unit) = runTest {
+        val h = Harness(this)
+        try {
+            h.block()
+        } finally {
+            h.scope.cancel()
+        }
+    }
+
+    @Test
+    fun `A phone that can not keep the password says so and keeps the form`() = editorTest {
+        val nas = saved("nas", "192.0.2.5")
+        vault.storesLeft = 0
+        then(HostsIntent.OpenEditHost(nas))
+        then(HostsIntent.UpdateName("despacho"), HostsIntent.UpdatePassword("new"), HostsIntent.SaveEditor())
+
+        assertEquals("despacho", editor!!.name)
+        assertFalse(editor!!.isSaving)
+        assertEquals(listOf<HostsEffect>(HostsEffect.ShowMessage(UiMessage.ConnectionError(ErrorKind.SECRET_NOT_STORED))), effects)
+    }
+
+    @Test
+    fun `Another address or port asks for the password again, and only that`() = editorTest {
+        val nas = saved("nas", "192.0.2.5")
+        val untouched = hosts.getById(HostId(nas))
+        for (move in listOf(HostsIntent.UpdateHost("192.0.2.6"), HostsIntent.UpdatePort("2222"))) {
+            then(HostsIntent.OpenEditHost(nas))
+            then(move, HostsIntent.SaveEditor(connectAfterSave = false))
+            assertEquals(ValidationReason.RETYPE_PASSWORD, editor!!.validationError, "$move")
+            assertEquals(untouched, hosts.getById(HostId(nas)))
+        }
+        then(HostsIntent.UpdatePassword("pw"), HostsIntent.SaveEditor(connectAfterSave = false))
+        assertNull(editor)
+        assertEquals(2222, hosts.getById(HostId(nas))!!.address.port)
+
+        then(HostsIntent.OpenEditHost(nas))
+        then(
+            HostsIntent.UpdateName("despacho"),
+            HostsIntent.UpdateUsername("luis"),
+            HostsIntent.UpdateAccentKey("amber"),
+            HostsIntent.UpdateInitialPath("/srv"),
+            HostsIntent.SaveEditor(connectAfterSave = false),
+        )
+        assertNull(editor, "saved without asking")
+    }
+
+    @Test
+    fun `Another address asks for a saved passphrase, but not for a key that has none`() = editorTest {
+        val bare = saved("bare", "192.0.2.5", AuthInput.SshKey("key"))
+        then(HostsIntent.OpenEditHost(bare))
+        then(HostsIntent.UpdateHost("192.0.2.7"), HostsIntent.SaveEditor(connectAfterSave = false))
+        assertNull(editor)
+
+        val locked = saved("locked", "192.0.2.6", AuthInput.SshKey("key", "phrase"))
+        then(HostsIntent.OpenEditHost(locked))
+        then(HostsIntent.UpdateHost("192.0.2.7"), HostsIntent.SaveEditor(connectAfterSave = false))
+        assertEquals(ValidationReason.RETYPE_PASSPHRASE, editor!!.validationError)
+        then(HostsIntent.UpdateSshPassphrase("phrase"), HostsIntent.SaveEditor(connectAfterSave = false))
+        assertNull(editor)
+    }
+}

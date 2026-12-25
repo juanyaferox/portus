@@ -48,8 +48,21 @@ data class HostEditorFormUi(
     val checkingServerCopy: Boolean = false,
     val validationError: ValidationReason? = null,
     val isSaving: Boolean = false,
+    /** This form as it was opened, for a server already saved. */
+    val saved: HostEditorFormUi? = null,
+    /** The saved SSH key has its passphrase saved too. */
+    val hasSavedPassphrase: Boolean = false,
 ) {
     val isEditing: Boolean get() = editingHostId != null
+
+    /** Another address or port is another machine. */
+    private val addressChanged: Boolean
+        get() = saved != null && (host.trim() != saved.host || port != saved.port)
+
+    /** What was saved for the old machine is not reused for the new one: it has to be typed again. */
+    val asksPasswordAgain: Boolean get() = addressChanged && !useSshKey
+    val asksPassphraseAgain: Boolean
+        get() = addressChanged && useSshKey && hasSavedPassphrase && sshPrivateKey.isBlank()
 }
 
 /** Disconnecting would cancel running transfers of that host. */

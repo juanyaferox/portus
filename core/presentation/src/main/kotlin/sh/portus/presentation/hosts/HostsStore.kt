@@ -114,7 +114,7 @@ class HostsStore(
             is HostsIntent.UpdatePassword -> updateEditor { copy(password = intent.value, validationError = null) }
             is HostsIntent.ToggleAuthMode -> updateEditor { copy(useSshKey = intent.useSshKey, validationError = null) }
             is HostsIntent.UpdateSshKey -> updateEditor { copy(sshPrivateKey = intent.value, validationError = null) }
-            is HostsIntent.UpdateSshPassphrase -> updateEditor { copy(sshPassphrase = intent.value) }
+            is HostsIntent.UpdateSshPassphrase -> updateEditor { copy(sshPassphrase = intent.value, validationError = null) }
             is HostsIntent.UpdateInitialPath -> updateEditor { copy(initialPath = intent.value) }
             is HostsIntent.UpdateAccentKey -> updateEditor { copy(accentKey = intent.value) }
             is HostsIntent.SetCopyOnServer -> setCopyOnServer(intent.enabled)
@@ -193,21 +193,20 @@ class HostsStore(
     private fun openEditHost(hostId: String) {
         scope.launch {
             val profile = manageHosts.getHost(HostId(hostId)) ?: return@launch
-            _state.update {
-                it.copy(
-                    editor = HostEditorFormUi(
-                        editingHostId = profile.id.value,
-                        name = profile.name,
-                        host = profile.address.host,
-                        port = profile.address.port.toString(),
-                        username = profile.username,
-                        useSshKey = profile.authMethod is AuthMethod.SshKey,
-                        initialPath = profile.initialPath?.value.orEmpty(),
-                        accentKey = profile.accentColorKey,
-                        copyOnServer = profile.copyOnServer,
-                    ),
-                )
-            }
+            val auth = profile.authMethod
+            val form = HostEditorFormUi(
+                editingHostId = profile.id.value,
+                name = profile.name,
+                host = profile.address.host,
+                port = profile.address.port.toString(),
+                username = profile.username,
+                useSshKey = auth is AuthMethod.SshKey,
+                initialPath = profile.initialPath?.value.orEmpty(),
+                accentKey = profile.accentColorKey,
+                copyOnServer = profile.copyOnServer,
+                hasSavedPassphrase = auth is AuthMethod.SshKey && auth.passphraseSecretId != null,
+            )
+            _state.update { it.copy(editor = form.copy(saved = form)) }
         }
     }
 
@@ -221,6 +220,8 @@ class HostsStore(
             form.username.isBlank() -> ValidationReason.EMPTY_USERNAME
             !form.useSshKey && !form.isEditing && form.password.isEmpty() -> ValidationReason.MISSING_PASSWORD
             form.useSshKey && !form.isEditing && form.sshPrivateKey.isBlank() -> ValidationReason.MISSING_SSH_KEY
+            form.asksPasswordAgain && form.password.isEmpty() -> ValidationReason.RETYPE_PASSWORD
+            form.asksPassphraseAgain && form.sshPassphrase.isEmpty() -> ValidationReason.RETYPE_PASSPHRASE
             else -> null
         }
         if (validationError != null) {
