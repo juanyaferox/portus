@@ -6,10 +6,13 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import org.apache.sshd.common.file.virtualfs.VirtualFileSystemFactory
+import org.apache.sshd.common.util.buffer.Buffer
 import org.apache.sshd.core.CoreModuleProperties
 import org.apache.sshd.server.SshServer
 import org.apache.sshd.server.keyprovider.SimpleGeneratorHostKeyProvider
+import org.apache.sshd.sftp.server.SftpFileSystemAccessor
 import org.apache.sshd.sftp.server.SftpSubsystemFactory
+import org.apache.sshd.sftp.server.SftpSubsystemProxy
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -24,6 +27,7 @@ import sh.portus.domain.model.ConnectionTarget
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostId
+import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.ResolvedCredentials
 import sh.portus.domain.model.SftpError
@@ -319,6 +323,55 @@ class JschSftpEngineContractTest {
                 invalidCredentials = ResolvedCredentials.Password("wrong-pass"),
                 writableRoot = RemotePath.ROOT,
             )
+        } finally {
+            sshd.stop(true)
+        }
+    }
+
+    @Test
+    fun `a listing gives each path once and none outside the folder, whatever names the server sends`(
+        @TempDir tempDir: Path,
+    ) = runTest {
+        val sftpRoot = Files.createDirectory(tempDir.resolve("sftp-root"))
+        Files.write(sftpRoot.resolve("outside.txt"), byteArrayOf(1))
+        for (name in listOf("twins/latin-1", "twins/latin-2", "twins/b", "trap/escape")) {
+            Files.createDirectories(sftpRoot.resolve(name).parent)
+            Files.write(sftpRoot.resolve(name), byteArrayOf(1))
+        }
+        // «a» and a lone byte: two names that are no UTF-8 and read the same once decoded.
+        val sentNames = mapOf(
+            "latin-1" to byteArrayOf(0x61, 0xFE.toByte()),
+            "latin-2" to byteArrayOf(0x61, 0xFF.toByte()),
+            "escape" to "../outside.txt".toByteArray(),
+        )
+        val accessor = object : SftpFileSystemAccessor {
+            override fun putRemoteFileName(
+                subsystem: SftpSubsystemProxy,
+                path: Path,
+                buf: Buffer,
+                name: String,
+                shortName: Boolean,
+            ) = buf.putBytes(sentNames[name] ?: name.toByteArray())
+        }
+        val sshd = server(tempDir, sftpRoot, SftpSubsystemFactory.Builder().withFileSystemAccessor(accessor).build())
+        sshd.start()
+        try {
+            val session = (JschSftpEngine().connect(
+                target = ConnectionTarget(HostId("names"), HostAddress("127.0.0.1", sshd.port), "demo"),
+                credentials = ResolvedCredentials.Password("pw"),
+                hostKeyVerifier = HostKeyVerifier { _, _, _ -> HostKeyVerificationResult.Trusted },
+            ) as DomainResult.Success).value
+            try {
+                val twins = (session.listDirectory(RemotePath.of("/twins")) as DomainResult.Success).value
+                assertEquals(listOf("/twins/a\uFFFD", "/twins/b"), twins.map { it.path.value }.sorted())
+
+                val trap = RemotePath.of("/trap")
+                assertEquals(DomainResult.ok(emptyList<RemoteNode>()), session.listDirectory(trap))
+                assertTrue(session.delete(trap, recursive = true) is DomainResult.Failure, "the folder is not empty")
+                assertTrue(Files.exists(sftpRoot.resolve("outside.txt")), "deleting a folder reached a file next to it")
+            } finally {
+                session.close()
+            }
         } finally {
             sshd.stop(true)
         }

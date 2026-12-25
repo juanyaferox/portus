@@ -534,7 +534,8 @@ internal class JschSftpSession(
             }
             result += node
         }
-        result
+        // Names that are not UTF-8 can decode to the same text; a path stands for one item only.
+        result.distinctBy { it.path }
     }
 
     override suspend fun stat(path: RemotePath): DomainResult<RemoteNode, SftpError> = execute(path) {
