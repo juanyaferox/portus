@@ -132,7 +132,8 @@ Cada adaptador Android declara **sus propios permisos** en su `AndroidManifest.x
   * Toma el primer nombre libre (`carpeta (1)`…), crea la carpeta raíz y encola **una sola tarea** (`TransferTask.folderFiles`) que recorre el árbol SAF en streaming (`LocalSourceGateway.walkFolder`) mientras los workers crean cada subcarpeta al vuelo y suben archivos en paralelo hasta el límite de concurrencia.
   * Cada archivo se abre solo al empezar su subida y se cierra al acabar; lo ya subido se recuerda en memoria para que pausar, reconectar o reintentar solo envíe lo que falta.
 * `listDirectory` de un archivo falla con `NotADirectory`, nunca lista el archivo como hijo de sí mismo. JSch responde a `ls archivo` con ese archivo solo; el adaptador lo detecta y lo confirma con un `stat` (solo en ese caso). El TCK lo comprueba.
-* `AuthMethod` sellado desde día 1: `AuthMethod.Password` (flujo principal VPN + contraseña Linux) y `AuthMethod.SshKey` (opcional, sin tocar esquema ni dominio).
+* `AuthMethod` sellado desde día 1: `AuthMethod.Password` (flujo principal VPN + contraseña Linux), `AuthMethod.SshKey` y `AuthMethod.None`, los dos últimos sin tocar el esquema.
+  * `AuthMethod.None` es el método `none` de SSH: el servidor ya sabe quién eres por la red (Tailscale SSH). No guarda ningún secreto. Si el servidor pide contraseña, el motor devuelve `PASSWORD_REQUIRED`, no `AuthFailed` (`SftpEngineContractSuite`).
 
 ### 5. Contract Tests (TCK) en `:domain` (`testFixtures`)
 `:domain` expone suites de tests abstractas para cada puerto de salida:

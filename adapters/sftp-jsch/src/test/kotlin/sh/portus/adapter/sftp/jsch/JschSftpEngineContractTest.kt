@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import org.apache.sshd.common.file.virtualfs.VirtualFileSystemFactory
 import org.apache.sshd.server.SshServer
+import org.apache.sshd.server.auth.UserAuthNoneFactory
 import org.apache.sshd.server.keyprovider.SimpleGeneratorHostKeyProvider
 import org.apache.sshd.sftp.server.SftpSubsystemFactory
 import org.junit.jupiter.api.Assertions.assertArrayEquals
@@ -301,6 +302,44 @@ class JschSftpEngineContractTest {
                 // Uploading into a missing directory maps to NotFound
                 val missingDir = transfer.uploadFrom(RemotePath.of("/no/such/dir/file.bin"), ByteArrayUploadSource(byteArrayOf(1)))
                 assertTrue(missingDir is DomainResult.Failure && missingDir.error is SftpError.NotFound, "got $missingDir")
+            } finally {
+                session.close()
+            }
+        } finally {
+            sshd.stop(true)
+        }
+    }
+
+    @Test
+    fun `A server that knows its users by the network lets them in without a password`(@TempDir tempDir: Path) = runTest {
+        val sftpRoot = Files.createDirectory(tempDir.resolve("sftp-root"))
+        val photo = ByteArray(4 * 1024 * 1024) { (it % 251).toByte() }
+        Files.write(sftpRoot.resolve("photo.raw"), photo)
+        val sshd = SshServer.setUpDefaultServer().apply {
+            host = "127.0.0.1"
+            port = 0
+            keyPairProvider = SimpleGeneratorHostKeyProvider(tempDir.resolve("hostkey.ser"))
+            userAuthFactories = listOf(UserAuthNoneFactory.INSTANCE)
+            subsystemFactories = listOf(SftpSubsystemFactory.Builder().build())
+            fileSystemFactory = VirtualFileSystemFactory(sftpRoot)
+        }
+        sshd.start()
+        try {
+            val connected = JschSftpEngine().connect(
+                target = ConnectionTarget(HostId("tailnet"), HostAddress("127.0.0.1", sshd.port), "ferox"),
+                credentials = ResolvedCredentials.None,
+                hostKeyVerifier = HostKeyVerifier { _, _, _ -> HostKeyVerificationResult.Trusted },
+            )
+            assertTrue(connected is DomainResult.Success, "got $connected")
+            val session = (connected as DomainResult.Success).value
+            try {
+                // The transfer links log in on their own, the same way.
+                val out = ByteArrayOutputStream()
+                assertEquals(
+                    DomainResult.ok(photo.size.toLong()),
+                    session.transferOps!!.downloadTo(RemotePath.of("/photo.raw"), out),
+                )
+                assertArrayEquals(photo, out.toByteArray())
             } finally {
                 session.close()
             }

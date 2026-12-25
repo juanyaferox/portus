@@ -32,6 +32,9 @@ sealed interface AuthMethod {
         val privateKeySecretId: String,
         val passphraseSecretId: String? = null,
     ) : AuthMethod
+
+    /** The network already tells the server who the user is (Tailscale SSH): SSH's «none» method. */
+    data object None : AuthMethod
 }
 
 sealed interface ResolvedCredentials {
@@ -41,6 +44,8 @@ sealed interface ResolvedCredentials {
         val privateKeyPem: String,
         val passphrase: String? = null,
     ) : ResolvedCredentials
+
+    data object None : ResolvedCredentials
 }
 
 data class HostKeyFingerprint(

@@ -109,6 +109,7 @@ class SavedServerTest {
                 vault.retrieve(auth.privateKeySecretId),
                 auth.passphraseSecretId?.let { vault.retrieve(it) },
             )
+            AuthMethod.None -> emptyList()
         }
     }
 
@@ -151,6 +152,20 @@ class SavedServerTest {
 
         rig.manageHosts.deleteHost(id)
         assertTrue(rig.vault.snapshot().isEmpty(), "left behind: ${rig.vault.snapshot()}")
+    }
+
+    @Test
+    fun `A server without password keeps no secret, and says so when it wants one`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.saved(AuthInput.Password("pw"))
+        rig.trust("192.0.2.5")
+
+        assertTrue(rig.save(AuthInput.None, existing = id).isSuccess)
+        assertTrue(rig.vault.snapshot().isEmpty(), "left behind: ${rig.vault.snapshot()}")
+        assertEquals(DomainResult.err(SftpError.Failed(FailureReason.PASSWORD_REQUIRED)), rig.coordinator.connect(id))
+
+        rig.engine.acceptsNoPassword = true
+        assertTrue(rig.coordinator.connect(id).isSuccess)
     }
 
     private val incomplete = DomainResult.err(SftpError.Failed(FailureReason.INCOMPLETE_HOST))

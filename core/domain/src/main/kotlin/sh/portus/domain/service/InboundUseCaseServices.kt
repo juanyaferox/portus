@@ -112,6 +112,7 @@ class ManageHostsService(
                 }
                 AuthMethod.SshKey(keyId, passphraseId)
             }
+            AuthInput.None -> AuthMethod.None
         }
         for ((id, value) in newSecrets) {
             val stored = secretVault.store(id, value)
@@ -167,6 +168,7 @@ class ManageHostsService(
     private fun AuthMethod.secretIds(): Set<String> = when (this) {
         is AuthMethod.Password -> setOf(secretId)
         is AuthMethod.SshKey -> setOfNotNull(privateKeySecretId, passphraseSecretId)
+        AuthMethod.None -> emptySet()
     }
 
     override suspend fun addBookmark(hostId: HostId, label: String, path: RemotePath): Bookmark {

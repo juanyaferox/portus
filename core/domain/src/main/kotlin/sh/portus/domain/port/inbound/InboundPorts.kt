@@ -48,6 +48,8 @@ sealed interface AuthInput {
         val privateKeyPem: String?,
         val passphrase: String? = null,
     ) : AuthInput
+
+    data object None : AuthInput
 }
 
 data class SaveHostRequest(
