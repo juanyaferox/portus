@@ -60,6 +60,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -82,18 +83,19 @@ import sh.portus.presentation.viewer.TextLineUi
 import sh.portus.presentation.viewer.TextMatchUi
 import sh.portus.presentation.viewer.TokenKind
 import sh.portus.presentation.viewer.ViewerContentUi
+import sh.portus.presentation.viewer.ViewerEffect
 import sh.portus.presentation.viewer.ViewerIntent
 import sh.portus.presentation.viewer.ViewerWindow
 import sh.portus.ui.compose.common.LocalImageState
 import sh.portus.ui.compose.common.rememberViewerImage
 import sh.portus.ui.compose.common.toSpanishText
-import kotlin.math.max
+import kotlin.math.roundToInt
 
 @Composable
 fun ViewerScreen(
     content: ViewerContentUi,
     onIntent: (ViewerIntent) -> Unit,
-    scrollRequests: Flow<Int>,
+    scrollRequests: Flow<ViewerEffect.ScrollToLine>,
     modifier: Modifier = Modifier,
 ) {
     val colors = PortusThemeTokens.colors
@@ -224,14 +226,17 @@ private fun MenuEntry(label: String, icon: ImageVector, onClick: () -> Unit) {
 private fun TextViewerBody(
     content: ViewerContentUi.Text,
     onIntent: (ViewerIntent) -> Unit,
-    scrollRequests: Flow<Int>,
+    scrollRequests: Flow<ViewerEffect.ScrollToLine>,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
     val listState = rememberLazyListState()
 
+    // Kept until the lines are there to be measured: it arrives with the text that is still loading.
+    var scrollTarget by remember { mutableStateOf<ViewerEffect.ScrollToLine?>(null) }
+
     LaunchedEffect(scrollRequests) {
-        scrollRequests.collect { line -> listState.scrollToItem(max(0, line - 3)) }
+        scrollRequests.collect { scrollTarget = it }
     }
 
     if (content.searchOpen) {
@@ -244,7 +249,7 @@ private fun TextViewerBody(
         ) {
             PortusTextField(
                 value = content.searchQuery,
-                onValueChange = { onIntent(ViewerIntent.UpdateSearch(it)) },
+                onValueChange = { onIntent(ViewerIntent.UpdateSearch(it, fromLine = listState.firstVisibleItemIndex)) },
                 label = null,
                 placeholder = "Buscar en el archivo…",
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
@@ -254,7 +259,7 @@ private fun TextViewerBody(
             Text(
                 text = content.matchLabel,
                 style = mono.meta,
-                color = if (content.searchQuery.isNotBlank() && content.matches.isEmpty()) colors.danger else colors.textMuted,
+                color = if (content.matches.isEmpty()) colors.danger else colors.textMuted,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
             PortusIconButton(PortusIcons.ChevronUp, "Anterior", { onIntent(ViewerIntent.PreviousMatch) }, size = 38.dp)
@@ -315,14 +320,20 @@ private fun TextViewerBody(
         )
         content.lines.isEmpty() || (content.lines.size == 1 && content.lines.first().text.isEmpty()) ->
             CenteredMessage(title = "Archivo vacío", detail = content.remotePath)
-        else -> TextLines(content, listState)
+        else -> TextLines(content, listState, scrollTarget, onScrolled = { scrollTarget = null })
     }
 }
+
+/** Room at both sides of a line; the numbers take the start one when shown. */
+private val UNNUMBERED_START = 12.dp
+private val LINE_END = 10.dp
 
 @Composable
 private fun TextLines(
     content: ViewerContentUi.Text,
     listState: androidx.compose.foundation.lazy.LazyListState,
+    scrollTarget: ViewerEffect.ScrollToLine?,
+    onScrolled: () -> Unit,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
@@ -339,8 +350,12 @@ private fun TextLines(
     val gutterWidth = with(density) { (charWidthPx * (maxNumberDigits + 1)).toDp() } + 8.dp
 
     val matchesByLine = remember(content.matches, content.currentMatch) {
-        val current = content.matches.getOrNull(content.currentMatch)
-        content.matches.groupBy { it.line }.mapValues { (_, list) -> list.map { it to (it == current) } }
+        content.matches.withIndex().flatMap { (index, match) ->
+            val isCurrent = index == content.currentMatch
+            // What passes the end of a split line is painted at the start of its next piece.
+            val rest = match.end - content.lines[match.line].text.length
+            listOfNotNull(match to isCurrent, if (rest > 0) TextMatchUi(match.line + 1, 0, rest) to isCurrent else null)
+        }.groupBy { (match, _) -> match.line }
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -353,6 +368,29 @@ private fun TextLines(
             maxOf(viewportWidth, textWidth + (if (content.showLineNumbers) gutterWidth else 0.dp) + 20.dp)
         }
         val horizontal = rememberScrollState()
+        LaunchedEffect(scrollTarget) {
+            val target = scrollTarget ?: return@LaunchedEffect
+            val line = content.lines.getOrNull(target.line)
+            if (line != null) with(density) {
+                val textStart = if (content.showLineNumbers) gutterWidth.roundToPx() else UNNUMBERED_START.roundToPx()
+                val textWidth = constraints.maxWidth - textStart - LINE_END.roundToPx()
+                val at = measurer.measure(
+                    text = line.text,
+                    style = textStyle,
+                    softWrap = content.wrapLines,
+                    constraints = if (content.wrapLines) Constraints(maxWidth = textWidth) else Constraints(),
+                ).getCursorRect(target.column.coerceAtMost(line.text.length))
+                // Three rows of context above, whatever the lines before it measure.
+                listState.scrollToItem(target.line, (at.top - 3 * textStyle.lineHeight.toPx()).roundToInt())
+                if (!content.wrapLines) {
+                    val left = textStart + at.left.roundToInt()
+                    val right = left + charWidthPx * content.searchQuery.length
+                    val shown = horizontal.value..horizontal.value + constraints.maxWidth
+                    if (left !in shown || right !in shown) horizontal.scrollTo(left - constraints.maxWidth / 3)
+                }
+            }
+            onScrolled()
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -399,7 +437,7 @@ private fun TextLineRow(
     val annotated = remember(line.text, tokens, matches, colors) {
         buildHighlighted(line.text, tokens, matches, colors)
     }
-    Row(modifier = Modifier.padding(end = 10.dp)) {
+    Row(modifier = Modifier.padding(end = LINE_END)) {
         if (showNumbers) {
             Text(
                 text = line.number?.toString() ?: "",
@@ -411,7 +449,7 @@ private fun TextLineRow(
                     .padding(end = 8.dp),
             )
         } else {
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(UNNUMBERED_START))
         }
         Text(
             text = annotated,

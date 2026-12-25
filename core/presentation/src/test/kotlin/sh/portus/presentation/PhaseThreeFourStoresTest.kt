@@ -1,6 +1,9 @@
 package sh.portus.presentation
 
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -40,6 +43,7 @@ import sh.portus.domain.model.ThumbnailMode
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.SaveHostRequest
 import sh.portus.domain.port.outbound.AlwaysOnlineNetworkMonitor
+import sh.portus.domain.port.outbound.DispatcherProvider
 import sh.portus.domain.service.BrowseRemoteService
 import sh.portus.domain.service.ManageHostsService
 import sh.portus.domain.service.ManagePreferencesService
@@ -73,6 +77,7 @@ import sh.portus.presentation.transfers.TransfersStore
 import sh.portus.presentation.viewer.MediaKind
 import sh.portus.presentation.viewer.SyntaxHighlighter
 import sh.portus.presentation.viewer.SyntaxLanguage
+import sh.portus.presentation.viewer.TextMatchUi
 import sh.portus.presentation.viewer.TokenKind
 import sh.portus.presentation.viewer.ViewerContentUi
 import sh.portus.presentation.viewer.ViewerEffect
@@ -127,7 +132,21 @@ class PhaseThreeFourStoresTest {
             transfers, managePrefs, scope, thumbnails,
         )
         val transfersStore = TransfersStore(transfers, managePrefs, scope)
-        val viewer = ViewerStore(PreviewRemoteFileService(coordinator), transfers, scope)
+        /** Runs only when told to, so that a test sees what the viewer leaves for it. */
+        val computing = ArrayDeque<Runnable>()
+        val viewer = ViewerStore(
+            PreviewRemoteFileService(coordinator),
+            transfers,
+            object : DispatcherProvider {
+                override val io = dispatcher
+                override val default = object : CoroutineDispatcher() {
+                    override fun dispatch(context: CoroutineContext, block: Runnable) {
+                        computing += block
+                    }
+                }
+            },
+            scope,
+        )
         val lock = LockStore(managePrefs, clock, scope)
         val settings = SettingsStore(managePrefs, scope)
 
@@ -148,6 +167,17 @@ class PhaseThreeFourStoresTest {
             scope.launch { transfersStore.effects.collect { transferEffects += it } }
             scope.launch { viewer.effects.collect { viewerEffects += it } }
         }
+
+        fun settleViewer() {
+            scope.advanceUntilIdle()
+            while (computing.isNotEmpty()) {
+                computing.removeFirst().run()
+                scope.advanceUntilIdle()
+            }
+        }
+
+        fun viewerText() = viewer.state.value.content as ViewerContentUi.Text
+        fun scrolls() = viewerEffects.filterIsInstance<ViewerEffect.ScrollToLine>()
 
         suspend fun connect(name: String = "nas", ip: String = "10.8.0.5"): String {
             val saved = manageHosts.saveHost(
@@ -172,7 +202,7 @@ class PhaseThreeFourStoresTest {
             h.fs.putFile(RemotePath.of("/srv/app.log"), log.toByteArray())
 
             h.viewer.dispatch(ViewerIntent.OpenText(hostId, "/srv/app.log", "app.log", log.length.toLong()))
-            h.scope.advanceUntilIdle()
+            h.settleViewer()
             var text = h.viewer.state.value.content as ViewerContentUi.Text
             assertFalse(text.isLoading)
             assertEquals(ViewerWindow.TAIL, text.window)
@@ -182,14 +212,14 @@ class PhaseThreeFourStoresTest {
             assertEquals(SyntaxLanguage.LOG, text.language)
             assertTrue(h.viewerEffects.any { it is ViewerEffect.ScrollToLine }, "tail opens scrolled to the end")
 
-            h.viewer.dispatch(ViewerIntent.UpdateSearch("request 39999"))
-            h.scope.advanceUntilIdle()
+            h.viewer.dispatch(ViewerIntent.UpdateSearch("request 39999", fromLine = 0))
+            h.settleViewer()
             text = h.viewer.state.value.content as ViewerContentUi.Text
             assertEquals(1, text.matches.size)
             assertEquals("1/1", text.matchLabel)
 
             h.viewer.dispatch(ViewerIntent.SwitchWindow(ViewerWindow.HEAD))
-            h.scope.advanceUntilIdle()
+            h.settleViewer()
             text = h.viewer.state.value.content as ViewerContentUi.Text
             assertEquals("2026-12-15 INFO request 1", text.lines.first().text)
             assertTrue(text.windowLabel!!.startsWith("Primeros"))
@@ -202,11 +232,107 @@ class PhaseThreeFourStoresTest {
             assertFalse(text.wrapLines)
 
             h.viewer.dispatch(ViewerIntent.CopyPath)
-            h.scope.advanceUntilIdle()
+            h.settleViewer()
             assertTrue(h.viewerEffects.any { it is ViewerEffect.CopyToClipboard && it.text == "/srv/app.log" })
 
             h.viewer.dispatch(ViewerIntent.Close)
             assertNull(h.viewer.state.value.content)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `splitting and searching leave the main thread, and a new letter drops the old search`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.fs.putFile(RemotePath.of("/srv/empty-lines.txt"), ByteArray(1024 * 1024) { '\n'.code.toByte() })
+            h.viewer.dispatch(ViewerIntent.OpenText(hostId, "/srv/empty-lines.txt", "empty-lines.txt", 1024L * 1024))
+            h.scope.advanceUntilIdle()
+            assertTrue(h.viewerText().isLoading, "the lines are split elsewhere")
+            h.settleViewer()
+            assertEquals(1024 * 1024, h.viewerText().lines.size)
+
+            h.fs.putFile(RemotePath.of("/srv/notes.txt"), "uno\ndos\nuna\n".toByteArray())
+            h.viewer.dispatch(ViewerIntent.OpenText(hostId, "/srv/notes.txt", "notes.txt", 12))
+            h.settleViewer()
+            h.viewer.dispatch(ViewerIntent.UpdateSearch("u", fromLine = 0))
+            h.scope.advanceUntilIdle()
+            assertEquals("u", h.viewerText().searchQuery, "the field shows the letter at once")
+            assertEquals("", h.viewerText().matchLabel, "not «0/0» while it searches")
+            h.viewer.dispatch(ViewerIntent.UpdateSearch("una", fromLine = 0))
+            h.settleViewer()
+            assertEquals(listOf(TextMatchUi(2, 0, 3)), h.viewerText().matches)
+            assertEquals(listOf(ViewerEffect.ScrollToLine(2, 0)), h.scrolls(), "the search for «u» never lands")
+            h.viewer.dispatch(ViewerIntent.UpdateSearch("nada", fromLine = 0))
+            h.settleViewer()
+            assertEquals("0/0", h.viewerText().matchLabel)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a search lands on the match nearest to the lines on screen`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            val lines = (0 until 20_000).joinToString("\n") { if (it == 100 || it == 9_000) "an ERROR here" else "one line" }
+            h.fs.putFile(RemotePath.of("/srv/big.txt"), lines.toByteArray())
+            h.viewer.dispatch(ViewerIntent.OpenText(hostId, "/srv/big.txt", "big.txt", lines.length.toLong()))
+            h.settleViewer()
+            fun landingOf(query: String, fromLine: Int): ViewerEffect.ScrollToLine {
+                h.viewer.dispatch(ViewerIntent.UpdateSearch(query, fromLine))
+                h.settleViewer()
+                return h.scrolls().last()
+            }
+            assertEquals(ViewerEffect.ScrollToLine(9_000, 3), landingOf("error", fromLine = 4_000))
+            assertEquals("2/2", h.viewerText().matchLabel)
+            assertEquals(ViewerEffect.ScrollToLine(9_000, 3), landingOf("error", fromLine = 15_000), "nothing below: the last one above")
+            // With more matches than are kept, the kept ones are those around the reader.
+            assertEquals(ViewerEffect.ScrollToLine(19_990, 0), landingOf("one", fromLine = 19_990))
+
+            h.viewer.dispatch(ViewerIntent.UpdateSearch("error", fromLine = 0))
+            h.settleViewer()
+            h.viewer.dispatch(ViewerIntent.NextMatch)
+            h.settleViewer()
+            assertEquals(ViewerEffect.ScrollToLine(9_000, 3), h.scrolls().last())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a long line is cut between characters and searched as one`() {
+        val smile = "\uD83D\uDE00"
+        val lines = ViewerStore.splitDisplayLines("a".repeat(1_999) + smile + "needle\nneedle")
+        assertEquals(listOf(1, null, 2), lines.map { it.number })
+        assertEquals(smile + "needle", lines[1].text, "an emoji is not cut in two")
+
+        val crossing = ViewerStore.splitDisplayLines("x".repeat(1_997) + "needle and needle")
+        assertEquals(listOf(TextMatchUi(0, 1_997, 2_003), TextMatchUi(1, 8, 14)), ViewerStore.computeMatches(crossing, "needle"))
+        assertEquals(emptyList<TextMatchUi>(), ViewerStore.computeMatches(ViewerStore.splitDisplayLines("nee\ndle"), "needle"))
+    }
+
+    @Test
+    fun `the start of a log opens at the top after its end, and reloading keeps the place`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            val log = (1..60_000).joinToString("\n", postfix = "\n") { "2026-12-15 INFO request $it" }
+            h.fs.putFile(RemotePath.of("/srv/app.log"), log.toByteArray())
+            h.viewer.dispatch(ViewerIntent.OpenText(hostId, "/srv/app.log", "app.log", log.length.toLong()))
+            h.settleViewer()
+            assertEquals(listOf(ViewerEffect.ScrollToLine(h.viewerText().lines.lastIndex)), h.scrolls())
+
+            h.viewer.dispatch(ViewerIntent.SwitchWindow(ViewerWindow.HEAD))
+            h.settleViewer()
+            assertEquals(ViewerEffect.ScrollToLine(0), h.scrolls().last())
+            h.viewerEffects.clear()
+            h.viewer.dispatch(ViewerIntent.Reload)
+            h.settleViewer()
+            assertEquals(emptyList<ViewerEffect>(), h.viewerEffects)
         } finally {
             h.close()
         }
@@ -219,11 +345,11 @@ class PhaseThreeFourStoresTest {
             val hostId = h.connect()
             h.fs.putFile(RemotePath.of("/srv/notes.txt"), "hola".toByteArray())
             h.viewer.dispatch(ViewerIntent.OpenText(hostId, "/srv/notes.txt", "notes.txt", 4))
-            h.scope.advanceUntilIdle()
+            h.settleViewer()
             h.viewerEffects.clear()
 
             h.viewer.dispatch(ViewerIntent.Download)
-            h.scope.advanceUntilIdle()
+            h.settleViewer()
 
             assertEquals(
                 listOf<UiMessage>(

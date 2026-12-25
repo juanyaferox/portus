@@ -13,6 +13,7 @@ data class TextLineUi(
     val text: String,
 )
 
+/** A match that reaches the end of its display line goes on, past [end], at the start of the next piece. */
 data class TextMatchUi(
     val line: Int,
     val start: Int,
@@ -43,13 +44,14 @@ sealed interface ViewerContentUi {
         val fontScale: Float = 1f,
         val searchOpen: Boolean = false,
         val searchQuery: String = "",
+        val isSearching: Boolean = false,
         val matches: List<TextMatchUi> = emptyList(),
         val currentMatch: Int = -1,
         val error: UiMessage? = null,
     ) : ViewerContentUi {
         val matchLabel: String
             get() = when {
-                searchQuery.isBlank() -> ""
+                searchQuery.isBlank() || (isSearching && matches.isEmpty()) -> ""
                 matches.isEmpty() -> "0/0"
                 else -> "${currentMatch + 1}/${matches.size}${if (matches.size >= MAX_MATCHES) "+" else ""}"
             }
@@ -101,7 +103,8 @@ sealed interface ViewerIntent {
     data object ZoomIn : ViewerIntent
     data object ZoomOut : ViewerIntent
     data object ToggleSearch : ViewerIntent
-    data class UpdateSearch(val query: String) : ViewerIntent
+    /** [fromLine]: the first line on screen, so that the search lands near it. */
+    data class UpdateSearch(val query: String, val fromLine: Int) : ViewerIntent
     data object NextMatch : ViewerIntent
     data object PreviousMatch : ViewerIntent
     data class SwitchWindow(val window: ViewerWindow) : ViewerIntent
@@ -118,6 +121,6 @@ sealed interface ViewerEffect {
     data class OpenLocalFile(val absolutePath: String, val fileName: String, val mimeType: String) : ViewerEffect
     data class ShareLocalFile(val absolutePath: String, val fileName: String, val mimeType: String) : ViewerEffect
     data class CopyToClipboard(val label: String, val text: String) : ViewerEffect
-    data class ScrollToLine(val line: Int) : ViewerEffect
+    data class ScrollToLine(val line: Int, val column: Int = 0) : ViewerEffect
     data class ShowMessage(val message: UiMessage) : ViewerEffect
 }

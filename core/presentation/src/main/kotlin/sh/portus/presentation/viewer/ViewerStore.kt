@@ -2,6 +2,7 @@ package sh.portus.presentation.viewer
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -10,6 +11,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.PreviewClassifier
@@ -21,6 +23,7 @@ import sh.portus.domain.model.TransferId
 import sh.portus.domain.model.TransferState
 import sh.portus.domain.port.inbound.PreviewRemoteFileUseCase
 import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
+import sh.portus.domain.port.outbound.DispatcherProvider
 import sh.portus.domain.service.ByteSizeFormatter
 import sh.portus.domain.service.MimeTypeResolver
 import sh.portus.presentation.common.UiMessage
@@ -41,6 +44,7 @@ fun interface ViewerStoreFactory {
 class ViewerStore(
     private val preview: PreviewRemoteFileUseCase,
     private val transfers: TransferRemoteFileUseCase,
+    private val dispatchers: DispatcherProvider,
     private val scope: CoroutineScope,
 ) {
     private val _state = MutableStateFlow(ViewerState())
@@ -53,6 +57,7 @@ class ViewerStore(
     val effects: SharedFlow<ViewerEffect> = _effects.asSharedFlow()
 
     private var loadJob: Job? = null
+    private var searchJob: Job? = null
     private var mediaWatchJob: Job? = null
     private var mediaTransferId: TransferId? = null
     private var externalOpenId: TransferId? = null
@@ -86,11 +91,14 @@ class ViewerStore(
             ViewerIntent.ToggleLineNumbers -> updateText { copy(showLineNumbers = !showLineNumbers) }
             ViewerIntent.ZoomIn -> updateText { copy(fontScale = (fontScale + FONT_STEP).coerceAtMost(MAX_FONT_SCALE)) }
             ViewerIntent.ZoomOut -> updateText { copy(fontScale = (fontScale - FONT_STEP).coerceAtLeast(MIN_FONT_SCALE)) }
-            ViewerIntent.ToggleSearch -> updateText {
-                if (searchOpen) copy(searchOpen = false, searchQuery = "", matches = emptyList(), currentMatch = -1)
-                else copy(searchOpen = true)
+            ViewerIntent.ToggleSearch -> {
+                searchJob?.cancel()
+                updateText {
+                    if (searchOpen) copy(searchOpen = false, searchQuery = "", isSearching = false, matches = emptyList(), currentMatch = -1)
+                    else copy(searchOpen = true)
+                }
             }
-            is ViewerIntent.UpdateSearch -> search(intent.query)
+            is ViewerIntent.UpdateSearch -> search(intent.query, intent.fromLine)
             ViewerIntent.NextMatch -> stepMatch(+1)
             ViewerIntent.PreviousMatch -> stepMatch(-1)
             is ViewerIntent.SwitchWindow -> (_state.value.content as? ViewerContentUi.Text)?.let { loadText(it, intent.window) }
@@ -135,14 +143,23 @@ class ViewerStore(
             val domainWindow = if (window == ViewerWindow.TAIL) PreviewWindow.TAIL else PreviewWindow.HEAD
             when (val res = preview.loadText(HostId(content.hostId), RemotePath.of(content.remotePath), domainWindow)) {
                 is DomainResult.Failure -> updateText { copy(isLoading = false, error = res.error.toUiMessage()) }
-                is DomainResult.Success -> applyPreview(res.value)
+                is DomainResult.Success -> applyPreview(res.value, previousWindow = content.window)
             }
         }
     }
 
-    private fun applyPreview(preview: TextPreview) {
+    private suspend fun applyPreview(preview: TextPreview, previousWindow: ViewerWindow) {
+        val lines = if (preview.isBinary) emptyList() else withContext(dispatchers.default) { splitDisplayLines(preview.text) }
+        val before = _state.value.content as? ViewerContentUi.Text ?: return
+        searchJob?.cancel()
         rawText = if (preview.isBinary) "" else preview.text
-        val lines = if (preview.isBinary) emptyList() else splitDisplayLines(preview.text)
+        val window = if (preview.window == PreviewWindow.TAIL) ViewerWindow.TAIL else ViewerWindow.HEAD
+        // The end of a file opens at its last line and its beginning at the first; reloading stays in place.
+        val landing = when {
+            window == ViewerWindow.TAIL -> lines.lastIndex.coerceAtLeast(0)
+            previousWindow == ViewerWindow.TAIL -> 0
+            else -> null
+        }
         val windowLabel = if (preview.isTruncated) {
             val shown = ByteSizeFormatter.format(preview.windowBytes)
             val total = ByteSizeFormatter.format(preview.totalBytes)
@@ -151,32 +168,38 @@ class ViewerStore(
             null
         }
         updateText {
-            val updated = copy(
+            copy(
                 isLoading = false,
                 lines = lines,
                 language = preview.language.toSyntax(),
                 sizeLabel = ByteSizeFormatter.format(preview.totalBytes),
                 windowLabel = windowLabel,
-                window = if (preview.window == PreviewWindow.TAIL) ViewerWindow.TAIL else ViewerWindow.HEAD,
+                window = window,
                 canSwitchWindow = preview.isTruncated,
                 isBinary = preview.isBinary,
                 charset = preview.charsetName,
+                matches = emptyList(),
+                currentMatch = -1,
                 error = null,
             )
-            val matches = computeMatches(lines, updated.searchQuery)
-            updated.copy(matches = matches, currentMatch = if (matches.isEmpty()) -1 else 0)
         }
-        if (preview.window == PreviewWindow.TAIL && !preview.isBinary) {
-            scope.launch { _effects.emit(ViewerEffect.ScrollToLine((lines.size - 1).coerceAtLeast(0))) }
+        if (landing != null) _effects.emit(ViewerEffect.ScrollToLine(landing))
+        if (before.searchQuery.isNotBlank()) {
+            search(before.searchQuery, fromLine = landing ?: before.matches.getOrNull(before.currentMatch)?.line ?: 0)
         }
     }
 
-    private fun search(query: String) {
+    private fun search(query: String, fromLine: Int) {
         val text = _state.value.content as? ViewerContentUi.Text ?: return
-        val matches = computeMatches(text.lines, query)
-        val current = if (matches.isEmpty()) -1 else 0
-        updateText { copy(searchOpen = true, searchQuery = query, matches = matches, currentMatch = current) }
-        if (current >= 0) scope.launch { _effects.emit(ViewerEffect.ScrollToLine(matches[current].line)) }
+        searchJob?.cancel()
+        updateText { copy(searchOpen = true, searchQuery = query, isSearching = true) }
+        searchJob = scope.launch {
+            val matches = withContext(dispatchers.default) { computeMatches(text.lines, query, fromLine) { ensureActive() } }
+            val below = matches.indexOfFirst { it.line >= fromLine }
+            val current = if (below >= 0) below else matches.lastIndex
+            updateText { copy(isSearching = false, matches = matches, currentMatch = current) }
+            if (current >= 0) _effects.emit(ViewerEffect.ScrollToLine(matches[current].line, matches[current].start))
+        }
     }
 
     private fun stepMatch(delta: Int) {
@@ -184,7 +207,7 @@ class ViewerStore(
         if (text.matches.isEmpty()) return
         val next = ((text.currentMatch + delta) % text.matches.size + text.matches.size) % text.matches.size
         updateText { copy(currentMatch = next) }
-        scope.launch { _effects.emit(ViewerEffect.ScrollToLine(text.matches[next].line)) }
+        scope.launch { _effects.emit(ViewerEffect.ScrollToLine(text.matches[next].line, text.matches[next].start)) }
     }
 
     // ------------------------------------------------------------------------------- image and pdf
@@ -316,6 +339,7 @@ class ViewerStore(
     private fun resetJobs() {
         loadJob?.cancel()
         loadJob = null
+        searchJob?.cancel()
         mediaWatchJob?.cancel()
         mediaWatchJob = null
         mediaTransferId?.let { id ->
@@ -342,6 +366,7 @@ class ViewerStore(
 
     companion object {
         private const val MAX_LINE_CHARS = 2_000
+        private const val LINES_PER_CHECK = 1_024
         private const val FONT_STEP = 0.1f
         private const val MIN_FONT_SCALE = 0.7f
         private const val MAX_FONT_SCALE = 1.8f
@@ -353,31 +378,51 @@ class ViewerStore(
             val logical = if (raw.size > 1 && raw.last().isEmpty()) raw.dropLast(1) else raw
             val out = ArrayList<TextLineUi>(logical.size)
             logical.forEachIndexed { index, original ->
-                val clean = original.replace(ansiEscape, "").replace("\t", "    ")
+                // The pattern is costly on a phone: a million plain lines do not run it.
+                val plain = if ('\u001B' in original) original.replace(ansiEscape, "") else original
+                val clean = plain.replace("\t", "    ")
                 if (clean.length <= MAX_LINE_CHARS) {
                     out += TextLineUi(index + 1, clean)
                 } else {
-                    clean.chunked(MAX_LINE_CHARS).forEachIndexed { chunk, part ->
-                        out += TextLineUi(if (chunk == 0) index + 1 else null, part)
+                    var start = 0
+                    while (start < clean.length) {
+                        var end = minOf(start + MAX_LINE_CHARS, clean.length)
+                        if (end < clean.length && clean[end - 1].isHighSurrogate()) end--
+                        out += TextLineUi(if (start == 0) index + 1 else null, clean.substring(start, end))
+                        start = end
                     }
                 }
             }
             return out
         }
 
-        fun computeMatches(lines: List<TextLineUi>, query: String): List<TextMatchUi> {
+        /**
+         * The matches of [query], in the order of the file. Looks down from [fromLine] and then up from
+         * it, so that the [ViewerContentUi.Text.MAX_MATCHES] kept are those around the reader.
+         */
+        fun computeMatches(
+            lines: List<TextLineUi>,
+            query: String,
+            fromLine: Int = 0,
+            checkActive: () -> Unit = {},
+        ): List<TextMatchUi> {
             if (query.isBlank()) return emptyList()
+            val from = fromLine.coerceIn(0, lines.size)
             val matches = ArrayList<TextMatchUi>()
-            for ((index, line) in lines.withIndex()) {
-                var from = 0
-                while (true) {
-                    val found = line.text.indexOf(query, from, ignoreCase = true)
-                    if (found < 0) break
+            search@ for (i in lines.indices) {
+                if (i % LINES_PER_CHECK == 0) checkActive()
+                val index = if (from + i < lines.size) from + i else lines.lastIndex - i
+                // The next piece of a split line completes the matches that cross the cut.
+                val nextPiece = lines.getOrNull(index + 1)?.takeIf { it.number == null }?.text.orEmpty()
+                val text = lines[index].text + nextPiece.take(query.length - 1)
+                var found = text.indexOf(query, ignoreCase = true)
+                while (found >= 0) {
                     matches += TextMatchUi(index, found, found + query.length)
-                    if (matches.size >= ViewerContentUi.Text.MAX_MATCHES) return matches
-                    from = found + query.length.coerceAtLeast(1)
+                    if (matches.size == ViewerContentUi.Text.MAX_MATCHES) break@search
+                    found = text.indexOf(query, found + query.length, ignoreCase = true)
                 }
             }
+            matches.sortWith(compareBy({ it.line }, { it.start }))
             return matches
         }
 
