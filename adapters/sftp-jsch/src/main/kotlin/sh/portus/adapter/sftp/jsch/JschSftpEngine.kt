@@ -491,9 +491,8 @@ internal class JschSftpSession(
         for (raw in entries) {
             val entry = raw as? ChannelSftp.LsEntry ?: continue
             val name = entry.filename
-            if (name == "." || name == "..") continue
+            val childPath = path.entry(name) ?: continue
             val attrs = entry.attrs
-            val childPath = path.resolve(name)
             val (owner, group) = parseOwnerGroup(entry.longname, attrs.uId, attrs.gId)
             val perms = PosixPermissions.fromRawMode(attrs.permissions)
             val modifiedMillis = attrs.mTime.toLong() * 1000L
@@ -636,8 +635,7 @@ internal class JschSftpSession(
             val entries = channel.ls(path.value)
             for (raw in entries) {
                 val entry = raw as? ChannelSftp.LsEntry ?: continue
-                if (entry.filename == "." || entry.filename == "..") continue
-                deleteRecursive(path.resolve(entry.filename), recursive = true)
+                deleteRecursive(path.entry(entry.filename) ?: continue, recursive = true)
             }
         }
         channel.rmdir(path.value)
@@ -650,8 +648,8 @@ internal class JschSftpSession(
             val entries = channel.ls(from.value)
             for (raw in entries) {
                 val entry = raw as? ChannelSftp.LsEntry ?: continue
-                if (entry.filename == "." || entry.filename == "..") continue
-                copyRecursive(from.resolve(entry.filename), to.resolve(entry.filename))
+                val child = from.entry(entry.filename) ?: continue
+                copyRecursive(child, to.resolve(child.name))
             }
             runCatching { channel.chmod(attrs.permissions and 0x1FF, to.value) }
         } else {

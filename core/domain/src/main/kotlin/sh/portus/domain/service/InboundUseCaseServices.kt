@@ -264,6 +264,8 @@ class MutateRemoteNodeService(
         from: RemotePath,
         newName: String,
     ): DomainResult<RemotePath, SftpError> {
+        // A name left as the server has it was not typed: trimming it would rename the item.
+        if (newName == from.name) return DomainResult.ok(from)
         val clean = newName.trim()
         if (clean.isEmpty() || clean.contains('/') || clean == "." || clean == "..") {
             return DomainResult.err(SftpError.InvalidPath(newName))
