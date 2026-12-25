@@ -122,13 +122,17 @@ class HostsStore(
             is HostsIntent.UpdateInitialPath -> updateEditor { copy(initialPath = intent.value) }
             is HostsIntent.UpdateAccentKey -> updateEditor { copy(accentKey = intent.value) }
             is HostsIntent.SetCopyOnServer -> setCopyOnServer(intent.enabled)
-            is HostsIntent.SaveEditor -> saveEditor(intent.connectAfterSave)
+            is HostsIntent.SaveEditor -> saveEditor(intent)
             is HostsIntent.Connect -> connectToHost(intent.hostId, intent.targetPath, openExplorer = intent.openExplorer)
             is HostsIntent.Disconnect -> requestDisconnect(intent.hostId)
             HostsIntent.ConfirmDisconnect -> {
                 val pending = _state.value.disconnectConfirm ?: return
                 _state.update { it.copy(disconnectConfirm = null) }
-                disconnectHost(pending.hostId)
+                if (pending.pendingSave != null) {
+                    saveEditor(pending.pendingSave, confirmed = true)
+                } else {
+                    disconnectHost(pending.hostId)
+                }
             }
             HostsIntent.DismissDisconnect -> _state.update { it.copy(disconnectConfirm = null) }
             HostsIntent.AppEntered -> enterApp()
@@ -219,7 +223,8 @@ class HostsStore(
         }
     }
 
-    private fun saveEditor(connectAfterSave: Boolean) {
+    /** [confirmed] once the user accepted that the running transfers of that server are cancelled. */
+    private fun saveEditor(intent: HostsIntent.SaveEditor, confirmed: Boolean = false) {
         val form = _state.value.editor?.takeUnless { it.isSaving } ?: return
         val portNum = form.port.toIntOrNull()
         val validationError = when {
@@ -236,6 +241,12 @@ class HostsStore(
         if (validationError != null) {
             updateEditor { copy(validationError = validationError) }
             return
+        }
+
+        if (form.editingHostId != null && !confirmed) {
+            val connected = _state.value.hosts.find { it.id == form.editingHostId }?.status == HostCardStatus.Connected
+            val closesSession = form.addressChanged || (form.loginChanged && connected)
+            if (closesSession && askBeforeCancelling(form.editingHostId, pendingSave = intent)) return
         }
 
         updateEditor { copy(isSaving = true) }
@@ -270,7 +281,7 @@ class HostsStore(
                     // It may have been closed meanwhile, and another one opened.
                     _state.update { if (it.editor?.isSaving == true) it.copy(editor = null) else it }
                     _effects.emit(HostsEffect.ShowMessage(UiMessage.HostSaved(result.value.name)))
-                    if (connectAfterSave) {
+                    if (intent.connectAfterSave) {
                         connectToHost(result.value.id.value, result.value.initialPath?.value)
                     }
                 }
@@ -384,13 +395,16 @@ class HostsStore(
     }
 
     private fun requestDisconnect(hostId: String) {
+        if (!askBeforeCancelling(hostId)) disconnectHost(hostId)
+    }
+
+    /** Closing the session cancels [hostId]'s transfers: false when there are none to ask about. */
+    private fun askBeforeCancelling(hostId: String, pendingSave: HostsIntent.SaveEditor? = null): Boolean {
         val running = transfers?.tasks?.value?.count { it.hostId.value == hostId && it.isUnfinished } ?: 0
-        if (running > 0) {
-            val hostName = _state.value.hosts.find { it.id == hostId }?.name ?: hostId
-            _state.update { it.copy(disconnectConfirm = DisconnectConfirmUi(hostId, hostName, running)) }
-        } else {
-            disconnectHost(hostId)
-        }
+        if (running == 0) return false
+        val hostName = _state.value.hosts.find { it.id == hostId }?.name ?: hostId
+        _state.update { it.copy(disconnectConfirm = DisconnectConfirmUi(hostId, hostName, running, pendingSave)) }
+        return true
     }
 
     private fun disconnectHost(hostId: String) {

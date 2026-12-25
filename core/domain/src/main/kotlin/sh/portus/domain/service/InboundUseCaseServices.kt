@@ -134,6 +134,13 @@ class ManageHostsService(
         )
         hostRepository.upsert(profile)
         if (existing != null) {
+            // Another machine: what is open or under way belongs to the old one, so it ends like a
+            // disconnect. The same machine only has to log in again if it is connected now; without
+            // a session its waiting transfers go on with the new login.
+            val moved = existing.address != profile.address
+            if (moved || (!existing.logsInLike(profile) && sessionCoordinator.isConnected(hostId))) {
+                sessionCoordinator.disconnect(hostId)
+            }
             (existing.authMethod.secretIds() - profile.authMethod.secretIds()).forEach { secretVault.delete(it) }
         }
         return DomainResult.ok(profile)

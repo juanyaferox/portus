@@ -78,7 +78,7 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * Si en el servidor ya hay una con ese nombre, se sube al lado como `carpeta (1)`; nunca se mezcla con la existente.
   * Viaja como **una sola transferencia** (una fila en la cola y una sola notificación): empieza a subir mientras recorre la carpeta del móvil, crea cada subcarpeta al paso y abre cada archivo solo cuando le toca subir. Si se corta o falla algún archivo, reintentar solo envía lo que falta.
   * Al terminar, un solo aviso por la carpeta entera: «Carpeta «fotos» subida a /srv: 12 archivos», o cuántos fallaron. Una carpeta sin archivos solo se crea.
-* Cerrar una sesión cancela sus transferencias tras confirmarlo. La reconexión es *single-flight*: una sola por servidor aunque varias transferencias la pidan a la vez.
+* Cerrar una sesión cancela sus transferencias tras confirmarlo. Guardar un servidor con otra dirección, o conectado y con otro usuario o contraseña, también la cierra, con la misma pregunta. La reconexión es *single-flight*: una sola por servidor aunque varias transferencias la pidan a la vez.
 
 ## Fase 4 — Pulido avanzado
 

@@ -86,6 +86,10 @@ data class HostProfile(
         require(name.isNotBlank()) { "Host name must not be blank" }
         require(username.isNotBlank()) { "Username must not be blank" }
     }
+
+    /** Whether connecting with [other] reaches the same machine as the same user, with the same secrets. */
+    fun logsInLike(other: HostProfile): Boolean =
+        address == other.address && username == other.username && authMethod == other.authMethod
 }
 
 data class HostWithBookmarks(

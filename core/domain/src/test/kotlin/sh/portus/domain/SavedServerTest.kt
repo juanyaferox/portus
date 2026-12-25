@@ -188,4 +188,119 @@ class SavedServerTest {
         assertTrue(rig.save(AuthInput.SshKey("other key"), existing = locked, host = "192.0.2.7").isSuccess)
         assertEquals(listOf("other key", null), rig.secretsOf(locked))
     }
+
+    @Test
+    fun `Changing the address of a connected server closes the session to the old machine`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.connected()
+        val old = rig.engine.lastSession!!
+
+        rig.save(AuthInput.Password("pw"), existing = id, host = "192.0.2.6")
+
+        assertFalse(old.isAlive, "the old link is closed")
+        assertNull(rig.coordinator.sessions.value[id])
+        val now = (rig.coordinator.connect(id) as DomainResult.Success).value
+        assertEquals("192.0.2.6", now.address.host)
+        assertEquals("192.0.2.6", rig.engine.lastTarget!!.address.host)
+    }
+
+    @Test
+    fun `A new user or password logs in again, a new name leaves the session open`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.connected()
+
+        rig.manageHosts.saveHost(rig.request(AuthInput.Password(null), id).copy(name = "despacho", accentColorKey = "amber"))
+        assertTrue(rig.coordinator.isConnected(id), "same login: the session stays")
+
+        rig.manageHosts.saveHost(rig.request(AuthInput.Password(null), id).copy(username = "luis"))
+        assertFalse(rig.coordinator.isConnected(id), "another user")
+
+        rig.coordinator.connect(id)
+        rig.save(AuthInput.Password("typed again"), existing = id)
+        assertFalse(rig.coordinator.isConnected(id), "another password")
+    }
+
+    @Test
+    fun `Transfers with the old machine end when the address changes, and never reach the new one`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        try {
+            val id = rig.connected()
+            rig.startDownload(id)
+
+            rig.save(AuthInput.Password("pw"), existing = id, host = "192.0.2.6")
+            rig.scope.advanceUntilIdle()
+
+            assertEquals(listOf(TransferState.Cancelled), rig.transfers.tasks.value.map { it.state })
+            assertEquals(1, rig.engine.connectCalls, "nothing reconnected by itself")
+        } finally {
+            rig.scope.cancel()
+        }
+    }
+
+    @Test
+    fun `Fixing the password of a server that is not connected keeps its transfers`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        try {
+            val id = rig.connected()
+            rig.startDownload(id)
+            rig.engine.lastSession!!.close()
+
+            rig.save(AuthInput.Password("pw"), existing = id)
+            rig.scope.advanceUntilIdle()
+
+            assertTrue(rig.transfers.tasks.value.single().isUnfinished)
+        } finally {
+            rig.scope.cancel()
+        }
+    }
+
+    @Test
+    fun `A connection still opening when the address changes does not end up on the old machine`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.saved(AuthInput.Password("pw"))
+        rig.trust("192.0.2.5", "192.0.2.6")
+        rig.engine.beforeAnswer = {
+            rig.engine.beforeAnswer = null
+            rig.save(AuthInput.Password("pw"), existing = id, host = "192.0.2.6")
+        }
+
+        val info = (rig.coordinator.connect(id) as DomainResult.Success).value
+
+        assertEquals("192.0.2.6", info.address.host)
+        assertEquals("192.0.2.6", rig.engine.lastTarget!!.address.host)
+        assertEquals(1, rig.opened.count { it.isAlive }, "the old link is closed")
+    }
+
+    @Test
+    fun `Deleting a connected server ends its session and its transfers`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        try {
+            val id = rig.connected()
+            rig.startDownload(id)
+
+            rig.manageHosts.deleteHost(id)
+            rig.scope.advanceUntilIdle()
+
+            assertEquals(listOf(TransferState.Cancelled), rig.transfers.tasks.value.map { it.state })
+            assertFalse(rig.engine.lastSession!!.isAlive)
+            assertTrue(rig.coordinator.sessions.value.isEmpty())
+            assertEquals(1, rig.engine.connectCalls, "nothing reconnected by itself")
+        } finally {
+            rig.scope.cancel()
+        }
+    }
+
+    @Test
+    fun `A connection still opening when its server is deleted is closed and forgotten`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.saved(AuthInput.Password("pw"))
+        rig.trust("192.0.2.5")
+        rig.engine.beforeAnswer = { rig.manageHosts.deleteHost(id) }
+
+        val result = rig.coordinator.connect(id)
+
+        assertEquals(DomainResult.err(SftpError.Failed(FailureReason.HOST_MISSING)), result)
+        assertTrue(rig.coordinator.sessions.value.isEmpty(), "no session of a deleted server: ${rig.coordinator.sessions.value}")
+        assertTrue(rig.opened.none { it.isAlive })
+    }
 }

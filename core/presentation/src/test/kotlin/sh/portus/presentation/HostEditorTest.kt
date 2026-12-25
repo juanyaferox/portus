@@ -225,4 +225,37 @@ class HostEditorTest {
         then(HostsIntent.UpdateSshPassphrase("phrase"), HostsIntent.SaveEditor(connectAfterSave = false))
         assertNull(editor)
     }
+
+    @Test
+    fun `Moving a server with transfers under way asks before cancelling them`() = editorTest {
+        val nas = saved("nas", "192.0.2.5")
+        startDownload(nas)
+        then(HostsIntent.OpenEditHost(nas))
+        then(HostsIntent.UpdateHost("192.0.2.6"), HostsIntent.UpdatePassword("pw"), HostsIntent.SaveEditor(connectAfterSave = false))
+
+        val confirm = store.state.value.disconnectConfirm
+        assertEquals("nas" to 1, confirm?.let { it.hostName to it.activeTransfers })
+        then(HostsIntent.DismissDisconnect)
+        assertEquals("192.0.2.6", editor!!.host, "what was typed is kept")
+        assertTrue(transfers.tasks.value.single().isUnfinished)
+
+        then(HostsIntent.SaveEditor(connectAfterSave = false))
+        then(HostsIntent.ConfirmDisconnect)
+        assertNull(editor)
+        assertEquals("192.0.2.6", hosts.getById(HostId(nas))!!.address.host)
+        assertEquals(TransferState.Cancelled, transfers.tasks.value.single().state)
+        assertEquals(HostCardStatus.Closed, store.state.value.hosts.single().status)
+    }
+
+    @Test
+    fun `Renaming a server with transfers under way just saves`() = editorTest {
+        val nas = saved("nas", "192.0.2.5")
+        startDownload(nas)
+        then(HostsIntent.OpenEditHost(nas))
+        then(HostsIntent.UpdateName("despacho"), HostsIntent.SaveEditor(connectAfterSave = false))
+
+        assertNull(store.state.value.disconnectConfirm)
+        assertNull(editor)
+        assertTrue(transfers.tasks.value.single().isUnfinished)
+    }
 }
