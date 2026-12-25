@@ -36,6 +36,8 @@ data class HostCardUi(
 
 data class HostEditorFormUi(
     val editingHostId: String? = null,
+    /** Set while a new server is made from this saved one. */
+    val copyOfHostId: String? = null,
     val name: String = "",
     val host: String = "",
     val port: String = "22",
@@ -51,7 +53,7 @@ data class HostEditorFormUi(
     val checkingServerCopy: Boolean = false,
     val validationError: ValidationReason? = null,
     val isSaving: Boolean = false,
-    /** This form as it was opened, for a server already saved. */
+    /** This form as it was opened, for a server already saved or a copy of one. */
     val saved: HostEditorFormUi? = null,
     /** The saved SSH key has its passphrase saved too. */
     val hasSavedPassphrase: Boolean = false,
@@ -104,6 +106,9 @@ data class HostsState(
 sealed interface HostsIntent {
     data object OpenNewHost : HostsIntent
     data class OpenEditHost(val hostId: String) : HostsIntent
+
+    /** A new server that starts as a copy of [hostId]; nothing is saved until the user does. */
+    data class DuplicateHost(val hostId: String) : HostsIntent
     data object DismissEditor : HostsIntent
     data class UpdateName(val value: String) : HostsIntent
     data class UpdateHost(val value: String) : HostsIntent

@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -39,9 +40,13 @@ import sh.portus.designsystem.compose.theme.PortusAccent
 import sh.portus.designsystem.compose.theme.PortusTheme
 import sh.portus.designsystem.compose.theme.PortusThemeStyle
 import sh.portus.presentation.hosts.HostAccess
+import sh.portus.presentation.hosts.HostCardStatus
+import sh.portus.presentation.hosts.HostCardUi
 import sh.portus.presentation.hosts.HostEditorFormUi
 import sh.portus.presentation.hosts.HostsIntent
+import sh.portus.presentation.hosts.HostsState
 import sh.portus.ui.compose.hosts.HostEditorSheetContent
+import sh.portus.ui.compose.hosts.HostsScreen
 
 /** The server form on the smallest phone and with big letters (captures under build/screenshots). */
 @RunWith(RobolectricTestRunner::class)
@@ -97,6 +102,19 @@ class ServerEditorTest {
             }
         }
         capture("editor-access-font15")
+    }
+
+    @Test
+    fun theServersMenuDuplicatesIt() {
+        val nas = HostCardUi(
+            id = "nas", name = "NAS", initials = "NA", addressDisplay = "ana@192.0.2.5:22", username = "ana", accentKey = "emerald",
+            access = HostAccess.NONE, status = HostCardStatus.Idle, initialPath = null, bookmarks = emptyList(),
+        )
+        show { HostsScreen(state = HostsState(hosts = listOf(nas), isLoading = false), onIntent = { intents += it }) }
+        capture("hosts-access-none")
+        compose.onNodeWithContentDescription("Opciones de NAS").performClick()
+        compose.onNodeWithText("Duplicar").performClick()
+        assertEquals(listOf<HostsIntent>(HostsIntent.DuplicateHost("nas")), intents.toList())
     }
 
     @Test

@@ -176,6 +176,7 @@ fun HostsScreen(
                         host = host,
                         onConnect = { onIntent(HostsIntent.Connect(host.id)) },
                         onEdit = { onIntent(HostsIntent.OpenEditHost(host.id)) },
+                        onDuplicate = { onIntent(HostsIntent.DuplicateHost(host.id)) },
                         onDisconnect = if (host.status == HostCardStatus.Connected || host.status == HostCardStatus.Lost) {
                             { onIntent(HostsIntent.Disconnect(host.id)) }
                         } else {
@@ -305,6 +306,7 @@ private fun HostModuleWidget(
     host: HostCardUi,
     onConnect: () -> Unit,
     onEdit: () -> Unit,
+    onDuplicate: () -> Unit,
     onDisconnect: (() -> Unit)?,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
@@ -388,6 +390,7 @@ private fun HostModuleWidget(
                                 PortusMenuItem(label = "Desconectar", icon = PortusIcons.Close, onClick = { menuOpen = false; onDisconnect() })
                             }
                             PortusMenuItem(label = "Editar", icon = PortusIcons.Edit, onClick = { menuOpen = false; onEdit() })
+                            PortusMenuItem(label = "Duplicar", icon = PortusIcons.Copy, onClick = { menuOpen = false; onDuplicate() })
                             PortusMenuDivider()
                             PortusMenuItem(label = "Borrar", icon = PortusIcons.Trash, danger = true, onClick = { menuOpen = false; onDelete() })
                         }
@@ -652,7 +655,11 @@ internal fun HostEditorSheetContent(
     Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
         PortusSheetHeader(
             eyebrow = if (form.isEditing) "configuración del módulo" else "nuevo módulo sftp",
-            title = if (form.isEditing) "Editar servidor" else "Nuevo servidor",
+            title = when {
+                form.isEditing -> "Editar servidor"
+                form.copyOfHostId != null -> "Duplicar servidor"
+                else -> "Nuevo servidor"
+            },
             subtitle = "Credenciales cifradas con Android Keystore",
             onClose = { onIntent(HostsIntent.DismissEditor) },
             closeDescription = "Cerrar sin guardar",

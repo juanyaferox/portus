@@ -15,6 +15,7 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
 
 * **Gestión de servidores SFTP orientada a VPN:** Alta/edición de perfiles (Host/IP, Puerto, Usuario Linux y cómo entrar: contraseña, clave SSH o sin contraseña), bookmarks de rutas rápidas y cifrado silencioso en reposo mediante **Android Keystore (AES-256-GCM)**.
   * La contraseña guardada es de la dirección y el puerto para los que se escribió: si cambias uno de los dos, el editor la vuelve a pedir (o la *passphrase*, con clave SSH).
+  * **Duplicar**, en el menú «···» de cada servidor, abre uno nuevo con todo copiado y el nombre «X (copia)». La contraseña se copia mientras no cambies la dirección ni el puerto; si los cambias, se vuelve a pedir igual que al editar.
   * **Sin contraseña** es para servidores donde la red ya te identifica, como Tailscale SSH: Portus entra con el método `none` de SSH y no guarda nada. Si el servidor no lo admite, el aviso lo dice.
 * **Seguridad SSH TOFU:** Verificación de huella `SHA-256` en la primera conexión y alerta explícita si la clave del servidor cambia, con gestión/revocación en Ajustes.
 * **Explorador en lista o cuadrícula:**

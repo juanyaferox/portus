@@ -54,6 +54,8 @@ sealed interface AuthInput {
 
 data class SaveHostRequest(
     val existingId: HostId? = null,
+    /** A new server made from this one: a secret left empty in [auth] is taken from it. */
+    val copyOf: HostId? = null,
     val name: String,
     val host: String,
     val port: Int = HostAddress.DEFAULT_SSH_PORT,

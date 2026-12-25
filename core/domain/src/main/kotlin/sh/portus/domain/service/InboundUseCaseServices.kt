@@ -74,41 +74,49 @@ class ManageHostsService(
         }
 
         val existing = request.existingId?.let { hostRepository.getById(it) }
+        val source = existing ?: request.copyOf?.let { hostRepository.getById(it) }
         val hostId = existing?.id ?: HostId(idGenerator.nextId())
         val address = HostAddress(cleanHost, request.port)
         val initialPath = request.initialPath?.trim()?.takeIf { it.isNotEmpty() }?.let { RemotePath.of(it) }
 
         // A password or passphrase was typed for one machine: at another address it is asked for again.
-        val sameMachine = existing?.address == address
+        val sameMachine = source?.address == address
         // Each new secret gets an id of its own: until the host is saved it keeps the ones it had.
         val newSecrets = LinkedHashMap<String, String>()
         fun newSecret(kind: String, value: String): String =
             "host:${hostId.value}:$kind:${idGenerator.nextId()}".also { newSecrets[it] = value }
+        /** The saved secret [id]; a copy gets its own, so it does not depend on the other server. */
+        suspend fun keepSecret(kind: String, id: String): String? =
+            if (existing != null) id else secretVault.retrieve(id)?.let { newSecret(kind, it) }
+        val incomplete = DomainResult.err(SftpError.Failed(FailureReason.INCOMPLETE_HOST))
+        val unreadable = DomainResult.err(SftpError.Failed(FailureReason.NO_SAVED_CREDENTIALS))
 
         val authMethod = when (val auth = request.auth) {
             is AuthInput.Password -> {
-                val saved = existing?.authMethod as? AuthMethod.Password
-                if (!auth.password.isNullOrEmpty()) {
-                    AuthMethod.Password(newSecret("password", auth.password))
-                } else {
-                    saved?.takeIf { sameMachine } ?: return DomainResult.err(SftpError.Failed(FailureReason.INCOMPLETE_HOST))
+                val saved = source?.authMethod as? AuthMethod.Password
+                val passwordId = when {
+                    !auth.password.isNullOrEmpty() -> newSecret("password", auth.password)
+                    saved == null || !sameMachine -> return incomplete
+                    else -> keepSecret("password", saved.secretId) ?: return unreadable
                 }
+                AuthMethod.Password(passwordId)
             }
             is AuthInput.SshKey -> {
-                val saved = existing?.authMethod as? AuthMethod.SshKey
+                val saved = source?.authMethod as? AuthMethod.SshKey
                 val newKey = auth.privateKeyPem?.trim()
-                val keyId = if (!newKey.isNullOrEmpty()) {
-                    newSecret("ssh_key", newKey)
-                } else {
-                    saved?.privateKeySecretId ?: return DomainResult.err(SftpError.Failed(FailureReason.INCOMPLETE_HOST))
+                val keyId = when {
+                    !newKey.isNullOrEmpty() -> newSecret("ssh_key", newKey)
+                    saved == null -> return incomplete
+                    else -> keepSecret("ssh_key", saved.privateKeySecretId) ?: return unreadable
                 }
                 val savedPassphraseId = saved?.passphraseSecretId
                 val passphraseId = when {
                     !auth.passphrase.isNullOrEmpty() -> newSecret("ssh_passphrase", auth.passphrase)
-                    sameMachine || savedPassphraseId == null -> savedPassphraseId
+                    savedPassphraseId == null -> null
+                    sameMachine -> keepSecret("ssh_passphrase", savedPassphraseId) ?: return unreadable
                     // A new key came along: it has no passphrase.
                     !newKey.isNullOrEmpty() -> null
-                    else -> return DomainResult.err(SftpError.Failed(FailureReason.INCOMPLETE_HOST))
+                    else -> return incomplete
                 }
                 AuthMethod.SshKey(keyId, passphraseId)
             }

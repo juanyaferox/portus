@@ -107,7 +107,8 @@ class HostsStore(
     fun dispatch(intent: HostsIntent) {
         when (intent) {
             HostsIntent.OpenNewHost -> showEditor(HostEditorFormUi())
-            is HostsIntent.OpenEditHost -> openEditHost(intent.hostId)
+            is HostsIntent.OpenEditHost -> openSavedHost(intent.hostId) { copy(editingHostId = intent.hostId) }
+            is HostsIntent.DuplicateHost -> openSavedHost(intent.hostId) { copy(copyOfHostId = intent.hostId, name = "$name (copia)") }
             HostsIntent.DismissEditor -> showEditor(null)
             is HostsIntent.UpdateName -> updateEditor { copy(name = intent.value, validationError = null) }
             is HostsIntent.UpdateHost -> updateEditor { copy(host = intent.value, validationError = null) }
@@ -203,12 +204,12 @@ class HostsStore(
         }
     }
 
-    private fun openEditHost(hostId: String) {
+    /** Opens the editor on what is saved of [hostId]; [purpose] says what for. */
+    private fun openSavedHost(hostId: String, purpose: HostEditorFormUi.() -> HostEditorFormUi) {
         scope.launch {
             val profile = manageHosts.getHost(HostId(hostId)) ?: return@launch
             val auth = profile.authMethod
             val form = HostEditorFormUi(
-                editingHostId = profile.id.value,
                 name = profile.name,
                 host = profile.address.host,
                 port = profile.address.port.toString(),
@@ -218,7 +219,7 @@ class HostsStore(
                 accentKey = profile.accentColorKey,
                 copyOnServer = profile.copyOnServer,
                 hasSavedPassphrase = auth is AuthMethod.SshKey && auth.passphraseSecretId != null,
-            )
+            ).purpose()
             showEditor(form.copy(saved = form))
         }
     }
@@ -264,6 +265,7 @@ class HostsStore(
             val result = manageHosts.saveHost(
                 SaveHostRequest(
                     existingId = form.editingHostId?.let { HostId(it) },
+                    copyOf = form.copyOfHostId?.let { HostId(it) },
                     name = form.name,
                     host = form.host,
                     port = portNum!!,

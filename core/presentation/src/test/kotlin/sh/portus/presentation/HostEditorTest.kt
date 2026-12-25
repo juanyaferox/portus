@@ -213,6 +213,34 @@ class HostEditorTest {
     }
 
     @Test
+    fun `Duplicating a server opens a new one with everything copied, and its password if it stays there`() = editorTest {
+        val nas = saved("nas", "192.0.2.5")
+        then(HostsIntent.OpenEditHost(nas))
+        then(
+            HostsIntent.UpdatePort("2222"), HostsIntent.UpdatePassword("pw"), HostsIntent.UpdateInitialPath("/srv"),
+            HostsIntent.UpdateAccentKey("amber"), HostsIntent.SaveEditor(connectAfterSave = false),
+        )
+        val original = hosts.getById(HostId(nas))!!
+
+        then(HostsIntent.DuplicateHost(nas))
+        assertEquals("nas (copia)", editor!!.name)
+        assertFalse(editor!!.isEditing)
+        then(HostsIntent.UpdateUsername("luis"), HostsIntent.SaveEditor(connectAfterSave = false))
+
+        assertNull(editor)
+        val copy = store.state.value.hosts.single { it.id != nas }.let { hosts.getById(HostId(it.id))!! }
+        assertEquals(original, hosts.getById(HostId(nas)))
+        assertEquals(
+            original.copy(id = copy.id, name = "nas (copia)", username = "luis", authMethod = copy.authMethod),
+            copy,
+        )
+
+        then(HostsIntent.DuplicateHost(nas))
+        then(HostsIntent.UpdateHost("192.0.2.6"), HostsIntent.SaveEditor(connectAfterSave = false))
+        assertEquals(ValidationReason.RETYPE_PASSWORD, editor!!.validationError)
+    }
+
+    @Test
     fun `Choosing another way in asks for what it needs`() = editorTest {
         val nas = saved("nas", "192.0.2.5")
         then(HostsIntent.OpenEditHost(nas))
