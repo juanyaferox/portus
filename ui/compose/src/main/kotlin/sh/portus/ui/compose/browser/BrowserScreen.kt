@@ -1426,8 +1426,6 @@ private fun InputDialog(
     placeholder: String? = null,
     keyboardType: KeyboardType = KeyboardType.Text,
 ) {
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(focus) { focus.requestFocus() }
     PortusDialog(
         onDismissRequest = onDismiss,
         eyebrow = eyebrow,
@@ -1436,6 +1434,8 @@ private fun InputDialog(
         onConfirm = onConfirm,
         confirmEnabled = value.isNotBlank(),
     ) {
+        val focus = remember { FocusRequester() }
+        LaunchedEffect(focus) { focus.requestFocus() }
         PortusTextField(
             value = value,
             onValueChange = onValueChange,

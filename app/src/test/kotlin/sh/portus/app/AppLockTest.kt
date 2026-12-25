@@ -1,20 +1,31 @@
 package sh.portus.app
 
 import android.app.Application
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToKeyAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
+import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -51,6 +62,8 @@ import sh.portus.domain.contract.TestDispatcherProvider
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostProfile
 import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.LastSession
+import sh.portus.domain.model.LastSessionState
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.UserPreferences
 import sh.portus.domain.port.inbound.AuthInput
@@ -70,17 +83,20 @@ import sh.portus.domain.port.outbound.SecretVault
 import sh.portus.domain.port.outbound.SftpEngine
 import sh.portus.domain.port.outbound.ThumbnailStore
 import sh.portus.presentation.browser.BrowserIntent
+import sh.portus.presentation.transfers.TransfersIntent
 import sh.portus.presentation.viewer.ViewerIntent
 import sh.portus.ui.compose.PortusAppRoot
 import sh.portus.ui.compose.common.AuthResult
 import sh.portus.ui.compose.common.DeviceAuthenticator
 import sh.portus.ui.compose.common.PlatformActions
 import sh.portus.ui.compose.viewmodel.BrowserViewModel
+import sh.portus.ui.compose.viewmodel.TransfersViewModel
 import sh.portus.ui.compose.viewmodel.ViewerViewModel
 
 /**
- * The app lock on the real app root, with the real wiring over in-memory adapters: it neither skips
- * itself nor gets stuck.
+ * The app lock on the real app root, with the real wiring over in-memory adapters: whatever is open
+ * when it engages stays out of sight and reach until the unlock, and it neither skips itself nor
+ * gets stuck.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, qualifiers = "w384dp-h832dp-xxhdpi")
@@ -154,6 +170,7 @@ class AppLockTest {
 
     @Before
     fun saveAServer() {
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(true)
         stopKoin()
         val saved = runBlocking {
             koin.get<ManageHostsUseCase>().saveHost(
@@ -218,9 +235,171 @@ class AppLockTest {
         compose.waitForIdle()
     }
 
+    private fun press(key: Int) {
+        compose.runOnUiThread {
+            compose.activity.window.decorView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
+            compose.activity.window.decorView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
+        }
+        compose.waitForIdle()
+    }
+
     private fun shown(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
 
     private fun assertLocked(locked: Boolean) = assertEquals("locked", locked, shown("Bloqueado"))
+
+    /** Sheets, dialogs and menus are windows of their own, each one more semantics root. */
+    private fun assertWindows(count: Int) =
+        assertEquals("windows", count, compose.onAllNodes(isRoot()).fetchSemanticsNodes().size)
+
+    @Test
+    fun theServerEditorHidesBehindTheLockAndComesBackWithWhatWasTyped() {
+        launchUnlocked()
+        compose.onNodeWithContentDescription("Añadir servidor").performClick()
+        compose.onNode(hasSetTextAction() and hasContentDescription("Nombre visible")).performTextInput("oficina")
+        compose.onNode(hasSetTextAction() and hasContentDescription("Contraseña Linux")).performTextInput("demo")
+        assertWindows(2)
+
+        leaveAndReturn()
+        assertLocked(true)
+        assertWindows(1)
+
+        answer(AuthResult.Success)
+        assertLocked(false)
+        assertWindows(2)
+        compose.onNode(hasSetTextAction() and hasText("oficina")).assertExists()
+        compose.onNodeWithText("VER").performClick()
+        compose.onNode(hasSetTextAction() and hasText("demo")).assertExists()
+    }
+
+    @Test
+    fun theTransfersSheetHidesBehindTheLockAndComesBack() {
+        launchUnlocked()
+        compose.runOnUiThread {
+            ViewModelProvider(compose.activity)[TransfersViewModel::class.java].dispatch(TransfersIntent.OpenSheet)
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Descargas").assertExists()
+        assertWindows(2)
+
+        leaveAndReturn()
+        assertLocked(true)
+        assertWindows(1)
+
+        answer(AuthResult.Success)
+        assertLocked(false)
+        assertWindows(2)
+        compose.onNodeWithText("Descargas").assertExists()
+    }
+
+    @Test
+    fun anOpenMenuHidesBehindTheLockAndComesBack() {
+        launchUnlocked()
+        compose.onNodeWithContentDescription("Opciones de casa").performClick()
+        compose.onNodeWithText("Borrar").assertExists()
+
+        leaveAndReturn()
+        assertLocked(true)
+        assertWindows(1)
+
+        answer(AuthResult.Success)
+        compose.onNodeWithText("Borrar").performClick()
+        compose.onNodeWithText("¿Eliminar «casa»?").assertExists()
+
+        leaveAndReturn()
+        assertWindows(1)
+        answer(AuthResult.Success)
+        compose.onNodeWithText("¿Eliminar «casa»?").assertExists()
+    }
+
+    @Test
+    fun theTrustQuestionOfAReconnectionAtStartWaitsForTheUnlock() {
+        lastSession.record.value = LastSession(server.id, LastSessionState.OPEN)
+        launch()
+        assertEquals("it did try to reconnect", 1, engine.connectCalls)
+        assertLocked(true)
+        assertWindows(1)
+
+        answer(AuthResult.Success)
+        compose.onNodeWithText("Verificar huella SSH").assertExists()
+    }
+
+    @Test
+    fun aDialogComesBackReadyToType() {
+        launchInTheServer()
+        compose.runOnUiThread {
+            ViewModelProvider(compose.activity)[BrowserViewModel::class.java].dispatch(BrowserIntent.OpenCreateFolder)
+        }
+        compose.onNode(hasSetTextAction()).assertIsFocused().performTextInput("fotos")
+
+        leaveAndReturn()
+        assertWindows(1)
+        answer(AuthResult.Success)
+        compose.onNode(hasSetTextAction() and hasText("fotos")).assertIsFocused()
+    }
+
+    @Test
+    fun whatIsTypedOnTheLockDoesNotLandInTheFieldBehindIt() {
+        launchInTheServer()
+        compose.onNodeWithContentDescription("Buscar").performClick()
+        compose.onNode(hasSetTextAction()).performClick().performTextInput("inf")
+
+        leaveAndReturn()
+        assertLocked(true)
+        press(KeyEvent.KEYCODE_X)
+
+        answer(AuthResult.Success)
+        compose.onNode(hasSetTextAction() and hasText("inf")).assertExists()
+    }
+
+    @Test
+    fun aKeyboardCannotReachWhatIsBehindTheLock() {
+        launch()
+        answer(AuthResult.Cancelled)
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        // Like Android, a Tab with nothing focused goes into the first thing that takes it.
+        compose.runOnUiThread { compose.activity.window.decorView.restoreDefaultFocus() }
+        repeat(8) {
+            press(KeyEvent.KEYCODE_ENTER)
+            press(KeyEvent.KEYCODE_TAB)
+        }
+        assertEquals("«Desbloquear» was pressed", 2, authenticator.asked.size)
+
+        answer(AuthResult.Success)
+        assertLocked(false)
+        // Nothing else was: no editor or menu open, no connection made, still on Servers.
+        assertWindows(1)
+        assertEquals(0, engine.connectCalls)
+        compose.onNodeWithContentDescription("Servidores").assertIsSelected()
+    }
+
+    @Test
+    fun nothingBehindTheLockIsReachableByTalkBack() {
+        launch()
+        assertLocked(true)
+
+        // Only what the lock screen itself says may be left in the merged tree.
+        val reachableLabels = mutableListOf<String>()
+        fun collect(node: SemanticsNode) {
+            node.config.getOrNull(SemanticsProperties.Text)?.forEach { reachableLabels += it.text }
+            node.config.getOrNull(SemanticsProperties.ContentDescription)?.let { reachableLabels += it }
+            node.children.forEach(::collect)
+        }
+        compose.onAllNodes(isRoot()).fetchSemanticsNodes().forEach(::collect)
+        val allowed = setOf(
+            "PORTUS",
+            "Bloqueado",
+            "PORTUS ESTÁ BLOQUEADO",
+            "Usa tu huella, rostro o el PIN del dispositivo para acceder a tus servidores.",
+            "Verificando…",
+            "Desbloquear",
+        )
+        assertEquals(emptyList<String>(), reachableLabels.filterNot { it in allowed })
+
+        answer(AuthResult.Success)
+        compose.onNodeWithContentDescription("Añadir servidor").assertExists()
+        compose.onNodeWithText("casa").assertExists()
+        compose.onNodeWithContentDescription("Ajustes").assertExists()
+    }
 
     @Test
     fun unlockingDoesNotLeaveTheNextReturnUnlocked() {

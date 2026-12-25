@@ -3,6 +3,7 @@ package sh.portus.ui.compose
 import androidx.compose.runtime.CompositionLocalProvider
 import sh.portus.designsystem.compose.components.portusMenuBackdropSource
 import sh.portus.designsystem.compose.components.LocalPortusMenuBackdrop
+import sh.portus.designsystem.compose.components.LocalPortusWindowsHidden
 import sh.portus.designsystem.compose.components.PortusMenuBackdrop
 import sh.portus.designsystem.compose.components.DockClearance
 import sh.portus.designsystem.compose.components.PortusSheet
@@ -16,6 +17,7 @@ import android.graphics.drawable.ColorDrawable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalView
 import sh.portus.designsystem.compose.components.portusBackdrop
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -37,7 +39,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -325,14 +330,37 @@ fun PortusAppRoot(
             view.context.findActivity()?.window?.setBackgroundDrawable(ColorDrawable(colors.canvas.toArgb()))
         }
 
+        val focusManager = LocalFocusManager.current
+        LaunchedEffect(lockState.isLocked) {
+            if (lockState.isLocked) focusManager.clearFocus(force = true)
+        }
+
         val menuBackdrop = remember { PortusMenuBackdrop() }
-        CompositionLocalProvider(LocalPortusMenuBackdrop provides menuBackdrop) {
+        CompositionLocalProvider(
+            LocalPortusMenuBackdrop provides menuBackdrop,
+            LocalPortusWindowsHidden provides lockState.isLocked,
+        ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .portusMenuBackdropSource(menuBackdrop)
                 .portusBackdrop(),
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    // Out of reach while locked: for TalkBack and for the Tab key of a keyboard.
+                    .then(
+                        if (lockState.isLocked) {
+                            Modifier
+                                .clearAndSetSemantics {}
+                                .focusProperties { onEnter = { cancelFocusChange() } }
+                                .focusGroup()
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -461,6 +489,7 @@ fun PortusAppRoot(
                     onTrust = { hostsViewModel.dispatch(HostsIntent.AcceptTofuAndConnect) },
                     onDismiss = { hostsViewModel.dispatch(HostsIntent.DismissTofu) },
                 )
+            }
             }
 
             // The lock covers at once (nothing may show through) and lifts away with a fade.
