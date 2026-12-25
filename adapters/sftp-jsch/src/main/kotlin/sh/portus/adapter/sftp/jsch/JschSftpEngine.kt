@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
 import sh.portus.domain.model.ByteSpan
 import sh.portus.domain.model.ConnectionTarget
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemoteNode
@@ -187,10 +188,19 @@ class JschSftpEngine(
             is ResolvedCredentials.SshKey -> {
                 val keyBytes = credentials.privateKeyPem.toByteArray(StandardCharsets.UTF_8)
                 val passBytes = credentials.passphrase?.toByteArray(StandardCharsets.UTF_8)
-                jsch.addIdentity("portus-key", keyBytes, null, passBytes)
+                try {
+                    jsch.addIdentity("portus-key", keyBytes, null, null)
+                } catch (e: JSchException) {
+                    throw UnusableKeyException(FailureReason.PRIVATE_KEY_INVALID, e)
+                }
+                val key = jsch.identityRepository.identities.single()
+                if (!key.setPassphrase(passBytes)) throw UnusableKeyException(FailureReason.KEY_PASSPHRASE_REJECTED)
             }
         }
     }
+
+    /** The saved private key cannot sign, whatever the server says: [reason] tells why. */
+    private class UnusableKeyException(val reason: FailureReason, cause: Throwable? = null) : Exception(cause)
 
     private fun buildTunedSession(
         jsch: JSch,
@@ -252,6 +262,7 @@ class JschSftpEngine(
         val msg = error.message.orEmpty()
         val cause = generateSequence(error) { it.cause }.toList()
         return when {
+            error is UnusableKeyException -> SftpError.Failed(error.reason)
             cause.any {
                 it is UnknownHostException ||
                     it is ConnectException ||

@@ -4,6 +4,7 @@ import kotlinx.coroutines.test.runTest
 import org.apache.sshd.common.NamedFactory
 import org.apache.sshd.common.cipher.BuiltinCiphers
 import org.apache.sshd.common.config.keys.KeyUtils
+import org.apache.sshd.common.config.keys.PublicKeyEntry
 import org.apache.sshd.common.config.keys.writer.openssh.OpenSSHKeyEncryptionContext
 import org.apache.sshd.common.config.keys.writer.openssh.OpenSSHKeyPairResourceWriter
 import org.apache.sshd.common.kex.BuiltinDHFactories
@@ -11,12 +12,15 @@ import org.apache.sshd.common.keyprovider.KeyPairProvider
 import org.apache.sshd.server.ServerBuilder
 import org.apache.sshd.server.SshServer
 import org.apache.sshd.sftp.server.SftpSubsystemFactory
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
+import org.junit.jupiter.params.provider.ValueSource
 import sh.portus.domain.model.ConnectionTarget
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.RemotePath
@@ -90,6 +94,46 @@ class JschKeyAuthenticationTest {
         val key = KeyUtils.generateKeyPair(type, size)
         val result = connect(key, ResolvedCredentials.SshKey(key.toOpenSshFile(passphrase), passphrase))
         assertTrue(result is DomainResult.Success, "got $result")
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["ssh-ed25519", "ecdsa-sha2-nistp256"])
+    fun `A wrong or missing passphrase is told as such`(type: String) = runTest {
+        val key = KeyUtils.generateKeyPair(type, 256)
+        val file = key.toOpenSshFile("a long phrase")
+        for (passphrase in listOf("another phrase", null)) {
+            assertEquals(
+                DomainResult.err(SftpError.Failed(FailureReason.KEY_PASSPHRASE_REJECTED)),
+                connect(key, ResolvedCredentials.SshKey(file, passphrase)),
+                "passphrase: $passphrase",
+            )
+        }
+    }
+
+    @Test
+    fun `A text that is not a whole private key is told as such`() = runTest {
+        val key = KeyUtils.generateKeyPair("ssh-ed25519", 256)
+        val file = key.toOpenSshFile(null)
+        val notKeys = mapOf(
+            "the public key" to PublicKeyEntry.toString(key.public),
+            "a key with a line missing" to file.lines().filterIndexed { index, _ -> index != 2 }.joinToString("\n"),
+            "a key cut short" to file.take(file.length / 2),
+            "any other text" to "hello",
+        )
+        for ((name, text) in notKeys) {
+            assertEquals(
+                DomainResult.err(SftpError.Failed(FailureReason.PRIVATE_KEY_INVALID)),
+                connect(key, ResolvedCredentials.SshKey(text, null)),
+                name,
+            )
+        }
+    }
+
+    @Test
+    fun `A key the server does not know is a rejected login`() = runTest {
+        val stranger = KeyUtils.generateKeyPair("ssh-ed25519", 256)
+        val result = connect(KeyUtils.generateKeyPair("ssh-ed25519", 256), ResolvedCredentials.SshKey(stranger.toOpenSshFile(null), null))
+        assertTrue(result is DomainResult.Failure && result.error is SftpError.AuthFailed, "got $result")
     }
 
     @Test

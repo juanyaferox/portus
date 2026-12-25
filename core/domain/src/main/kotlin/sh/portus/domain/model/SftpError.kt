@@ -93,6 +93,12 @@ enum class FailureReason {
     /** The server has no stored password or key (for instance after a restore). */
     NO_SAVED_CREDENTIALS,
 
+    /** The saved private key cannot be read: cut short, not a private key, or of an unknown kind. */
+    PRIVATE_KEY_INVALID,
+
+    /** The private key is encrypted and its passphrase is missing or wrong. */
+    KEY_PASSPHRASE_REJECTED,
+
     /** The server form reached the domain with fields missing or an invalid port. */
     INCOMPLETE_HOST,
 }
