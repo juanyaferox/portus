@@ -2,6 +2,8 @@ package sh.portus.ui.compose
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.os.Bundle
+import android.os.Parcel
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +27,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
+import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -127,6 +130,22 @@ class ServerEditorTest {
         assertEquals(1, picks)
         compose.onNodeWithText("Es la clave pública; elige la privada, sin .pub").assertExists()
         capture("editor-key-is-public")
+    }
+
+    /** Android keeps the state of a stopped app outside it: the picker is one way of stopping. */
+    @Test
+    fun whatIsTypedNeverGoesIntoTheStateAndroidKeeps() {
+        form = form.copy(access = HostAccess.SSH_KEY, sshPrivateKey = "the private key", sshPassphrase = "the passphrase")
+        showEditor()
+        val kept = Bundle()
+        compose.runOnUiThread { InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(compose.activity, kept) }
+        val parcel = Parcel.obtain().apply { writeBundle(kept) }
+        val bytes = parcel.marshall().also { parcel.recycle() }
+        for (secret in listOf(form.sshPrivateKey, form.sshPassphrase)) {
+            for (charset in listOf(Charsets.UTF_8, Charsets.UTF_16LE)) {
+                assertFalse("«$secret» is in the saved state", String(bytes, Charsets.ISO_8859_1).contains(String(secret.toByteArray(charset), Charsets.ISO_8859_1)))
+            }
+        }
     }
 
     @Test

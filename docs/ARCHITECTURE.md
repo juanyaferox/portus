@@ -107,6 +107,7 @@ Cada tecnología externa vive en su propio módulo implementando **solo sus puer
   * Un archivo dañado se cambia por uno vacío y uno ilegible cuenta como vacío: la app arranca con los valores por defecto, nunca se cierra.
 * `:adapter-crypto-keystore` → `SecretVault`
   * `store` devuelve `SECRET_NOT_STORED` si el Keystore falla, nunca lanza. Solo si la clave maestra ya no sirve (tras actualizar Android o restaurar) se crea otra: lo cifrado con la antigua se lee como no guardado. Cada secreto nuevo lleva su propio id y el servidor apunta a él cuando ya está en disco; después se borran los que deja de usar. Un servidor duplicado (`SaveHostRequest.copyOf`) se lleva una copia de los secretos con ids propios: borrar o cambiar el original no le afecta.
+  * Lo que se escribe en un `PortusTextField` no pasa al estado que Android guarda de la app al pararla: contraseñas y claves solo salen de la memoria hacia el `SecretVault`.
 * `:adapter-local-files` → `LocalFileGateway`, `LocalSourceGateway` (SAF / compartir), `ThumbnailStore`, `TransferBackgroundBridge`
   * `LocalSourceGateway.describeFolder` recorre a lo ancho una carpeta elegida con `OpenDocumentTree` y devuelve sus subcarpetas y archivos con su ruta relativa. Pide las columnas con la forma `Bundle` de `query` y las lee por nombre: hay proveedores que ignoran la proyección.
 * `:adapter-network-android` → `NetworkMonitor`
