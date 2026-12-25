@@ -6,6 +6,7 @@ import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
+import com.jcraft.jsch.SftpATTRS
 import com.jcraft.jsch.SftpException
 import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.UserInfo
@@ -21,6 +22,7 @@ import kotlinx.coroutines.withContext
 import sh.portus.domain.model.ByteSpan
 import sh.portus.domain.model.ConnectionTarget
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemoteNode
@@ -665,13 +667,21 @@ internal class JschSftpSession(
 
     private fun copyRecursive(from: RemotePath, to: RemotePath) {
         val attrs = channel.lstat(from.value)
-        if (attrs.isDir && !attrs.isLink) {
+        if (attrs.isSpecial) throw ExpectedFailure(SftpError.Failed(FailureReason.SPECIAL_FILE, from.name))
+        if (attrs.isLink) {
+            channel.symlink(channel.readlink(from.value), to.value)
+        } else if (attrs.isDir) {
             channel.mkdir(to.value)
             val entries = channel.ls(from.value)
             for (raw in entries) {
                 val entry = raw as? ChannelSftp.LsEntry ?: continue
-                if (entry.filename == "." || entry.filename == "..") continue
-                copyRecursive(from.resolve(entry.filename), to.resolve(entry.filename))
+                if (entry.filename == "." || entry.filename == ".." || entry.attrs.isSpecial) continue
+                try {
+                    copyRecursive(from.resolve(entry.filename), to.resolve(entry.filename))
+                } catch (e: SftpException) {
+                    // A disk without links (FAT, exFAT) gets the rest of the folder.
+                    if (!entry.attrs.isLink || !isAlive) throw e
+                }
             }
             runCatching { channel.chmod(attrs.permissions and 0x1FF, to.value) }
         } else {
@@ -749,6 +759,9 @@ internal class JschSftpSession(
 
     /** Ends an [execute] block with a domain error the block found itself. */
     private class ExpectedFailure(val error: SftpError) : Exception()
+
+    /** Neither file, folder nor link; opening a pipe would block the session until someone writes to it. */
+    private val SftpATTRS.isSpecial: Boolean get() = isFifo || isSock || isChr || isBlk
 
     private fun parseOwnerGroup(longname: String?, uid: Int, gid: Int): Pair<String, String> {
         if (longname.isNullOrBlank()) return uid.toString() to gid.toString()

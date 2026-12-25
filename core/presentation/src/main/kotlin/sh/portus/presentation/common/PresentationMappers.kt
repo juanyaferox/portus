@@ -102,6 +102,7 @@ private fun FailureReason.toErrorKind(): ErrorKind = when (this) {
     FailureReason.REMOTE_FILE_CHANGED -> ErrorKind.REMOTE_FILE_CHANGED
     FailureReason.NOT_RESUMABLE -> ErrorKind.NOT_RESUMABLE
     FailureReason.NOT_SUPPORTED -> ErrorKind.NOT_SUPPORTED
+    FailureReason.SPECIAL_FILE -> ErrorKind.SPECIAL_FILE
     FailureReason.HOST_MISSING -> ErrorKind.HOST_MISSING
     FailureReason.NO_SAVED_CREDENTIALS -> ErrorKind.NO_SAVED_CREDENTIALS
     FailureReason.INCOMPLETE_HOST -> ErrorKind.INCOMPLETE_HOST

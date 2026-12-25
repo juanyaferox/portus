@@ -64,7 +64,7 @@ interface SftpBrowserOps {
 
     /**
      * Copies [from], a folder whole, to [to]; fails with [SftpError.AlreadyExists] and leaves [to] if it
-     * is there.
+     * is there. Links are copied as links. Pipes, sockets and devices inside a folder are left out.
      */
     suspend fun copy(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError>
 }
