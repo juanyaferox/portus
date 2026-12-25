@@ -346,6 +346,8 @@ fun PortusAppRoot(
                 .portusMenuBackdropSource(menuBackdrop)
                 .portusBackdrop(),
         ) {
+            // Until the settings are read nobody knows if there is a lock: nothing shows behind it for a moment.
+            if (!lockState.preferencesLoaded) return@Box
             Box(
                 modifier = Modifier
                     .fillMaxSize()

@@ -29,11 +29,15 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -107,7 +111,13 @@ class AppLockTest {
     val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val clock = FakeClock()
-    private val preferences = FakePreferencesRepository(UserPreferences(appLockEnabled = true))
+
+    /** Whether the phone has read the settings yet: until then nobody knows if there is a lock. */
+    private val settingsRead = MutableStateFlow(true)
+    private val savedPreferences = FakePreferencesRepository(UserPreferences(appLockEnabled = true))
+    private val preferences = object : PreferencesRepository by savedPreferences {
+        override fun observePreferences() = savedPreferences.observePreferences().onStart { settingsRead.first { it } }
+    }
     private val lastSession = FakeLastSessionStore()
     private val engine = FakeSftpEngine(
         expectedPassword = "pw",
@@ -313,6 +323,20 @@ class AppLockTest {
         assertWindows(1)
         answer(AuthResult.Success)
         compose.onNodeWithText("¿Eliminar «casa»?").assertExists()
+    }
+
+    @Test
+    fun nothingShowsWhileItIsNotKnownWhetherThereIsALock() {
+        settingsRead.value = false
+        launch()
+        assertFalse("the servers show", shown("casa"))
+        assertLocked(false)
+
+        settingsRead.value = true
+        compose.waitForIdle()
+        assertLocked(true)
+        answer(AuthResult.Success)
+        assertTrue("the servers are back", shown("casa"))
     }
 
     @Test
