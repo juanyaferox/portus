@@ -463,6 +463,7 @@ fun PortusAppRoot(
                     prompt = prompt,
                     onTrust = { hostsViewModel.dispatch(HostsIntent.AcceptTofuAndConnect) },
                     onDismiss = { hostsViewModel.dispatch(HostsIntent.DismissTofu) },
+                    onCopyFingerprint = { platform.copyToClipboard("Huella SSH", it) },
                 )
             }
 

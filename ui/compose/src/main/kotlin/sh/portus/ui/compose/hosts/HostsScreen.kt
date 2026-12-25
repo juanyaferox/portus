@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -968,23 +969,27 @@ private fun LedPicker(selected: String, onSelect: (String) -> Unit) {
     }
 }
 
+/**
+ * The server's key, before trusting it: its fingerprint, which can be copied, and the command that
+ * prints it on the server. When it changed, the trusted one shows above it and not connecting is the
+ * prominent answer.
+ */
 @Composable
 fun TofuVerificationDialog(
     prompt: TofuPromptUi,
     onTrust: () -> Unit,
     onDismiss: () -> Unit,
+    onCopyFingerprint: (String) -> Unit,
 ) {
     val colors = PortusThemeTokens.colors
-    val mono = PortusThemeTokens.mono
-    val accent = if (prompt.isKeyChanged) colors.danger else colors.accent
-
     PortusDialog(
         onDismissRequest = onDismiss,
         eyebrow = "seguridad ssh",
         title = if (prompt.isKeyChanged) "La huella SSH ha cambiado" else "Verificar huella SSH",
-        confirmLabel = if (prompt.isKeyChanged) "Actualizar y confiar" else "Confiar y conectar",
+        confirmLabel = if (prompt.isKeyChanged) "Confiar en la nueva" else "Confiar y conectar",
         onConfirm = onTrust,
-        tone = if (prompt.isKeyChanged) DialogTone.DANGER else DialogTone.SIGNAL,
+        dismissLabel = if (prompt.isKeyChanged) "No conectar" else "Cancelar",
+        tone = if (prompt.isKeyChanged) DialogTone.WARNING else DialogTone.SIGNAL,
     ) {
         PortusDialogText(
             if (prompt.isKeyChanged) {
@@ -993,18 +998,52 @@ fun TofuVerificationDialog(
                 "Primera conexión con ${prompt.hostName} (${prompt.host}:${prompt.port}). Comprueba la huella antes de confiar:"
             },
         )
-        Column(
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.canvas, RoundedCornerShape(16.dp))
-                .padding(14.dp),
-        ) {
-            PortusMicroLabel(text = prompt.algorithm, color = colors.textDim)
-            Text(prompt.sha256, style = mono.code.copy(fontSize = 11.5.sp), color = accent)
-            prompt.expectedSha256?.let { prev ->
-                Text("Anterior: $prev", style = mono.meta, color = colors.textDim)
+        if (prompt.isKeyChanged) {
+            FingerprintBox(
+                label = "guardada",
+                algorithm = prompt.expectedAlgorithm.orEmpty(),
+                sha256 = prompt.expectedSha256.orEmpty(),
+                color = colors.textPrimary,
+            )
+        }
+        FingerprintBox(
+            label = if (prompt.isKeyChanged) "nueva" else "huella",
+            algorithm = prompt.algorithm,
+            sha256 = prompt.sha256,
+            color = if (prompt.isKeyChanged) colors.danger else colors.accent,
+            onCopy = { onCopyFingerprint(prompt.sha256) },
+        )
+        prompt.checkCommand?.let { command ->
+            PortusDialogText("En el servidor tiene que salir la misma:")
+            Text(command, style = PortusThemeTokens.mono.code.copy(fontSize = 11.5.sp), color = colors.textPrimary)
+        }
+    }
+}
+
+@Composable
+private fun FingerprintBox(label: String, algorithm: String, sha256: String, color: Color, onCopy: (() -> Unit)? = null) {
+    val colors = PortusThemeTokens.colors
+    var copied by remember(sha256) { mutableStateOf(false) }
+    Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.canvas, RoundedCornerShape(16.dp))
+            // The word key brings its own margin.
+            .padding(start = 14.dp, end = 2.dp, top = 14.dp, bottom = 14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PortusMicroLabel(text = label, color = colors.textDim, modifier = Modifier.weight(1f))
+            if (onCopy != null) {
+                PortusWordButton(
+                    label = if (copied) "copiada" else "copiar",
+                    onClick = { onCopy(); copied = true },
+                    // Its touch target reaches past the line, which stays as tall as its label.
+                    modifier = Modifier.height(16.dp).wrapContentHeight(unbounded = true),
+                )
             }
         }
+        Text(algorithm, style = PortusThemeTokens.mono.meta, color = colors.textMuted)
+        Text(sha256, style = PortusThemeTokens.mono.code.copy(fontSize = 11.5.sp), color = color, modifier = Modifier.padding(end = 12.dp))
     }
 }

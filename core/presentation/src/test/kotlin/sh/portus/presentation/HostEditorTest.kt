@@ -30,6 +30,7 @@ import sh.portus.domain.contract.SequentialIdGenerator
 import sh.portus.domain.contract.TestDispatcherProvider
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostId
+import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.HostProfile
 import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.RemotePath
@@ -355,6 +356,22 @@ class HostEditorTest {
         assertEquals(ValidationReason.RETYPE_PASSPHRASE, editor!!.validationError)
         then(HostsIntent.UpdateSshPassphrase("phrase"), HostsIntent.SaveEditor(connectAfterSave = false))
         assertNull(editor)
+    }
+
+    @Test
+    fun `A changed host key shows both keys with their kind, and how to check the new one`() = editorTest {
+        val nas = saved("nas", "192.0.2.5")
+        val before = engine.serverFingerprint
+        for ((algorithm, file) in listOf("ecdsa-sha2-nistp256" to "ecdsa", "ssh-rsa" to "rsa", "ssh-ed25519" to "ed25519", "ssh-dss" to null)) {
+            engine.serverFingerprint = HostKeyFingerprint(algorithm, "SHA256:new")
+            then(HostsIntent.Connect(nas))
+
+            val prompt = store.state.value.tofuPrompt!!
+            assertEquals(before, HostKeyFingerprint(prompt.expectedAlgorithm!!, prompt.expectedSha256!!))
+            assertEquals(engine.serverFingerprint, HostKeyFingerprint(prompt.algorithm, prompt.sha256))
+            assertEquals(file?.let { "ssh-keygen -lf /etc/ssh/ssh_host_${it}_key.pub" }, prompt.checkCommand)
+            then(HostsIntent.DismissTofu)
+        }
     }
 
     @Test

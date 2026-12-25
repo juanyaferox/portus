@@ -19,6 +19,8 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * La clave privada se pega o se elige de un fichero (hasta 64 KB). Si es la pública (`.pub`) o no es una clave, se dice bajo el campo. Del fichero no se guarda nada: la clave va cifrada, como la contraseña.
   * **Sin contraseña** es para servidores donde la red ya te identifica, como Tailscale SSH: Portus entra con el método `none` de SSH y no guarda nada. Si el servidor no lo admite, el aviso lo dice.
 * **Seguridad SSH TOFU:** Verificación de huella `SHA-256` en la primera conexión y alerta explícita si la clave del servidor cambia, con gestión/revocación en Ajustes.
+  * La huella se puede copiar, y debajo sale el comando que la muestra en el servidor (`ssh-keygen -lf …`, el de su tipo de clave) para compararlas.
+  * Si la clave cambia se ven la guardada y la nueva, cada una con su tipo, y «No conectar» es la respuesta destacada.
 * **Explorador en lista o cuadrícula:**
   * **Lista** por defecto, o cuadrícula de **2 a 6** columnas (desde Ajustes, barra rápida y gesto *pinch-to-zoom*).
   * Múltiples pestañas de sesiones activas, *breadcrumbs* interactivos, filtro rápido, toggle `.dotfiles`, carpetas primero y ordenación por nombre/tamaño/fecha/extensión.

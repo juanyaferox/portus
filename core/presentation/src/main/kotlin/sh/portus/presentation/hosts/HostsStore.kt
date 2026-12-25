@@ -410,6 +410,7 @@ class HostsStore(
                             port = error.port,
                             algorithm = error.actual.algorithm,
                             sha256 = error.actual.sha256,
+                            expectedAlgorithm = error.expected.algorithm,
                             expectedSha256 = error.expected.sha256,
                             isKeyChanged = true,
                             pendingTargetPath = targetPath,
