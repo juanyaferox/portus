@@ -76,6 +76,10 @@ data class ChmodEditorUi(
     val isSingleItem: Boolean,
     val isApplying: Boolean = false,
     val symlinkTarget: String? = null,
+    /** Folders among [targetPaths] when the batch mixes files and folders; empty otherwise. */
+    val directoryPaths: Set<String> = emptySet(),
+    /** Mode applied to folders when [directoryPaths] is non-empty and differs from [octalDisplay]. */
+    val directoryOctalDisplay: String? = null,
 ) {
     fun hasBit(scopeRow: Int, permCol: Int): Boolean {
         val shift = when (scopeRow) {

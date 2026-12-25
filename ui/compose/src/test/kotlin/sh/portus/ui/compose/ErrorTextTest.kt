@@ -44,4 +44,10 @@ class ErrorTextTest {
         )
         assertEquals("«fotos» se está subiendo. Cancela esa subida para poder renombrar.", text(BlockedChange.RENAME))
     }
+
+    @Test
+    fun mixedChmodSaysBothModes() {
+        assertEquals("chmod 644 aplicado a 2 elementos", UiMessage.ChmodApplied(2, "644").toSpanishText())
+        assertEquals("chmod 644 (carpetas 755) aplicado a 2 elementos", UiMessage.ChmodApplied(2, "644", "755").toSpanishText())
+    }
 }

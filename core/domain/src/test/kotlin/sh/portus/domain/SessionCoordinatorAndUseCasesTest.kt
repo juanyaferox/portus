@@ -23,6 +23,7 @@ import sh.portus.domain.contract.FakeSecretVault
 import sh.portus.domain.contract.SequentialIdGenerator
 import sh.portus.domain.contract.TestDispatcherProvider
 import sh.portus.domain.model.ActiveSessionInfo
+import sh.portus.domain.model.ChmodReport
 import sh.portus.domain.model.DeleteReport
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostId
@@ -148,7 +149,7 @@ class SessionCoordinatorAndUseCasesTest {
         val created = mutate.createDirectory(profile.id, RemotePath.of("/srv"), "ssl")
         assertTrue(created is DomainResult.Success)
         val chmodded = mutate.chmodAll(profile.id, listOf(RemotePath.of("/srv/ssl")), PosixPermissions.fromOctal("700")!!)
-        assertEquals(DomainResult.ok(1), chmodded)
+        assertEquals(ChmodReport(listOf(RemotePath.of("/srv/ssl"))), chmodded)
         val renamed = mutate.rename(profile.id, RemotePath.of("/srv/ssl"), "certs")
         assertEquals(DomainResult.ok(RemotePath.of("/srv/certs")), renamed)
         val copied = mutate.copyAll(profile.id, listOf(RemotePath.of("/srv/nginx.conf")), RemotePath.of("/srv/certs"))
@@ -337,5 +338,15 @@ class SessionCoordinatorAndUseCasesTest {
 
         rig.lastSessions.record.value = LastSession(HostId("deleted"), LastSessionState.OPEN)
         assertNull(rig.manageSessions.sessionToResume(), "a server that is gone")
+    }
+
+    @Test
+    fun `withExecuteWhereRead adds execute only on scopes that have read`() {
+        assertEquals("0755", PosixPermissions.fromOctal("644")!!.withExecuteWhereRead().toOctalString())
+        assertEquals("0750", PosixPermissions.fromOctal("640")!!.withExecuteWhereRead().toOctalString())
+        assertEquals("0700", PosixPermissions.fromOctal("600")!!.withExecuteWhereRead().toOctalString())
+        assertEquals("0555", PosixPermissions.fromOctal("444")!!.withExecuteWhereRead().toOctalString())
+        assertEquals("0200", PosixPermissions.fromOctal("200")!!.withExecuteWhereRead().toOctalString())
+        assertEquals("0755", PosixPermissions.fromOctal("755")!!.withExecuteWhereRead().toOctalString())
     }
 }

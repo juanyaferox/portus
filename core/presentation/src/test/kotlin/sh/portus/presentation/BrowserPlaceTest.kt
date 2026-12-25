@@ -520,4 +520,85 @@ class BrowserPlaceTest {
         assertEquals("/srv", h.state.currentPath)
         assertFalse(h.state.canNavigateBack)
     }
+
+    @Test
+    fun `Dismissing the permissions sheet while applying does not bring it back if chmod fails`() = browse { h ->
+        h.alfa.put("/srv/", "/srv/a.txt", "/srv/b.txt")
+        h.open(h.alfa)
+        val gate = CompletableDeferred<Unit>()
+        h.alfa.fs.chmodGate = { path ->
+            gate.await()
+            h.alfa.engine.lastSession!!.failNextWith = SftpError.PermissionDenied(path)
+        }
+
+        h.send(BrowserIntent.OpenChmodBatch(listOf("/srv/a.txt")), BrowserIntent.ToggleChmodBit(0, 2))
+        h.browser.dispatch(BrowserIntent.ApplyChmod)
+        h.scope.advanceUntilIdle()
+        assertTrue(h.state.inspector!!.isApplying)
+
+        h.send(BrowserIntent.DismissInspector)
+        assertNull(h.state.inspector)
+
+        gate.complete(Unit)
+        h.scope.advanceUntilIdle()
+
+        assertNull(h.state.inspector, "dismissed sheet must stay closed after failure")
+        assertEquals(UiMessage.ConnectionError(ErrorKind.PERMISSION_DENIED, "a.txt"), h.messages.last())
+    }
+
+    @Test
+    fun `A partial chmod failure refreshes the listing so changed items show their new mode`() = browse { h ->
+        h.alfa.put("/srv/", "/srv/a.txt", "/srv/b.txt")
+        h.open(h.alfa)
+        h.alfa.fs.chmodGate = { path ->
+            if (path == RemotePath.of("/srv/b.txt")) {
+                h.alfa.engine.lastSession!!.failNextWith = SftpError.PermissionDenied(path)
+            }
+        }
+
+        h.send(
+            BrowserIntent.OpenChmodBatch(listOf("/srv/a.txt", "/srv/b.txt")),
+            BrowserIntent.ToggleChmodBit(0, 2), // 0644 -> 0744
+            BrowserIntent.ApplyChmod,
+        )
+
+        assertEquals("744", h.state.items.single { it.fullName == "a.txt" }.octalPermissions)
+        assertEquals("644", h.state.items.single { it.fullName == "b.txt" }.octalPermissions)
+        assertEquals(UiMessage.ConnectionError(ErrorKind.PERMISSION_DENIED, "b.txt"), h.messages.last())
+    }
+
+    @Test
+    fun `Applying one mode to a mix of files and folders keeps folders enterable with execute where read is set`() = browse { h ->
+        h.alfa.put("/srv/", "/srv/www/", "/srv/logs/", "/srv/a.txt")
+        h.open(h.alfa)
+
+        // Folder first, file second (matching folders-first display order).
+        h.send(BrowserIntent.OpenChmodBatch(listOf("/srv/www", "/srv/a.txt")))
+        assertEquals("0644", h.state.inspector!!.octalDisplay, "a mix starts from a file mode so files are not made executable")
+        assertEquals("0755", h.state.inspector!!.directoryOctalDisplay, "tells what folders will receive")
+
+        // Turn off group read and others read: 0644 -> 0600; folder must get 0700 (x where r is set).
+        h.send(
+            BrowserIntent.ToggleChmodBit(1, 0),
+            BrowserIntent.ToggleChmodBit(2, 0),
+        )
+        assertEquals("0700", h.state.inspector!!.directoryOctalDisplay)
+
+        h.send(BrowserIntent.ApplyChmod)
+
+        assertEquals("600", h.state.items.single { it.fullName == "a.txt" }.octalPermissions)
+        assertEquals("700", h.state.items.single { it.fullName == "www" }.octalPermissions)
+        assertEquals(UiMessage.ChmodApplied(count = 2, octal = "600", directoryOctal = "700"), h.messages.last())
+
+        // Folder-only selection is not a mix: the user controls every bit directly.
+        h.send(
+            BrowserIntent.OpenChmodBatch(listOf("/srv/www", "/srv/logs")),
+            BrowserIntent.ToggleChmodBit(0, 2), // 0700 -> 0600
+        )
+        assertNull(h.state.inspector!!.directoryOctalDisplay)
+        h.send(BrowserIntent.ApplyChmod)
+        assertEquals("600", h.state.items.single { it.fullName == "www" }.octalPermissions)
+        assertEquals("600", h.state.items.single { it.fullName == "logs" }.octalPermissions)
+        assertEquals(UiMessage.ChmodApplied(count = 2, octal = "600", directoryOctal = null), h.messages.last())
+    }
 }

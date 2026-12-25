@@ -1097,6 +1097,14 @@ internal fun FileInspectorSheetContent(
             onToggleBit = { r, c -> onIntent(BrowserIntent.ToggleChmodBit(r, c)) },
             containerColor = colors.surface,
         )
+        inspector.directoryOctalDisplay?.let { dirOctal ->
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Carpetas: $dirOctal (mantienen acceso donde hay lectura)",
+                style = mono.meta,
+                color = colors.textMuted,
+            )
+        }
 
         Spacer(Modifier.height(16.dp))
         if (inspector.isSingleItem) {

@@ -826,12 +826,18 @@ class BrowserStore(
 
     private fun openChmodForPaths(paths: List<String>) {
         if (paths.isEmpty()) return
-        val firstNode = rawNodes.find { it.path.value == paths.first() }
+        val nodesByPath = rawNodes.associateBy { it.path.value }
+        val firstNode = nodesByPath[paths.first()]
         if (paths.size == 1 && firstNode != null) {
             openSingleInspector(firstNode)
             return
         }
-        val basePerms = firstNode?.permissions ?: PosixPermissions.DEFAULT_FILE
+        val dirPaths = paths.filterTo(LinkedHashSet()) { nodesByPath[it]?.isNavigableDirectory == true }
+        val isMixed = dirPaths.isNotEmpty() && dirPaths.size < paths.size
+        // When a batch mixes files and folders, seed from a file so files don't inherit a folder's +x.
+        val seedNode = if (isMixed) paths.firstNotNullOfOrNull { p -> nodesByPath[p]?.takeUnless { it.isNavigableDirectory } } else firstNode
+        val basePerms = seedNode?.permissions ?: PosixPermissions.DEFAULT_FILE
+        val mixedDirs = if (isMixed) dirPaths else emptySet()
         _state.update {
             it.copy(
                 inspector = ChmodEditorUi(
@@ -845,6 +851,8 @@ class BrowserStore(
                     octalDisplay = basePerms.toOctalString(),
                     rwxDisplay = basePerms.toRwxString(),
                     isSingleItem = false,
+                    directoryPaths = mixedDirs,
+                    directoryOctalDisplay = directoryOctalFor(basePerms, mixedDirs),
                 ),
             )
         }
@@ -861,35 +869,58 @@ class BrowserStore(
                     modeBits = updated.mode,
                     octalDisplay = updated.toOctalString(),
                     rwxDisplay = updated.toRwxString(),
+                    directoryOctalDisplay = directoryOctalFor(updated, insp.directoryPaths),
                 ),
             )
         }
     }
 
+    private fun directoryOctalFor(perms: PosixPermissions, mixedDirs: Set<String>): String? {
+        if (mixedDirs.isEmpty()) return null
+        val dirPerms = perms.withExecuteWhereRead()
+        return dirPerms.toOctalString().takeIf { dirPerms != perms }
+    }
+
     private fun applyChmod() {
         val hostId = _state.value.activeHostId ?: return
         val insp = _state.value.inspector ?: return
+        if (insp.isApplying) return
+        val targetHost = HostId(hostId)
         val originFolder = RemotePath.of(_state.value.currentPath)
         val perms = PosixPermissions(insp.modeBits)
-        _state.update { it.copy(inspector = insp.copy(isApplying = true)) }
+        val dirPaths = insp.directoryPaths.mapTo(HashSet()) { RemotePath.of(it) }
+        val dirPerms = if (dirPaths.isNotEmpty()) perms.withExecuteWhereRead() else perms
+        val applying = insp.copy(isApplying = true)
+        _state.update { it.copy(inspector = applying) }
         scope.launch {
             val remotePaths = insp.targetPaths.map { RemotePath.of(it) }
-            when (val res = mutateRemote.chmodAll(HostId(hostId), remotePaths, perms)) {
-                is DomainResult.Success -> {
-                    _state.update {
-                        it.copy(
+            val report = mutateRemote.chmodAll(targetHost, remotePaths, perms, dirPaths, dirPerms)
+            val error = report.error
+            if (error == null) {
+                var clearedSelection = false
+                _state.update { current ->
+                    if (current.inspector == applying) {
+                        clearedSelection = current.selectionMode || current.selectedPaths.isNotEmpty()
+                        current.copy(
                             inspector = null,
                             selectionMode = false,
                             selectedPaths = emptySet(),
                         )
+                    } else {
+                        current
                     }
-                    _effects.emit(BrowserEffect.ShowMessage(UiMessage.ChmodApplied(res.value, perms.toCompactOctal())))
-                    refreshIfViewing(HostId(hostId), originFolder)
                 }
-                is DomainResult.Failure -> {
-                    _state.update { it.copy(inspector = insp.copy(isApplying = false)) }
-                    _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
+                if (clearedSelection) reprojectState()
+                val dirCompact = dirPerms.toCompactOctal().takeIf { dirPaths.isNotEmpty() && dirPerms != perms }
+                _effects.emit(BrowserEffect.ShowMessage(UiMessage.ChmodApplied(report.changed.size, perms.toCompactOctal(), dirCompact)))
+                refreshIfViewing(targetHost, originFolder)
+            } else {
+                // Never bring back a sheet the user already dismissed (or overwrite a different one).
+                _state.update { current ->
+                    if (current.inspector == applying) current.copy(inspector = applying.copy(isApplying = false)) else current
                 }
+                _effects.emit(BrowserEffect.ShowMessage(error.toUiMessage()))
+                if (report.changed.isNotEmpty()) refreshIfViewing(targetHost, originFolder)
             }
         }
     }

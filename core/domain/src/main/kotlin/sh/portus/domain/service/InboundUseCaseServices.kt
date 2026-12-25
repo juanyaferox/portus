@@ -8,6 +8,7 @@ import sh.portus.domain.model.AuthMethod
 import sh.portus.domain.model.Bookmark
 import sh.portus.domain.model.BusyItem
 import sh.portus.domain.model.CellDensity
+import sh.portus.domain.model.ChmodReport
 import sh.portus.domain.model.ConcurrentTransfers
 import sh.portus.domain.model.DeleteReport
 import sh.portus.domain.model.DomainResult
@@ -329,18 +330,24 @@ class MutateRemoteNodeService(
         hostId: HostId,
         paths: List<RemotePath>,
         permissions: PosixPermissions,
-    ): DomainResult<Int, SftpError> {
-        if (paths.isEmpty()) return DomainResult.ok(0)
-        return coordinator.withActiveSession(hostId) { session ->
-            var count = 0
+        directoryPaths: Set<RemotePath>,
+        directoryPermissions: PosixPermissions,
+    ): ChmodReport {
+        if (paths.isEmpty()) return ChmodReport(emptyList())
+        // Outside the block, which runs again from the start if the link drops half way.
+        val changed = LinkedHashSet<RemotePath>()
+        val outcome = coordinator.withActiveSession(hostId) { session ->
             for (path in paths) {
-                when (val res = session.chmod(path, permissions)) {
+                if (path in changed) continue
+                val mode = if (path in directoryPaths) directoryPermissions else permissions
+                when (val res = session.chmod(path, mode)) {
                     is DomainResult.Failure -> return@withActiveSession res
-                    is DomainResult.Success -> count++
+                    is DomainResult.Success -> changed += path
                 }
             }
-            DomainResult.ok(count)
+            DomainResult.ok(Unit)
         }
+        return ChmodReport(changed.toList(), outcome.errorOrNull())
     }
 
     override suspend fun findPasteConflicts(
