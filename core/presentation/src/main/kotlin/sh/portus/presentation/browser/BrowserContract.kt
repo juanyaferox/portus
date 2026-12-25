@@ -252,6 +252,8 @@ data class BrowserState(
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
     val isMutating: Boolean = false,
+    /** Folder currently being opened (navigation or tab load); null when settled or only refreshing. */
+    val openingPath: String? = null,
     val errorMessage: UiMessage? = null,
     val link: SessionLinkUi = SessionLinkUi.Connected,
 ) {
@@ -270,6 +272,9 @@ data class BrowserState(
     /** The folder above exists: false only at the root. */
     val canNavigateUp: Boolean get() = currentPath != "/"
     val activeHostName: String? get() = tabs.firstOrNull { it.hostId == activeHostId }?.hostName
+
+    /** Display name of [openingPath] (e.g. «www» or «/»), or null when no folder is opening. */
+    val openingName: String? get() = openingPath?.let { it.substringAfterLast('/').ifEmpty { "/" } }
 }
 
 /** What the integrated viewer should open (presentation-level, no Android types). */

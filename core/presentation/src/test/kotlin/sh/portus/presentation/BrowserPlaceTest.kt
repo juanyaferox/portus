@@ -601,4 +601,47 @@ class BrowserPlaceTest {
         assertEquals("600", h.state.items.single { it.fullName == "logs" }.octalPermissions)
         assertEquals(UiMessage.ChmodApplied(count = 2, octal = "600", directoryOctal = null), h.messages.last())
     }
+
+    @Test
+    fun `Opening a folder exposes openingPath while items stay on screen, while refreshes do not`() = browse { h ->
+        h.alfa.put("/srv/", "/srv/www/", "/srv/www/index.html", "/srv/a.txt")
+        h.open(h.alfa)
+        assertNull(h.state.openingPath)
+        assertNull(h.state.openingName)
+
+        // Opening /srv/www while /srv's items are still visible exposes what is opening.
+        val openGate = CompletableDeferred<Unit>()
+        h.alfa.fs.listGate = { path -> if (path == RemotePath.of("/srv/www")) openGate.await() }
+        h.send(BrowserIntent.ClickItem("/srv/www"))
+        assertTrue(h.state.isLoading)
+        assertEquals("/srv/www", h.state.openingPath)
+        assertEquals("www", h.state.openingName)
+        assertTrue(h.state.items.isNotEmpty(), "previous listing stays visible until the new one arrives")
+
+        openGate.complete(Unit)
+        h.scope.advanceUntilIdle()
+        assertFalse(h.state.isLoading)
+        assertNull(h.state.openingPath)
+        assertEquals("/srv/www", h.state.currentPath)
+
+        // Pull-to-refresh sets isRefreshing, not openingPath.
+        val pullGate = CompletableDeferred<Unit>()
+        h.alfa.fs.listGate = { pullGate.await() }
+        h.send(BrowserIntent.Refresh)
+        assertTrue(h.state.isRefreshing)
+        assertFalse(h.state.isLoading)
+        assertNull(h.state.openingPath)
+        pullGate.complete(Unit)
+        h.scope.advanceUntilIdle()
+
+        // Silent refresh after a mutation does not flash openingPath or isLoading.
+        val silentGate = CompletableDeferred<Unit>()
+        h.alfa.fs.listGate = { silentGate.await() }
+        h.send(BrowserIntent.OpenCreateFile, BrowserIntent.UpdateDialogInput("new.txt"), BrowserIntent.ConfirmDialog)
+        assertFalse(h.state.isLoading)
+        assertFalse(h.state.isRefreshing)
+        assertNull(h.state.openingPath)
+        silentGate.complete(Unit)
+        h.scope.advanceUntilIdle()
+    }
 }

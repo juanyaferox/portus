@@ -219,7 +219,7 @@ class BrowserStore(
                 lastLoadedSessionKey = currentKey
                 // The explorer hears of a drop too: what it listed before is gone, not shown as current.
                 if (nextActive == previousActive && (link != SessionLinkUi.Connected || shouldLoad)) dropListing(activeInfo)
-                if (shouldLoad) loadDirectory(HostId(nextActive), activeInfo.currentPath, isRefresh = false)
+                if (shouldLoad) loadDirectory(HostId(nextActive), activeInfo.currentPath, LoadMode.OPEN)
             }
         }
     }
@@ -416,7 +416,7 @@ class BrowserStore(
         // A tab without a connection shows that (and offers to reconnect) instead of trying by itself.
         val connected = target.status is SessionStatus.Connected
         lastLoadedSessionKey = hostId to connected
-        if (connected) loadDirectory(HostId(hostId), target.currentPath, isRefresh = false)
+        if (connected) loadDirectory(HostId(hostId), target.currentPath, LoadMode.OPEN)
     }
 
     /** Puts [info]'s server on screen, or none. Nothing of the one there until now stays: listing, search or questions. */
@@ -471,6 +471,7 @@ class BrowserStore(
                 bookmarksSheet = null,
                 isLoading = false,
                 isRefreshing = false,
+                openingPath = null,
                 errorMessage = null,
             )
         }
@@ -557,7 +558,7 @@ class BrowserStore(
             )
         }
         if (hadSelection) reprojectState()
-        loadDirectory(HostId(hostId), path, isRefresh = false, cameFrom = cameFrom, popHistory = popHistory)
+        loadDirectory(HostId(hostId), path, LoadMode.OPEN, cameFrom = cameFrom, popHistory = popHistory)
     }
 
     /** System back: the folder opened before this one. With none left (the session's first folder) it stays. */
@@ -598,7 +599,8 @@ class BrowserStore(
         val path = RemotePath.of(_state.value.currentPath)
         // Another folder is opening: it replaces this one, and reloading this one would undo that.
         if (loadJob?.isActive == true && loadingPath != path) return
-        loadDirectory(HostId(hostId), path, isRefresh = isPullRefresh)
+        val mode = if (isPullRefresh) LoadMode.PULL_REFRESH else LoadMode.SILENT_REFRESH
+        loadDirectory(HostId(hostId), path, mode)
     }
 
     /** Refreshes only while the explorer is still showing [folder] on [hostId]. */
@@ -612,7 +614,7 @@ class BrowserStore(
     private fun loadDirectory(
         hostId: HostId,
         path: RemotePath,
-        isRefresh: Boolean,
+        mode: LoadMode,
         cameFrom: RemotePath? = null,
         popHistory: Boolean = false,
     ) {
@@ -620,8 +622,9 @@ class BrowserStore(
         loadingPath = path
         _state.update {
             it.copy(
-                isLoading = !isRefresh,
-                isRefreshing = isRefresh,
+                isLoading = mode == LoadMode.OPEN,
+                isRefreshing = mode == LoadMode.PULL_REFRESH,
+                openingPath = path.value.takeIf { mode == LoadMode.OPEN },
                 errorMessage = null,
             )
         }
@@ -649,6 +652,7 @@ class BrowserStore(
                             searchQuery = if (moved) "" else it.searchQuery,
                             isLoading = false,
                             isRefreshing = false,
+                            openingPath = null,
                             errorMessage = null,
                         )
                     }
@@ -658,7 +662,7 @@ class BrowserStore(
                 is DomainResult.Failure -> {
                     // The connection dropped: the explorer already shows that (see SessionLinkUi).
                     if (manageSessions.observeSessions().value[hostId]?.status !is SessionStatus.Connected) {
-                        _state.update { it.copy(isLoading = false, isRefreshing = false) }
+                        _state.update { it.copy(isLoading = false, isRefreshing = false, openingPath = null) }
                         return@launch
                     }
                     // If we stayed in an already-open folder (e.g. a missing bookmark), keep the session pointing here.
@@ -673,6 +677,7 @@ class BrowserStore(
                         it.copy(
                             isLoading = false,
                             isRefreshing = false,
+                            openingPath = null,
                             errorMessage = msg,
                         )
                     }
@@ -1213,6 +1218,8 @@ class BrowserStore(
             )
         }
     }
+
+    private enum class LoadMode { OPEN, PULL_REFRESH, SILENT_REFRESH }
 
     private companion object {
         const val THUMBNAIL_BATCH_MS = 120L
