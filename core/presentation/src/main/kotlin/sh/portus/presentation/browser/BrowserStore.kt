@@ -609,12 +609,15 @@ class BrowserStore(
             )
         }
         loadJob = scope.launch {
-            when (val res = browseRemote.listDirectory(hostId, path)) {
+            val res = browseRemote.listDirectory(hostId, path)
+            if (coroutineContext[Job] !== loadJob) return@launch
+            when (res) {
                 is DomainResult.Success -> {
                     rawNodes = res.value.nodes
                     folderOpened = true
                     val resolved = res.value.resolvedPath
                     if (cameFrom != null && cameFrom != resolved) recordVisit(hostId.value, cameFrom)
+                    manageSessions.recordCurrentPath(hostId, resolved)
                     _state.update {
                         it.copy(
                             currentPath = resolved.value,
@@ -633,6 +636,13 @@ class BrowserStore(
                     if (manageSessions.observeSessions().value[hostId]?.status !is SessionStatus.Connected) {
                         _state.update { it.copy(isLoading = false, isRefreshing = false) }
                         return@launch
+                    }
+                    // If we stayed in an already-open folder (e.g. a missing bookmark), keep the session pointing here.
+                    if (folderOpened && _state.value.activeHostId == hostId.value) {
+                        val stayed = RemotePath.of(_state.value.currentPath)
+                        if (manageSessions.observeSessions().value[hostId]?.currentPath != stayed) {
+                            manageSessions.recordCurrentPath(hostId, stayed)
+                        }
                     }
                     val msg = res.error.toUiMessage()
                     _state.update {

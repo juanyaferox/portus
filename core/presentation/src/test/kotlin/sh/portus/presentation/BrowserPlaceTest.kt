@@ -2,8 +2,10 @@ package sh.portus.presentation
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -275,5 +277,63 @@ class BrowserPlaceTest {
 
         assertEquals("alfa:/srv [www, a.txt]", h.state.place())
         assertFalse(h.state.canNavigateBack)
+    }
+
+    @Test
+    fun `Connecting an open server to a missing folder keeps the folder on screen and in the session`() = browse { h ->
+        h.openBoth()
+        h.manageSessions.connect(h.alfa.id, RemotePath.of("/srv/missing"))
+        h.scope.advanceUntilIdle()
+        assertEquals("alfa:/srv [www, a.txt]", h.state.place(), "never moves the path while showing the old listing")
+
+        h.send(BrowserIntent.ActivateHost(h.alfa.id.value))
+        assertEquals("alfa:/srv [www, a.txt]", h.state.place())
+        assertEquals(UiMessage.ConnectionError(ErrorKind.NOT_FOUND, "missing"), h.messages.last())
+
+        // Switching tabs away and back must return to /srv, not retry the missing bookmark.
+        h.send(BrowserIntent.ActivateHost(h.beta.id.value), BrowserIntent.ActivateHost(h.alfa.id.value))
+        assertEquals("alfa:/srv [www, a.txt]", h.state.place())
+    }
+
+    @Test
+    fun `Connecting a server whose saved folder no longer exists never lists another folder under it`() = browse { h ->
+        h.alfa.put("/srv/", "/srv/a.txt")
+        h.open(h.alfa)
+        h.beta.id = (h.manageHosts.saveHost(
+            SaveHostRequest(name = "beta", host = h.beta.address, username = "demo", auth = AuthInput.Password("pw"), initialPath = "/srv/missing"),
+        ) as DomainResult.Success).value.id
+        h.knownHosts.trust(KnownHost(h.beta.address, 22, h.beta.engine.serverFingerprint, 1L))
+        h.manageSessions.connect(h.beta.id)
+        h.scope.advanceUntilIdle()
+
+        h.send(BrowserIntent.ActivateHost(h.beta.id.value))
+
+        assertEquals("beta:/srv/missing []", h.state.place())
+        assertEquals(UiMessage.ConnectionError(ErrorKind.NOT_FOUND, "missing"), h.state.errorMessage)
+    }
+
+    @Test
+    fun `A cancelled listing that finishes late never overwrites the session path after moving on`() = browse { h ->
+        h.alfa.put("/srv/", "/srv/slow/", "/srv/fast/", "/srv/fast/ok.txt")
+        h.beta.put("/srv/", "/srv/b.txt")
+        h.open(h.beta)
+        h.open(h.alfa)
+
+        val slowDone = CompletableDeferred<Unit>()
+        h.alfa.fs.listGate = { path ->
+            // Simulates a blocking SFTP ls that finishes after the coroutine was cancelled.
+            if (path == RemotePath.of("/srv/slow")) withContext(NonCancellable) { slowDone.await() }
+        }
+
+        h.send(BrowserIntent.ClickItem("/srv/slow"))
+        h.send(BrowserIntent.ClickItem("/srv/fast"))
+        assertEquals("alfa:/srv/fast [ok.txt]", h.state.place())
+
+        slowDone.complete(Unit)
+        h.scope.advanceUntilIdle()
+
+        assertEquals(RemotePath.of("/srv/fast"), h.manageSessions.observeSessions().value[h.alfa.id]?.currentPath)
+        h.send(BrowserIntent.ActivateHost(h.beta.id.value), BrowserIntent.ActivateHost(h.alfa.id.value))
+        assertEquals("alfa:/srv/fast [ok.txt]", h.state.place())
     }
 }

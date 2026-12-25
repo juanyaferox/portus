@@ -117,6 +117,9 @@ interface ManageSessionsUseCase {
 
     /** Each session that just became [SessionStatus.Lost], once per loss. */
     fun observeConnectionLosses(): Flow<ActiveSessionInfo>
+
+    /** Records [path] as the folder currently open in [hostId]'s session (for tab switches and reconnects). */
+    fun recordCurrentPath(hostId: HostId, path: RemotePath)
 }
 
 interface BrowseRemoteUseCase {

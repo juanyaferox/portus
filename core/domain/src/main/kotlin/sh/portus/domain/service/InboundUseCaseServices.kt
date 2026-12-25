@@ -203,6 +203,8 @@ class ManageSessionsService(
     override suspend fun checkSessions(roundTrip: Boolean) = coordinator.checkSessions(roundTrip)
 
     override fun observeConnectionLosses(): Flow<ActiveSessionInfo> = coordinator.connectionLosses
+
+    override fun recordCurrentPath(hostId: HostId, path: RemotePath) = coordinator.recordCurrentPath(hostId, path)
 }
 
 class BrowseRemoteService(
@@ -219,10 +221,7 @@ class BrowseRemoteService(
             }
             when (val listed = session.listDirectory(resolved)) {
                 is DomainResult.Failure -> listed
-                is DomainResult.Success -> {
-                    coordinator.recordCurrentPath(hostId, resolved)
-                    DomainResult.ok(DirectoryListing(resolved, listed.value))
-                }
+                is DomainResult.Success -> DomainResult.ok(DirectoryListing(resolved, listed.value))
             }
         }
 
