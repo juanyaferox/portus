@@ -375,6 +375,46 @@ class HostEditorTest {
     }
 
     @Test
+    fun `Leaving the editor asks only when something typed would be lost`() = editorTest {
+        val nas = saved("nas", "192.0.2.5")
+        for (open in listOf(HostsIntent.OpenNewHost, HostsIntent.OpenEditHost(nas), HostsIntent.DuplicateHost(nas))) {
+            then(open)
+            val asOpened = editor!!.username
+            then(HostsIntent.UpdateUsername("bea"), HostsIntent.UpdateUsername(asOpened), HostsIntent.LeaveEditor)
+            assertNull(editor, "$open: there is nothing to lose")
+
+            then(open)
+            then(HostsIntent.UpdateUsername("bea"), HostsIntent.LeaveEditor)
+            assertTrue(editor!!.confirmingDiscard, "$open: it asks first")
+            then(HostsIntent.KeepEditing)
+            assertFalse(editor!!.confirmingDiscard)
+            assertEquals("bea", editor!!.username)
+            then(HostsIntent.LeaveEditor, HostsIntent.DismissEditor)
+            assertNull(editor)
+        }
+
+        // Being told what is missing is not having typed something.
+        then(HostsIntent.OpenNewHost, HostsIntent.SaveEditor())
+        assertEquals(ValidationReason.EMPTY_NAME, editor!!.validationError)
+        then(HostsIntent.LeaveEditor)
+        assertNull(editor)
+    }
+
+    @Test
+    fun `Leaving while it saves does not ask about what is being saved`() = editorTest {
+        val nas = saved("nas", "192.0.2.5")
+        then(HostsIntent.OpenEditHost(nas))
+        now(HostsIntent.UpdateName("despacho"), HostsIntent.SaveEditor(connectAfterSave = false))
+        scope.advanceTimeBy(500)
+        now(HostsIntent.LeaveEditor)
+
+        assertFalse(editor!!.confirmingDiscard)
+        scope.advanceUntilIdle()
+        assertNull(editor)
+        assertEquals("despacho", store.state.value.hosts.single().name)
+    }
+
+    @Test
     fun `Moving a server with transfers under way asks before cancelling them`() = editorTest {
         val nas = saved("nas", "192.0.2.5")
         startDownload(nas)

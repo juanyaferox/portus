@@ -4,7 +4,9 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Bundle
 import android.os.Parcel
+import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.activity.ComponentDialog
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -28,6 +30,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -41,6 +45,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import sh.portus.designsystem.compose.components.PortusSheetBody
 import sh.portus.designsystem.compose.components.portusBackdrop
 import sh.portus.designsystem.compose.theme.PortusAccent
@@ -83,10 +88,9 @@ class ServerEditorTest {
 
     private fun showEditor() = show { PortusSheetBody { HostEditorSheetContent(form = form, onIntent = { intents += it }) } }
 
-    private fun capture(name: String) {
+    private fun capture(name: String, root: View = compose.activity.window.decorView) {
         compose.mainClock.advanceTimeBy(1_000)
         compose.waitForIdle()
-        val root = compose.activity.window.decorView
         val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
         root.draw(Canvas(bitmap))
         val dir = File("build/screenshots").apply { mkdirs() }
@@ -154,6 +158,54 @@ class ServerEditorTest {
         // One further down than what shows: the key's, under a field of its own.
         form = form.copy(access = HostAccess.SSH_KEY, validationError = ValidationReason.MISSING_SSH_KEY)
         compose.onNodeWithText(ValidationReason.MISSING_SSH_KEY.toSpanishText()).assertIsDisplayed()
+    }
+
+    /** Every way out of the sheet but its keys: a tap outside, a swipe down and the system's back. */
+    private val waysOut = mapOf<String, () -> Unit>(
+        "outside" to { compose.onNodeWithContentDescription("Close sheet").performSemanticsAction(SemanticsActions.OnClick) },
+        "swipe" to { compose.onNodeWithText("Nuevo servidor").performTouchInput { swipe(center, center.copy(y = center.y + 1_500f), 150) } },
+        "back" to { compose.runOnUiThread { (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed() } },
+    )
+
+    @Test
+    fun leavingWithSomethingTypedKeepsTheSheetAndAsks() {
+        val typed = form
+        form = HostEditorFormUi()
+        show { HostsScreen(state = HostsState(editor = form, isLoading = false), onIntent = { intents += it }) }
+        form = typed
+        compose.waitForIdle()
+        for ((way, leave) in waysOut) {
+            intents.clear()
+            leave()
+            compose.waitForIdle()
+            assertEquals(way, setOf<HostsIntent>(HostsIntent.LeaveEditor), intents.toSet())
+            compose.onNodeWithText("Guardar").assertIsDisplayed()
+        }
+
+        form = form.copy(confirmingDiscard = true)
+        compose.waitForIdle()
+        compose.onNodeWithText("¿Descartar lo escrito?").assertIsDisplayed()
+        capture("dialog-discard-editor", ShadowDialog.getLatestDialog().window!!.decorView)
+        intents.clear()
+        compose.onNodeWithText("Seguir editando").performClick()
+        compose.onNodeWithText("Descartar").performClick()
+        assertEquals(listOf(HostsIntent.KeepEditing, HostsIntent.DismissEditor), intents.toList())
+    }
+
+    @Test
+    fun leavingWithNothingTypedJustCloses() {
+        form = HostEditorFormUi()
+        var open by mutableStateOf(true)
+        show { HostsScreen(state = HostsState(editor = form.takeIf { open }, isLoading = false), onIntent = { intents += it; open = false }) }
+        for ((way, leave) in waysOut) {
+            intents.clear()
+            open = true
+            compose.waitForIdle()
+            leave()
+            compose.waitForIdle()
+            assertEquals(way, listOf<HostsIntent>(HostsIntent.LeaveEditor), intents.toList())
+            compose.onNodeWithText("Guardar").assertDoesNotExist()
+        }
     }
 
     @Test

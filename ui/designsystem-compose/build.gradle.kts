@@ -9,5 +9,6 @@ android {
 
 dependencies {
     // Zero internal module dependencies: pure design tokens & UI primitives.
+    implementation(libs.androidx.activity.compose)
     testImplementation(libs.junit4)
 }

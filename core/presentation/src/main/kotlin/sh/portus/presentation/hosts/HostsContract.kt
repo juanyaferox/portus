@@ -57,8 +57,20 @@ data class HostEditorFormUi(
     val saved: HostEditorFormUi? = null,
     /** The saved SSH key has its passphrase saved too. */
     val hasSavedPassphrase: Boolean = false,
+    /** The user is leaving with [hasChanges] and is asked whether to throw them away. */
+    val confirmingDiscard: Boolean = false,
 ) {
     val isEditing: Boolean get() = editingHostId != null
+
+    /** Something was typed or chosen since the form was opened. */
+    val hasChanges: Boolean
+        get() = copy(
+            saved = null,
+            checkingServerCopy = false,
+            validationError = null,
+            isSaving = false,
+            confirmingDiscard = false,
+        ) != (saved ?: HostEditorFormUi())
 
     /** Another address or port is another machine. */
     val addressChanged: Boolean
@@ -109,7 +121,13 @@ sealed interface HostsIntent {
 
     /** A new server that starts as a copy of [hostId]; nothing is saved until the user does. */
     data class DuplicateHost(val hostId: String) : HostsIntent
+
+    /** Closes the editor, with everything typed in it. */
     data object DismissEditor : HostsIntent
+
+    /** Leaving without saying what to do with the changes: it asks if there are any. */
+    data object LeaveEditor : HostsIntent
+    data object KeepEditing : HostsIntent
     data class UpdateName(val value: String) : HostsIntent
     data class UpdateHost(val value: String) : HostsIntent
     data class UpdatePort(val value: String) : HostsIntent

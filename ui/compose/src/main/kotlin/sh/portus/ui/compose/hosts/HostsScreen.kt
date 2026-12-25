@@ -215,8 +215,20 @@ fun HostsScreen(
     }
 
     state.editor?.let { editor ->
-        PortusSheet(onDismissRequest = { onIntent(HostsIntent.DismissEditor) }) {
+        PortusSheet(onDismissRequest = { onIntent(HostsIntent.LeaveEditor) }, holdsOpen = editor.hasChanges) {
             HostEditorSheetContent(form = editor, onIntent = onIntent, onPickKeyFile = onPickKeyFile)
+        }
+        if (editor.confirmingDiscard) {
+            PortusDialog(
+                onDismissRequest = { onIntent(HostsIntent.KeepEditing) },
+                title = "¿Descartar lo escrito?",
+                confirmLabel = "Descartar",
+                onConfirm = { onIntent(HostsIntent.DismissEditor) },
+                dismissLabel = "Seguir editando",
+                tone = DialogTone.DANGER,
+            ) {
+                PortusDialogText("Los cambios de este servidor no se han guardado.")
+            }
         }
     }
 

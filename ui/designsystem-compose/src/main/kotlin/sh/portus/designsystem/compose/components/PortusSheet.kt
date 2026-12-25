@@ -1,5 +1,6 @@
 package sh.portus.designsystem.compose.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -14,9 +15,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
@@ -36,22 +40,38 @@ private val SheetShape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
  * transfer readout), 32 dp top rounding and a faint ink hairline so its edge reads on any theme.
  * No platform drag handle: it still follows the finger down, closes on the scrim, and every sheet
  * starts with a [PortusSheetHeader] whose close key says how to leave.
+ *
+ * With [holdsOpen], a tap outside, a swipe down or the system's back leave it where it is and only
+ * call [onDismissRequest], which can then ask before anything is lost.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PortusSheet(
     onDismissRequest: () -> Unit,
+    holdsOpen: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = PortusThemeTokens.colors
+    // One lambda for the whole life of the sheet: with another one its state would start over.
+    val holds by rememberUpdatedState(holdsOpen)
+    val askToLeave by rememberUpdatedState(onDismissRequest)
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { next ->
+                val stays = next == SheetValue.Hidden && holds
+                if (stays) askToLeave()
+                !stays
+            },
+        ),
         containerColor = colors.canvas,
         contentColor = colors.textPrimary,
         dragHandle = null,
         shape = SheetShape,
     ) {
+        // Back hides the sheet without going through its state.
+        BackHandler(enabled = holdsOpen, onBack = onDismissRequest)
         PortusSheetBody(content = content)
     }
 }

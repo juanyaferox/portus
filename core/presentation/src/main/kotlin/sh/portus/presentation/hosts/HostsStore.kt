@@ -114,6 +114,14 @@ class HostsStore(
             is HostsIntent.OpenEditHost -> openSavedHost(intent.hostId) { copy(editingHostId = intent.hostId) }
             is HostsIntent.DuplicateHost -> openSavedHost(intent.hostId) { copy(copyOfHostId = intent.hostId, name = "$name (copia)") }
             HostsIntent.DismissEditor -> showEditor(null)
+            HostsIntent.LeaveEditor ->
+                if (_state.value.editor?.hasChanges == true) {
+                    // While they are being saved there is nothing to ask: it closes by itself.
+                    updateEditor { copy(confirmingDiscard = !isSaving) }
+                } else {
+                    showEditor(null)
+                }
+            HostsIntent.KeepEditing -> updateEditor { copy(confirmingDiscard = false) }
             is HostsIntent.UpdateName -> updateEditor { copy(name = intent.value, validationError = null) }
             is HostsIntent.UpdateHost -> updateEditor { copy(host = intent.value, validationError = null) }
             is HostsIntent.UpdatePort -> updateEditor {
