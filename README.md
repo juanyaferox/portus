@@ -44,6 +44,8 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * El explorador no enseña la carpeta de antes: dice «conexión perdida», el motivo y un botón «Reconectar» que te deja en el explorador.
   * Cada vez que vuelves a la app se reintenta solo y sin avisar; cuando el servidor responde, el explorador vuelve a la carpeta en la que estaba.
   * Selección múltiple con barra contextual inferior: **copiar, mover, renombrar, borrar y editor visual `chmod` 3×3** sincronizado con octal y `rwxr-xr-x`.
+    * Al confirmar un borrado, los elementos salen de la lista al momento y la selección se cierra. Si el servidor no deja borrar alguno, vuelve solo lo que sigue ahí y un aviso dice por qué. Lo que ya no existía cuenta como borrado.
+    * Lo que se está subiendo o descargando (o contiene algo que lo está, aunque esté en pausa o en espera) no se puede borrar, renombrar ni mover: no se toca nada de lo seleccionado y el aviso dice qué cancelar («fotos» se está subiendo. Cancela esa subida para poder borrar.).
   * **Botón «+»** junto al dock, solo en el explorador y con el servidor conectado. Al tocarlo, el dock se convierte en la barra **Subir · Carpeta · Pegar · Más**, con una «×» donde estaba el «+». La «×» o el «atrás» la cierran; cambiar de pantalla o perder la conexión también.
     * **Subir** abre el selector del sistema; **Carpeta** pide el nombre de una carpeta nueva.
     * **Más** ofrece **Subir carpeta** (una carpeta del móvil entera, con sus subcarpetas) y **Archivo vacío** (pide el nombre; si ya existe, no lo toca y lo dice).
@@ -76,7 +78,7 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
 * **Subidas desde el selector del sistema (SAF)** con «Subir» en la barra «+» del explorador, y **desde otras apps** con «Compartir → Subir con Portus» (uno o varios archivos). Si el nombre ya existe se puede **reemplazar, mantener ambos** (`nombre (1).ext`) u **omitir**.
 * **Subir carpeta** (en «Más» de la barra «+»): se elige una carpeta del móvil y se sube entera, con sus subcarpetas, aunque estén vacías.
   * Si en el servidor ya hay una con ese nombre, se sube al lado como `carpeta (1)`; nunca se mezcla con la existente.
-  * Viaja como **una sola transferencia** (una fila en la cola y una sola notificación): empieza a subir mientras recorre la carpeta del móvil, crea cada subcarpeta al paso y abre cada archivo solo cuando le toca subir. Si se corta o falla algún archivo, reintentar solo envía lo que falta.
+  * Viaja como **una sola transferencia** (una fila en la cola y una sola notificación): empieza a subir mientras recorre la carpeta del móvil, crea cada subcarpeta al paso y abre cada archivo solo cuando le toca subir. Si se corta o falla algún archivo, reintentar solo envía lo que falta. Si otra persona borra la carpeta en el servidor a medias, la subida se para y dice que ya no existe.
   * Al terminar, un solo aviso por la carpeta entera: «Carpeta «fotos» subida a /srv: 12 archivos», o cuántos fallaron. Una carpeta sin archivos solo se crea.
 * Cerrar una sesión cancela sus transferencias tras confirmarlo. La reconexión es *single-flight*: una sola por servidor aunque varias transferencias la pidan a la vez.
 
