@@ -991,7 +991,17 @@ class TransferRemoteFileService(
                 }
             }
         }
+        val folder = finalPath.parent()
+        if (result is DomainResult.Failure && result.error is SftpError.NotFound && isGone(task.hostId, folder)) {
+            return DomainResult.err(SftpError.NotFound(folder))
+        }
         return result
+    }
+
+    /** Whether [folder], where an upload was going, is no longer on the server. */
+    private suspend fun isGone(hostId: HostId, folder: RemotePath): Boolean {
+        val found = coordinator.withActiveSession(hostId) { session -> session.stat(folder) }
+        return found is DomainResult.Failure && found.error is SftpError.NotFound
     }
 
     private suspend fun resumeOffsetFor(
@@ -1125,8 +1135,11 @@ class TransferRemoteFileService(
         val firstFileError = AtomicReference<SftpError?>(null)
         val walkError = AtomicReference<SftpError?>(null)
 
-        fun SftpError.isFileScoped(): Boolean =
-            this.isSkippable() || (this is SftpError.Failed && this.reason == FailureReason.LOCAL_FILE_UNREADABLE)
+        // «Not found» is one file's problem, unless the folder all of them go into was deleted.
+        suspend fun SftpError.isFileScoped(): Boolean = when (this) {
+            is SftpError.NotFound -> !isGone(task.hostId, task.remotePath)
+            else -> isSkippable() || (this is SftpError.Failed && reason == FailureReason.LOCAL_FILE_UNREADABLE)
+        }
 
         suspend fun awaitPauseIfNeeded(): Boolean {
             if (!control.isPaused) return !control.isCancelled
@@ -1390,7 +1403,9 @@ class TransferRemoteFileService(
         }
 
         if (control.isCancelled) return DomainResult.err(SftpError.Cancelled)
-        fatalError.get()?.let { return DomainResult.err(it) }
+        fatalError.get()?.let { error ->
+            return DomainResult.err(if (error is SftpError.NotFound) SftpError.NotFound(task.remotePath) else error)
+        }
         walkError.get()?.let { return DomainResult.err(it) }
         firstFileError.get()?.let { return DomainResult.err(it) }
 
