@@ -1,6 +1,8 @@
 package sh.portus.adapter.local.files
 
 import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
@@ -15,18 +17,22 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ServiceController
+import org.robolectric.shadows.ShadowSystemClock
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.RetryReason
 import sh.portus.domain.model.TransferId
 import sh.portus.domain.model.TransferPurpose
 import sh.portus.domain.model.TransferState
 import sh.portus.domain.model.TransferTask
+import java.time.Duration
 
 /** The transfer service and its bridge against Android's rules for foreground services. */
 @RunWith(RobolectricTestRunner::class)
 class PortusTransferServiceTest {
 
     private val app: Application = ApplicationProvider.getApplicationContext()
+    private val notifications = app.getSystemService(NotificationManager::class.java)
     private val bridge = AndroidTransferBackgroundBridge(app, failureReason = { "Error" })
 
     @After
@@ -77,8 +83,45 @@ class PortusTransferServiceTest {
         assertFalse(shadowOf(service.get()).isStoppedBySelf)
     }
 
+    @Test
+    fun aChangeOfStateRightAfterAProgressTickIsShownAMomentLater() {
+        bridge.onActiveTransfersChanged(listOf(task("a.txt")))
+        ShadowSystemClock.advanceBy(Duration.ofMillis(100))
+        bridge.onActiveTransfersChanged(listOf(task("a.txt", waitingForNetwork)))
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400))
+        assertEquals("Sin red · se reanudará al volver la conexión", ongoing()?.text)
+    }
+
+    @Test
+    fun aLateUpdateNeverBringsBackTheNotificationOfAFinishedTransfer() {
+        bridge.onActiveTransfersChanged(listOf(task("a.txt")))
+        ShadowSystemClock.advanceBy(Duration.ofMillis(100))
+        bridge.onActiveTransfersChanged(listOf(task("a.txt", waitingForNetwork)))
+        bridge.onActiveTransfersChanged(emptyList())
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+
+        assertNull(ongoing())
+    }
+
+    private val waitingForNetwork = TransferState.Retrying(
+        attempt = 1,
+        maxAttempts = 8,
+        nextAttemptAtEpochMillis = 0L,
+        reason = RetryReason.WAITING_FOR_NETWORK,
+        bytesTransferred = 25L,
+        totalBytes = 100L,
+    )
+
     private fun startedService(startId: Int): ServiceController<PortusTransferService> =
         Robolectric.buildService(PortusTransferService::class.java).create().startCommand(0, startId)
+
+    private fun ongoing(): Notification? =
+        shadowOf(notifications).getNotification(PortusTransferService.ONGOING_NOTIFICATION_ID)
+
+    private val Notification.title: String get() = extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+    private val Notification.text: String get() = extras.getCharSequence(Notification.EXTRA_TEXT).toString()
 
     private fun task(
         name: String,

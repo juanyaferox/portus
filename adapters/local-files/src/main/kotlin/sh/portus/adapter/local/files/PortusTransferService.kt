@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -190,6 +191,7 @@ class AndroidTransferBackgroundBridge(
     private var appInForeground: Boolean = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val lateUpdate = Runnable { showLateUpdate() }
 
     private val completionNotificationIds = HashMap<String, Int>()
 
@@ -218,12 +220,11 @@ class AndroidTransferBackgroundBridge(
             return
         }
 
-        val summary = buildSummary(activeTasks)
-        PortusTransferService.currentSummary.set(summary)
+        PortusTransferService.currentSummary.set(buildSummary(activeTasks))
 
         if (!serviceActive) {
             serviceActive = true
-            lastNotifyAtMs = System.currentTimeMillis()
+            lastNotifyAtMs = SystemClock.uptimeMillis()
             val started = runCatching {
                 val start = Intent(appContext, PortusTransferService::class.java).apply {
                     action = PortusTransferService.ACTION_UPDATE
@@ -232,24 +233,30 @@ class AndroidTransferBackgroundBridge(
             }.isSuccess
             if (!started) {
                 serviceActive = false
-                runCatching {
-                    nm?.notify(
-                        PortusTransferService.ONGOING_NOTIFICATION_ID,
-                        PortusTransferService.buildOngoingNotification(appContext, summary),
-                    )
-                }
+                showOngoing()
             }
         } else {
-            val now = System.currentTimeMillis()
-            if (now - lastNotifyAtMs >= 400L || summary.progressPercent >= 100) {
-                lastNotifyAtMs = now
-                runCatching {
-                    nm?.notify(
-                        PortusTransferService.ONGOING_NOTIFICATION_ID,
-                        PortusTransferService.buildOngoingNotification(appContext, summary),
-                    )
-                }
-            }
+            // Android drops updates that come too fast, so they are spaced; the last one always shows.
+            val wait = lastNotifyAtMs + MIN_UPDATE_GAP_MS - SystemClock.uptimeMillis()
+            mainHandler.removeCallbacks(lateUpdate)
+            if (wait > 0L) mainHandler.postDelayed(lateUpdate, wait) else showOngoing()
+        }
+    }
+
+    @Synchronized
+    private fun showLateUpdate() {
+        if (serviceActive) showOngoing()
+    }
+
+    private fun showOngoing() {
+        val appContext = context.applicationContext
+        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        lastNotifyAtMs = SystemClock.uptimeMillis()
+        runCatching {
+            nm.notify(
+                PortusTransferService.ONGOING_NOTIFICATION_ID,
+                PortusTransferService.buildOngoingNotification(appContext, PortusTransferService.currentSummary.get()),
+            )
         }
     }
 
@@ -518,6 +525,10 @@ class AndroidTransferBackgroundBridge(
             viewIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+    }
+
+    private companion object {
+        const val MIN_UPDATE_GAP_MS = 400L
     }
 }
 
