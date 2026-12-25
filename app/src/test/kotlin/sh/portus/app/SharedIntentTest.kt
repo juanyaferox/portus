@@ -11,6 +11,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import sh.portus.presentation.transfers.TransfersIntent.StageSharedFiles
 
 /** What a share from another app lets into Portus. Plain [Application]: no Koin graph is needed. */
 @RunWith(RobolectricTestRunner::class)
@@ -32,7 +33,7 @@ class SharedIntentTest {
             "content://${context.packageName}.fileprovider/sftp_preview/notas.txt",
             "content://0%40${context.packageName}.fileprovider/sftp_preview/notas.txt",
         )
-        assertEquals(listOf(photo), intent.sharedRefs(context))
+        assertEquals(StageSharedFiles(listOf(photo), refused = 4), intent.sharedFiles(context))
     }
 
     @Test
@@ -40,6 +41,7 @@ class SharedIntentTest {
         val own = Uri.parse("content://${context.packageName}.fileprovider/sftp_preview/notas.txt")
         val photo = Uri.parse("content://com.example.gallery/42")
         val clip = ClipData.newRawUri("fotos", photo).apply { addItem(ClipData.Item(own)) }
-        assertEquals(listOf(photo.toString()), Intent(Intent.ACTION_SEND).apply { clipData = clip }.sharedRefs(context))
+        val intent = Intent(Intent.ACTION_SEND).apply { clipData = clip }
+        assertEquals(StageSharedFiles(listOf(photo.toString()), refused = 1), intent.sharedFiles(context))
     }
 }

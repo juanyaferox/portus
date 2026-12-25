@@ -193,14 +193,18 @@ class AndroidLocalSourceGateway(
         if (!uri.isContentOfAnotherApp(context)) return null
         var name: String? = null
         var size = -1L
+        var found = false
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) {
+                found = true
                 val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                 val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
                 if (nameIdx >= 0 && !cursor.isNull(nameIdx)) name = cursor.getString(nameIdx)
                 if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
             }
         }
+        // Some providers say nothing about a file that does open; one that is gone does neither.
+        if (!found) resolver.openAssetFileDescriptor(uri, "r")?.close() ?: return null
         val displayName = name?.takeIf { it.isNotBlank() }
             ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
             ?: "archivo"

@@ -175,6 +175,8 @@ data class UploadPlan(
     val hostId: HostId,
     val destinationDir: RemotePath,
     val items: List<PlannedUpload>,
+    /** Picked or shared files left out because they can not be read. */
+    val unreadable: Int = 0,
 ) {
     val conflicts: List<PlannedUpload> get() = items.filter { it.conflictsWithExisting }
     val hasConflicts: Boolean get() = items.any { it.conflictsWithExisting }

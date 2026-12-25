@@ -85,7 +85,7 @@ class TransfersStore(
 
             is TransfersIntent.UploadFiles -> planAndUpload(intent.hostId, intent.destinationPath, intent.refs)
             is TransfersIntent.UploadFolder -> uploadFolder(intent.hostId, intent.destinationPath, intent.folderRef)
-            is TransfersIntent.StageSharedFiles -> stageSharedFiles(intent.refs)
+            is TransfersIntent.StageSharedFiles -> stageSharedFiles(intent.refs, intent.refused)
             is TransfersIntent.UploadStagedHere -> {
                 val pending = _state.value.pendingShare ?: return
                 planAndUpload(intent.hostId, intent.destinationPath, pending.refs, fromShare = true)
@@ -100,12 +100,13 @@ class TransfersStore(
         }
     }
 
-    private fun stageSharedFiles(refs: List<String>) {
-        if (refs.isEmpty()) return
+    private fun stageSharedFiles(refs: List<String>, refused: Int) {
         scope.launch {
             val sources = transfers.describeLocalSources(refs)
+            val unreadable = refs.size - sources.size + refused
+            if (unreadable > 0) emit(UiMessage.FilesUnreadable(unreadable))
             if (sources.isEmpty()) {
-                emit(UiMessage.NothingSelectedToUpload)
+                if (unreadable == 0) emit(UiMessage.NothingSelectedToUpload)
                 return@launch
             }
             val total = sources.sumOf { it.sizeBytes.coerceAtLeast(0L) }
@@ -118,7 +119,8 @@ class TransfersStore(
                     ),
                 )
             }
-            emit(UiMessage.SharedFilesReady(sources.size))
+            // The banner counts them too: what could not be read is the news.
+            if (unreadable == 0) emit(UiMessage.SharedFilesReady(sources.size))
         }
     }
 
@@ -152,6 +154,8 @@ class TransfersStore(
                 is DomainResult.Success -> {
                     if (fromShare) _state.update { it.copy(pendingShare = null) }
                     val plan = planned.value
+                    if (plan.unreadable > 0) emit(UiMessage.FilesUnreadable(plan.unreadable))
+                    if (plan.items.isEmpty()) return@launch
                     if (plan.hasConflicts) {
                         pendingPlan = plan
                         _state.update {

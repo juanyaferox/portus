@@ -262,9 +262,8 @@ class TransferRemoteFileService(
     ): DomainResult<UploadPlan, SftpError> {
         if (refs.isEmpty()) return DomainResult.err(SftpError.InvalidPath("(sin archivos)"))
         val sources = localSourceGateway.describe(refs)
-        if (sources.isEmpty()) {
-            return DomainResult.err(SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE))
-        }
+        val unreadable = refs.size - sources.size
+        if (sources.isEmpty()) return DomainResult.ok(UploadPlan(hostId, destinationDir, emptyList(), unreadable))
 
         val listing = coordinator.withActiveSession(hostId) { session -> session.listDirectory(destinationDir) }
         val existing = when (listing) {
@@ -285,7 +284,7 @@ class TransferRemoteFileService(
                 conflictsWithDirectory = clash?.isNavigableDirectory == true,
             )
         }
-        return DomainResult.ok(UploadPlan(hostId, destinationDir, items))
+        return DomainResult.ok(UploadPlan(hostId, destinationDir, items, unreadable))
     }
 
     override suspend fun uploadFolder(

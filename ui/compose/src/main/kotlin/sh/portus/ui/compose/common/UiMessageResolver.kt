@@ -202,6 +202,11 @@ fun UiMessage.toSpanishText(): String = when (this) {
     } else {
         "$count archivos omitidos: ya existían"
     }
+    is UiMessage.FilesUnreadable -> if (count == 1) {
+        "No se pudo leer 1 archivo del móvil"
+    } else {
+        "No se pudieron leer $count archivos del móvil"
+    }
     is UiMessage.SharedFilesReady -> if (count == 1) {
         "1 archivo listo: abre la carpeta destino y pulsa «Subir aquí»"
     } else {

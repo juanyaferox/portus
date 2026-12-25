@@ -5,18 +5,20 @@ import android.content.Intent
 import android.net.Uri
 import androidx.core.content.IntentCompat
 import sh.portus.adapter.local.files.isContentOfAnotherApp
+import sh.portus.presentation.transfers.TransfersIntent
 
-/** The files another app's share brings. Any app can send one, so only content of other apps comes in. */
-internal fun Intent.sharedRefs(context: Context): List<String> {
+/** The files another app's share brings, if this is one. Any app can send it, so only content of other apps comes in. */
+internal fun Intent.sharedFiles(context: Context): TransfersIntent.StageSharedFiles? {
     val fromExtras = when (action) {
         Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(this, Intent.EXTRA_STREAM, Uri::class.java))
         Intent.ACTION_SEND_MULTIPLE ->
             IntentCompat.getParcelableArrayListExtra(this, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
-        else -> return emptyList()
+        else -> return null
     }
     val uris = fromExtras.ifEmpty {
-        val clip = clipData ?: return emptyList()
+        val clip = clipData ?: return null
         (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
     }
-    return uris.filter { it.isContentOfAnotherApp(context) }.map { it.toString() }.distinct()
+    val (allowed, refused) = uris.distinct().partition { it.isContentOfAnotherApp(context) }
+    return TransfersIntent.StageSharedFiles(allowed.map { it.toString() }, refused.size)
 }

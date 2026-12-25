@@ -443,6 +443,35 @@ class PhaseThreeFourStoresTest {
     }
 
     @Test
+    fun `picked or shared files that can not be read are counted out loud, never dropped in silence`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.sources.add("content://a/1", "1.jpg", ByteArray(10))
+            h.sources.add("content://a/2", "2.jpg", ByteArray(10))
+
+            h.transfersStore.dispatch(TransfersIntent.UploadFiles(hostId, "/srv", listOf("content://a/1", "content://gone/3", "content://gone/4")))
+            h.scope.advanceUntilIdle()
+            assertEquals(UiMessage.FilesUnreadable(2), h.transferMessages().first())
+            assertEquals(10, h.fs.contents[RemotePath.of("/srv/1.jpg")]?.size, "the others go up")
+
+            h.transferEffects.clear()
+            h.transfersStore.dispatch(TransfersIntent.UploadFiles(hostId, "/srv", listOf("content://gone/3")))
+            h.scope.advanceUntilIdle()
+            assertEquals(listOf<UiMessage>(UiMessage.FilesUnreadable(1)), h.transferMessages())
+
+            // One of these can not be read and two more were refused at the door.
+            h.transferEffects.clear()
+            h.transfersStore.dispatch(TransfersIntent.StageSharedFiles(listOf("content://a/2", "content://gone/3"), refused = 2))
+            h.scope.advanceUntilIdle()
+            assertEquals(listOf<UiMessage>(UiMessage.FilesUnreadable(3)), h.transferMessages())
+            assertEquals(listOf("2.jpg"), h.transfersStore.state.value.pendingShare?.fileNames)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
     fun `queue items can be paused and resumed, and closing a busy tab asks first`() = runTest {
         val h = Harness(this)
         try {

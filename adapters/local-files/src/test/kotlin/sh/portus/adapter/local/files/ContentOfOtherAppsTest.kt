@@ -49,7 +49,7 @@ class ContentOfOtherAppsTest {
 
         override fun query(uri: Uri, columns: Array<out String>?, where: String?, args: Array<out String>?, order: String?): Cursor =
             MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)).apply {
-                fileOf(uri).takeIf { it.isFile }?.let { addRow(arrayOf(it.name, it.length())) }
+                fileOf(uri).takeIf { it.isFile && !isMute }?.let { addRow(arrayOf(it.name, it.length())) }
             }
 
         override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
@@ -67,12 +67,16 @@ class ContentOfOtherAppsTest {
 
         companion object {
             lateinit var base: File
+
+            /** Whether it opens its files but has no row for them. */
+            var isMute = false
         }
     }
 
     @Before
     fun registerProviders() {
         FilesProvider.base = temp.root
+        FilesProvider.isMute = false
         serve("com.example.gallery", ofPackage = "com.example")
         serve("${context.packageName}.fileprovider", ofPackage = context.packageName)
     }
@@ -130,6 +134,14 @@ class ContentOfOtherAppsTest {
             picked = LocalSourceInfo("content://com.example.gallery/foto.jpg", "foto.jpg", 10L, "image/jpeg"),
             goneRef = "content://com.example.gallery/borrada.jpg",
         )
+    }
+
+    @Test
+    fun aFileItsAppSaysNothingAboutIsStillTakenIfItOpens() = runTest {
+        FilesProvider.isMute = true
+        temp.newFile("foto.jpg").writeBytes(ByteArray(10))
+        val described = gateway.describe(listOf("content://com.example.gallery/foto.jpg", "content://com.example.gallery/borrada.jpg"))
+        assertEquals(listOf("foto.jpg"), described.map { it.displayName })
     }
 
     private fun persisted() = context.contentResolver.persistedUriPermissions.map { it.uri.toString() }.toSet()

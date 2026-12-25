@@ -308,6 +308,9 @@ object SecretVaultContractSuite {
 object LocalSourceGatewayContractSuite {
     /** [picked] is a file its user just picked; [goneRef] one that was picked and deleted since. */
     suspend fun verifyAll(gateway: LocalSourceGateway, picked: LocalSourceInfo, goneRef: String) {
+        val described = gateway.describe(listOf(goneRef, picked.ref))
+        contractCheck(described == listOf(picked)) { "Only what can be read is described, got $described" }
+
         val gone = gateway.open(goneRef).errorOrNull() as? SftpError.Failed
         contractCheck(gone?.reason == FailureReason.LOCAL_FILE_UNREADABLE) { "A gone file must not open, got $gone" }
 

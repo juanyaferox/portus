@@ -204,7 +204,7 @@ interface TransferRemoteFileUseCase {
     /** Resolves names/sizes of local content picked by the user (SAF / share sheet). */
     suspend fun describeLocalSources(refs: List<String>): List<LocalSourceInfo>
 
-    /** Checks the destination for name conflicts before anything is uploaded. */
+    /** Checks the destination for name conflicts, and that [refs] can be read, before anything is uploaded. */
     suspend fun planUpload(
         hostId: HostId,
         destinationDir: RemotePath,

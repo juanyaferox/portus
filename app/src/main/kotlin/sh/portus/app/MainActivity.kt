@@ -20,6 +20,7 @@ import androidx.core.net.toUri
 import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
+import sh.portus.presentation.transfers.TransfersIntent
 import sh.portus.ui.compose.PortusAppRoot
 import sh.portus.ui.compose.common.PlatformActions
 import java.io.File
@@ -36,7 +37,7 @@ class MainActivity : FragmentActivity(), PlatformActions {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
 
     /** Each share is delivered exactly once to the UI (no replay after recomposition). */
-    private val incomingShares = Channel<List<String>>(Channel.BUFFERED)
+    private val incomingShares = Channel<TransfersIntent>(Channel.BUFFERED)
     private val incomingSharesFlow = incomingShares.receiveAsFlow()
 
     private lateinit var authenticator: BiometricDeviceAuthenticator
@@ -77,8 +78,7 @@ class MainActivity : FragmentActivity(), PlatformActions {
     }
 
     private fun handleShareIntent(intent: Intent?) {
-        val refs = intent?.sharedRefs(this).orEmpty()
-        if (refs.isNotEmpty()) incomingShares.trySend(refs)
+        intent?.sharedFiles(this)?.let(incomingShares::trySend)
     }
 
     private fun requestNotificationPermissionIfNeeded() {
