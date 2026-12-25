@@ -16,10 +16,13 @@ import org.junit.jupiter.api.io.TempDir
 import sh.portus.domain.contract.InMemoryRandomAccessSink
 import sh.portus.domain.model.ByteSpan
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.outbound.RandomAccessSink
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
@@ -113,6 +116,29 @@ class FastSftpDownloaderResilienceTest {
             Files.write(file, whole)
             val parallel = session.transferOps!!.downloadToRandomAccess(remote, InMemoryRandomAccessSink())
             assertTrue(parallel is DomainResult.Failure && parallel.error is SftpError.Disconnected, "parallel: $parallel")
+            session.close()
+        }
+    }
+
+    @Test
+    fun `A phone that can not save the file is told as such, not as a dropped connection`(): Unit = runBlocking {
+        TestServer(tempDir).use { server ->
+            Files.write(server.root.resolve("file.bin"), testBytes(1024 * 1024))
+            val session = JschSftpEngine().connectTo(server.port)
+            val ops = session.transferOps!!
+            fun stream(message: String) = object : OutputStream() {
+                override fun write(b: Int) = throw IOException(message)
+            }
+            fun sink(message: String) = object : RandomAccessSink {
+                override fun writeAt(fileOffset: Long, data: ByteArray, dataOffset: Int, length: Int) = throw IOException(message)
+            }
+
+            val full = DomainResult.err(SftpError.Failed(FailureReason.LOCAL_STORAGE_FULL))
+            val failed = DomainResult.err(SftpError.Failed(FailureReason.LOCAL_SAVE_FAILED))
+            assertEquals(full, ops.downloadTo(remote, stream("write failed: ENOSPC (No space left on device)")))
+            assertEquals(failed, ops.downloadTo(remote, stream("write failed: EIO")))
+            assertEquals(full, ops.downloadToRandomAccess(remote, sink("write failed: ENOSPC (No space left on device)")))
+            assertEquals(failed, ops.downloadToRandomAccess(remote, sink("write failed: EIO")))
             session.close()
         }
     }

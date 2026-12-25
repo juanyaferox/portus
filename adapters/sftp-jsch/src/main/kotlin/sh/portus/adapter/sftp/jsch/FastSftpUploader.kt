@@ -8,6 +8,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.outbound.UploadSource
@@ -178,7 +179,11 @@ internal class FastSftpUploader(
         var filled = 0
         var emptyReads = 0
         while (filled < buffer.size) {
-            val n = source.readAt(position + filled, buffer, filled, buffer.size - filled)
+            val n = try {
+                source.readAt(position + filled, buffer, filled, buffer.size - filled)
+            } catch (e: Exception) {
+                throw KnownFailureException(FailureReason.LOCAL_FILE_UNREADABLE, e)
+            }
             if (n < 0) break
             if (n == 0) {
                 // A well-behaved source never returns 0 for a non-empty request; do not spin forever.

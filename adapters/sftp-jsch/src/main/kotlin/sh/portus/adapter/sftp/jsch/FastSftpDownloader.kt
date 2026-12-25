@@ -21,6 +21,7 @@ import sh.portus.domain.model.ByteSpan
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.localSaveReason
 import sh.portus.domain.port.outbound.RandomAccessSink
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -203,6 +204,7 @@ internal class FastSftpDownloader(
 
         val pooledSession = if (usePool) sessionPool.acquireOrNull() else null
         val activeSession = pooledSession ?: primarySession
+        val output = LocalFileOutput(destination)
         var rawChannel: DirectSftpChannel? = null
         var sessionBroken = false
 
@@ -259,11 +261,11 @@ internal class FastSftpDownloader(
                         val known = knownSizeRef.get()
                         synchronized(reorderLock) {
                             if (req.offset == nextWriteOffset) {
-                                destination.write(acc, 0, got)
+                                output.write(acc, 0, got)
                                 nextWriteOffset += got
                                 while (true) {
                                     val next = reorderBuffer.remove(nextWriteOffset) ?: break
-                                    destination.write(next)
+                                    output.write(next)
                                     nextWriteOffset += next.size
                                 }
                                 onProgress(nextWriteOffset, if (known > 0L) known else -1L)
@@ -365,12 +367,12 @@ internal class FastSftpDownloader(
             val finalBytes = synchronized(reorderLock) {
                 while (true) {
                     val next = reorderBuffer.remove(nextWriteOffset) ?: break
-                    destination.write(next)
+                    output.write(next)
                     nextWriteOffset += next.size
                 }
                 nextWriteOffset
             }
-            destination.flush()
+            output.flush()
 
             val wantsWholeFile = maxBytes == Long.MAX_VALUE
             if (isCancelled()) {
@@ -593,14 +595,12 @@ internal class FastSftpDownloader(
                 diskJob.await()
             }
 
-            destination.flush()
-
-            val diskErr = diskWriter.writeError
+            val diskErr = diskWriter.writeError ?: runCatching { destination.flush() }.exceptionOrNull()
             if (isCancelled()) {
                 return@withContext DomainResult.err(SftpError.Cancelled)
             }
             if (diskErr != null) {
-                return@withContext DomainResult.err(SftpError.Unknown(diskErr.message ?: "Error al escribir archivo local"))
+                return@withContext DomainResult.err(SftpError.Failed(diskErr.localSaveReason()))
             }
 
             val got = totalReceived.get()
@@ -838,6 +838,19 @@ internal class FastSftpDownloader(
             t is EOFException ||
             t is JSchException ||
             t is IOException
+    }
+
+    /** The phone's side of a sequential download: what fails here is the phone, never the link. */
+    private class LocalFileOutput(private val file: OutputStream) : OutputStream() {
+        override fun write(b: Int) = local { file.write(b) }
+        override fun write(b: ByteArray, off: Int, len: Int) = local { file.write(b, off, len) }
+        override fun flush() = local { file.flush() }
+
+        private inline fun local(write: () -> Unit) = try {
+            write()
+        } catch (e: IOException) {
+            throw KnownFailureException(e.localSaveReason(), e)
+        }
     }
 
     internal data class ByteRange(

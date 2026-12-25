@@ -102,3 +102,12 @@ enum class FailureReason {
     /** The server form reached the domain with fields missing or an invalid port. */
     INCOMPLETE_HOST,
 }
+
+/** Why the phone could not write a file: it is full, or anything else. */
+fun Throwable.localSaveReason(): FailureReason {
+    val outOfSpace = generateSequence(this) { it.cause }.any { cause ->
+        val message = cause.message.orEmpty()
+        "ENOSPC" in message || "No space left" in message
+    }
+    return if (outOfSpace) FailureReason.LOCAL_STORAGE_FULL else FailureReason.LOCAL_SAVE_FAILED
+}

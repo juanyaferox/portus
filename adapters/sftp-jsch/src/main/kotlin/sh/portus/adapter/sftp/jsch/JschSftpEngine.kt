@@ -191,16 +191,13 @@ class JschSftpEngine(
                 try {
                     jsch.addIdentity("portus-key", keyBytes, null, null)
                 } catch (e: JSchException) {
-                    throw UnusableKeyException(FailureReason.PRIVATE_KEY_INVALID, e)
+                    throw KnownFailureException(FailureReason.PRIVATE_KEY_INVALID, e)
                 }
                 val key = jsch.identityRepository.identities.single()
-                if (!key.setPassphrase(passBytes)) throw UnusableKeyException(FailureReason.KEY_PASSPHRASE_REJECTED)
+                if (!key.setPassphrase(passBytes)) throw KnownFailureException(FailureReason.KEY_PASSPHRASE_REJECTED)
             }
         }
     }
-
-    /** The saved private key cannot sign, whatever the server says: [reason] tells why. */
-    private class UnusableKeyException(val reason: FailureReason, cause: Throwable? = null) : Exception(cause)
 
     private fun buildTunedSession(
         jsch: JSch,
@@ -262,7 +259,7 @@ class JschSftpEngine(
         val msg = error.message.orEmpty()
         val cause = generateSequence(error) { it.cause }.toList()
         return when {
-            error is UnusableKeyException -> SftpError.Failed(error.reason)
+            error is KnownFailureException -> SftpError.Failed(error.reason)
             cause.any {
                 it is UnknownHostException ||
                     it is ConnectException ||
@@ -460,6 +457,7 @@ internal class JschSftpSession(
         cancelled: Boolean,
     ): SftpError {
         if (cancelled) return SftpError.Cancelled
+        if (t is KnownFailureException) return SftpError.Failed(t.reason)
         val msg = t.message.orEmpty()
         if (isConnectionDropMessage(msg) || !session.isConnected) {
             return SftpError.Disconnected(msg.ifBlank { "Conexión SFTP interrumpida" })
