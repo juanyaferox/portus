@@ -172,8 +172,15 @@ class FakeLastSessionStore(initial: LastSession? = null) : LastSessionStore {
 
 class FakeSecretVault : SecretVault {
     private val secrets = mutableMapOf<String, String>()
-    override suspend fun store(secretId: String, secretValue: String) {
+
+    /** How many more secrets it takes before the phone's Keystore starts failing. */
+    var storesLeft: Int = Int.MAX_VALUE
+
+    override suspend fun store(secretId: String, secretValue: String): DomainResult<Unit, SftpError> {
+        if (storesLeft == 0) return DomainResult.err(SftpError.Failed(FailureReason.SECRET_NOT_STORED))
+        storesLeft--
         secrets[secretId] = secretValue
+        return DomainResult.ok(Unit)
     }
 
     override suspend fun retrieve(secretId: String): String? = secrets[secretId]

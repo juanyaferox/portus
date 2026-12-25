@@ -87,6 +87,7 @@ enum class ErrorKind {
     NOT_SUPPORTED,
     HOST_MISSING,
     NO_SAVED_CREDENTIALS,
+    SECRET_NOT_STORED,
     INCOMPLETE_HOST,
     UNKNOWN,
 }

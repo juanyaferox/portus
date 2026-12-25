@@ -309,7 +309,7 @@ object SecretVaultContractSuite {
         val key = "host:test-1:password"
         contractCheck(vault.retrieve(key) == null) { "Missing key must return null" }
 
-        vault.store(key, "s3cr3t-linux-pass!@#")
+        contractCheck(vault.store(key, "s3cr3t-linux-pass!@#").isSuccess) { "store must report success" }
         contractCheck(vault.retrieve(key) == "s3cr3t-linux-pass!@#") { "Stored secret round-trip failed" }
 
         vault.store(key, "updated-pass-2026")
