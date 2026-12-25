@@ -158,6 +158,7 @@ class TransferRemoteFileService(
     private val jobs = ConcurrentHashMap<TransferId, Job>()
     private val uploadSources = ConcurrentHashMap<TransferId, UploadSource>()
     private val folderMemories = ConcurrentHashMap<TransferId, FolderUploadMemory>()
+    private val bridgeLock = Any()
 
     /** What a folder upload already put on the server, kept across retries so nothing goes up twice. */
     private class FolderUploadMemory(
@@ -780,9 +781,9 @@ class TransferRemoteFileService(
             is DomainResult.Success -> {
                 val localRef = result.value.localFile
                 val completed = updateTaskState(task.id, TransferState.Completed(result.value))
+                if (completed != null) backgroundBridge.onTransferCompleted(completed, localRef)
                 // Stop/clear the ongoing foreground notification BEFORE opening the file.
                 notifyBridgeActive()
-                if (completed != null) backgroundBridge.onTransferCompleted(completed, localRef)
                 if (task.purpose == TransferPurpose.OPEN_PREVIEW) {
                     _openReadyEvents.emit(OpenReadyEvent(task.id, task.hostId, task.remotePath, localRef))
                 }
@@ -1069,7 +1070,6 @@ class TransferRemoteFileService(
                     task.id,
                     TransferState.Completed(TransferOutcome.Uploaded(finalPath, size.coerceAtLeast(0L))),
                 )
-                notifyBridgeActive()
                 if (completed != null) backgroundBridge.onUploadCompleted(completed, finalPath)
             }
             is DomainResult.Failure -> markFailure(task, control, result.error)
@@ -1407,7 +1407,6 @@ class TransferRemoteFileService(
         when (result) {
             is DomainResult.Success -> {
                 val completed = updateTaskState(task.id, TransferState.Completed(result.value))
-                notifyBridgeActive()
                 if (completed != null) backgroundBridge.onUploadCompleted(completed, result.value.remotePath)
             }
             is DomainResult.Failure -> markFailure(task, control, result.error)
@@ -1463,7 +1462,8 @@ class TransferRemoteFileService(
         return updatedTask
     }
 
-    private fun notifyBridgeActive() {
+    /** One at a time, list read inside: whatever thread comes last tells the bridge the latest. */
+    private fun notifyBridgeActive() = synchronized(bridgeLock) {
         backgroundBridge.onActiveTransfersChanged(_tasks.value.filter { it.isActive })
     }
 

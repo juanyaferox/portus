@@ -180,6 +180,7 @@ interface ThumbnailStore {
  * and notifications (e.g. Android ForegroundService + NotificationManager).
  */
 interface TransferBackgroundBridge {
+    /** Never called twice at once. How a transfer ended is told before the list without it. */
     fun onActiveTransfersChanged(activeTasks: List<TransferTask>)
     fun onTransferCompleted(task: TransferTask, localFile: LocalFileRef)
     fun onTransferFailed(task: TransferTask, error: SftpError)

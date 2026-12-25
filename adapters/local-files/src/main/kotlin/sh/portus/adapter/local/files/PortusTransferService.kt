@@ -28,7 +28,6 @@ import sh.portus.domain.model.TransferTask
 import sh.portus.domain.port.outbound.TransferBackgroundBridge
 import sh.portus.domain.service.ByteSizeFormatter
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -177,33 +176,33 @@ class PortusTransferService : Service() {
     }
 }
 
+/** Called from the transfer threads and from the main one, so everything it does takes its lock. */
 class AndroidTransferBackgroundBridge(
     private val context: Context,
     /** Why a transfer failed, in the app's own words (the composition root passes presentation's). */
     private val failureReason: (SftpError) -> String,
 ) : TransferBackgroundBridge {
 
-    @Volatile
     private var serviceActive: Boolean = false
 
-    @Volatile
     private var lastNotifyAtMs: Long = 0L
 
-    @Volatile
     private var appInForeground: Boolean = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private val completionNotificationIds = ConcurrentHashMap<String, Int>()
+    private val completionNotificationIds = HashMap<String, Int>()
 
     fun bindCancelAllHandler(handler: () -> Unit) {
         PortusTransferService.onCancelAllCallback.set(handler)
     }
 
+    @Synchronized
     fun setAppInForeground(inForeground: Boolean) {
         appInForeground = inForeground
     }
 
+    @Synchronized
     override fun onActiveTransfersChanged(activeTasks: List<TransferTask>) {
         val appContext = context.applicationContext
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -254,6 +253,7 @@ class AndroidTransferBackgroundBridge(
         }
     }
 
+    @Synchronized
     override fun onTransferCompleted(task: TransferTask, localFile: LocalFileRef) {
         val appContext = context.applicationContext
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -303,6 +303,7 @@ class AndroidTransferBackgroundBridge(
         runCatching { nm.notify(notifId, notification) }
     }
 
+    @Synchronized
     override fun onLocalFileOpened(localFilePath: String) {
         val appContext = context.applicationContext
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -314,6 +315,7 @@ class AndroidTransferBackgroundBridge(
         }
     }
 
+    @Synchronized
     override fun onUploadCompleted(task: TransferTask, remotePath: RemotePath) {
         // In the foreground the transfer sheet and the refreshed listing already show it.
         if (appInForeground) return
@@ -348,6 +350,7 @@ class AndroidTransferBackgroundBridge(
         runCatching { nm.notify(PortusTransferService.nextCompletionId(), notification) }
     }
 
+    @Synchronized
     override fun onTransferFailed(task: TransferTask, error: SftpError) {
         val appContext = context.applicationContext
         PortusTransferService.ensureChannels(appContext)
