@@ -35,6 +35,7 @@ import sh.portus.domain.model.HostId
 import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.ResolvedCredentials
+import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.SaveHostRequest
 import sh.portus.domain.port.outbound.HostKeyVerifier
@@ -335,5 +336,33 @@ class BrowserPlaceTest {
         assertEquals(RemotePath.of("/srv/fast"), h.manageSessions.observeSessions().value[h.alfa.id]?.currentPath)
         h.send(BrowserIntent.ActivateHost(h.beta.id.value), BrowserIntent.ActivateHost(h.alfa.id.value))
         assertEquals("alfa:/srv/fast [ok.txt]", h.state.place())
+    }
+
+    @Test
+    fun `Entering a folder closes the search and going back does not restore it`() = browse { h ->
+        h.alfa.put("/srv/", "/srv/nginx/", "/srv/nginx/sites.conf", "/srv/nginx/mime.types", "/srv/locked/", "/srv/other.txt")
+        h.alfa.fs.unreadable[RemotePath.of("/srv/locked")] = SftpError.PermissionDenied(RemotePath.of("/srv/locked"))
+        h.open(h.alfa)
+
+        h.send(BrowserIntent.ToggleSearch, BrowserIntent.UpdateSearchQuery("nginx"))
+        assertEquals(listOf("nginx"), h.shown())
+
+        h.send(BrowserIntent.Refresh)
+        assertTrue(h.state.searchOpen, "refreshing keeps the search")
+        assertEquals("nginx", h.state.searchQuery)
+
+        h.send(BrowserIntent.NavigateToPath("/srv/locked"))
+        assertTrue(h.state.searchOpen, "a folder that failed to open keeps the search")
+        assertEquals("nginx", h.state.searchQuery)
+
+        h.send(BrowserIntent.ClickItem("/srv/nginx"))
+        assertFalse(h.state.searchOpen)
+        assertEquals("", h.state.searchQuery)
+        assertEquals(listOf("mime.types", "sites.conf"), h.shown())
+
+        h.send(BrowserIntent.NavigateBack)
+        assertFalse(h.state.searchOpen)
+        assertEquals("", h.state.searchQuery)
+        assertEquals(listOf("locked", "nginx", "other.txt"), h.shown())
     }
 }

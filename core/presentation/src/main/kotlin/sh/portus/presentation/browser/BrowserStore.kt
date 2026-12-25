@@ -619,10 +619,13 @@ class BrowserStore(
                     if (cameFrom != null && cameFrom != resolved) recordVisit(hostId.value, cameFrom)
                     manageSessions.recordCurrentPath(hostId, resolved)
                     _state.update {
+                        val moved = it.currentPath != resolved.value
                         it.copy(
                             currentPath = resolved.value,
                             canNavigateBack = computeCanNavigateBack(hostId.value),
                             breadcrumbs = breadcrumbsOf(resolved),
+                            searchOpen = if (moved) false else it.searchOpen,
+                            searchQuery = if (moved) "" else it.searchQuery,
                             isLoading = false,
                             isRefreshing = false,
                             errorMessage = null,
