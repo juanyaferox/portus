@@ -2,9 +2,11 @@ package sh.portus.adapter.local.files
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.webkit.MimeTypeMap
 import androidx.annotation.RequiresApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +26,7 @@ import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.file.Files
 
 class AndroidLocalFileGateway(
     private val context: Context,
@@ -65,7 +68,6 @@ class AndroidLocalFileGateway(
     ): DomainResult<LocalFileRef, SftpError> = withContext(Dispatchers.IO) {
         val safeName = sanitizeFileName(fileName)
         val cacheDir = File(context.cacheDir, PREVIEW_CACHE_DIR).apply { mkdirs() }
-        val outFile = File(cacheDir, safeName)
         val tempFile = File(cacheDir, ".part-${System.nanoTime()}-$safeName")
         try {
             val result = BufferedOutputStream(tempFile.outputStream(), STREAM_BUFFER_BYTES).use { out ->
@@ -77,7 +79,9 @@ class AndroidLocalFileGateway(
                     result
                 }
                 is DomainResult.Success -> {
-                    if (outFile.exists()) outFile.delete()
+                    // Its own folder: the same name from another server must not replace a file that an
+                    // external app may still be reading.
+                    val outFile = File(Files.createTempDirectory(cacheDir.toPath(), "open-").toFile(), safeName)
                     if (!tempFile.renameTo(outFile)) {
                         tempFile.copyTo(outFile, overwrite = true)
                         tempFile.delete()
@@ -128,7 +132,6 @@ class AndroidLocalFileGateway(
     ): DomainResult<LocalFileRef, SftpError> = withContext(Dispatchers.IO) {
         val safeName = sanitizeFileName(fileName)
         val cacheDir = File(context.cacheDir, PREVIEW_CACHE_DIR).apply { mkdirs() }
-        val outFile = File(cacheDir, safeName)
         val tempFile = File(cacheDir, ".part-${System.nanoTime()}-$safeName")
         try {
             val result = RandomAccessFile(tempFile, "rw").use { raf ->
@@ -140,7 +143,9 @@ class AndroidLocalFileGateway(
                     result
                 }
                 is DomainResult.Success -> {
-                    if (outFile.exists()) outFile.delete()
+                    // Its own folder: the same name from another server must not replace a file that an
+                    // external app may still be reading.
+                    val outFile = File(Files.createTempDirectory(cacheDir.toPath(), "open-").toFile(), safeName)
                     if (!tempFile.renameTo(outFile)) {
                         tempFile.copyTo(outFile, overwrite = true)
                         tempFile.delete()
@@ -184,6 +189,28 @@ class AndroidLocalFileGateway(
         }
     }
 
+    /**
+     * MediaStore appends the extension of the declared type when the one in the name does not belong to
+     * it: "compose.yml" declared as text/plain is saved as "compose.yml.txt". Declaring the type Android
+     * itself gives that extension keeps the name.
+     */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun pendingDownload(safeName: String) = ContentValues().apply {
+        val extension = safeName.drop(1).substringAfterLast('.', "").lowercase()
+        val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
+        put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+        put(MediaStore.Downloads.MIME_TYPE, mimeType)
+        put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Portus")
+        put(MediaStore.Downloads.IS_PENDING, 1)
+    }
+
+    /** The name MediaStore settled on: "foto (1).jpg" when "foto.jpg" was taken. */
+    private fun savedName(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    }.getOrNull()
+
     @RequiresApi(Build.VERSION_CODES.Q)
     private suspend fun writeRandomAccessViaMediaStore(
         safeName: String,
@@ -191,13 +218,7 @@ class AndroidLocalFileGateway(
         writer: suspend (RandomAccessSink) -> DomainResult<Long, SftpError>,
     ): DomainResult<LocalFileRef, SftpError> {
         val resolver = context.contentResolver
-        val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, safeName)
-            put(MediaStore.Downloads.MIME_TYPE, mimeType)
-            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Portus")
-            put(MediaStore.Downloads.IS_PENDING, 1)
-        }
-        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, pendingDownload(safeName))
             ?: return writeLegacyRandomAccessDownloads(safeName, mimeType, writer)
 
         try {
@@ -248,7 +269,7 @@ class AndroidLocalFileGateway(
                     DomainResult.ok(
                         LocalFileRef(
                             absolutePath = uri.toString(),
-                            fileName = safeName,
+                            fileName = savedName(uri) ?: safeName,
                             mimeType = mimeType,
                             sizeBytes = result.value,
                         ),
@@ -315,13 +336,7 @@ class AndroidLocalFileGateway(
         writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
     ): DomainResult<LocalFileRef, SftpError> {
         val resolver = context.contentResolver
-        val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, safeName)
-            put(MediaStore.Downloads.MIME_TYPE, mimeType)
-            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Portus")
-            put(MediaStore.Downloads.IS_PENDING, 1)
-        }
-        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, pendingDownload(safeName))
             ?: return writeLegacyDownloads(safeName, mimeType, writer)
 
         try {
@@ -343,7 +358,7 @@ class AndroidLocalFileGateway(
                     DomainResult.ok(
                         LocalFileRef(
                             absolutePath = uri.toString(),
-                            fileName = safeName,
+                            fileName = savedName(uri) ?: safeName,
                             mimeType = mimeType,
                             sizeBytes = result.value,
                         ),
@@ -424,7 +439,7 @@ class AndroidLocalFileGateway(
         recentGraceMillis: Long = PREVIEW_RECENT_GRACE_MS,
         nowMillis: Long = System.currentTimeMillis(),
     ) {
-        val entries = cacheDir.listFiles()?.filter { it.isFile } ?: return
+        val entries = cacheDir.walk().filter { it.isFile }.toList()
         val keepPath = keepFile?.absolutePath
 
         // 1. Delete orphaned .part-/.stage- temp files older than 30 min
@@ -453,6 +468,7 @@ class AndroidLocalFileGateway(
             val len = candidate.length()
             if (runCatching { candidate.delete() }.getOrDefault(false)) {
                 totalSize -= len
+                if (candidate.parentFile != cacheDir) candidate.parentFile?.delete()
             }
         }
     }
