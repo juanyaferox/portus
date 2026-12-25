@@ -685,5 +685,48 @@ class TransferEngineTest {
         }
     }
 
+    @Test
+    fun `a slow completion report finishes before the bridge hears no transfers are left`() = runTest {
+        val heard = Collections.synchronizedList(mutableListOf<String>())
+        val reportingA = CountDownLatch(1)
+        val heardEmpty = CountDownLatch(1)
+        val bridge = object : TransferBackgroundBridge by NoOpTransferBackgroundBridge {
+            override fun onTransferCompleted(task: TransferTask, localFile: LocalFileRef) {
+                if (task.fileName == "a.bin") {
+                    reportingA.countDown()
+                    heardEmpty.await(300, TimeUnit.MILLISECONDS)
+                }
+                heard += task.fileName
+            }
+
+            override fun onActiveTransfersChanged(activeTasks: List<TransferTask>, pausedTasks: List<TransferTask>) {
+                if (activeTasks.isEmpty() && heard.lastOrNull() != "none left") {
+                    heard += "none left"
+                    heardEmpty.countDown()
+                }
+            }
+        }
+        val h = Harness(this, bridge = bridge)
+        try {
+            h.connect()
+            h.fs.putFile(RemotePath.of("/srv/a.bin"), bytes(10))
+            h.fs.putFile(RemotePath.of("/srv/b.bin"), bytes(64 * 1024))
+            val bGate = Channel<Unit>(Channel.UNLIMITED)
+            h.fs.chunkGate = { path, _ -> if (path.name == "b.bin") bGate.receive() }
+            h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/a.bin"), RemotePath.of("/srv/b.bin")))
+
+            val canceller = thread {
+                reportingA.await(2, TimeUnit.SECONDS)
+                h.service.cancelTransfer(h.task("b.bin").id)
+            }
+            h.scope.advanceUntilIdle()
+            canceller.join()
+
+            assertEquals(listOf("a.bin", "none left"), heard.toList())
+        } finally {
+            h.close()
+        }
+    }
+
     private fun <T> DomainResult<T, SftpError>.idsOrFail(): T = (this as? DomainResult.Success)?.value ?: error("failed: $this")
 }

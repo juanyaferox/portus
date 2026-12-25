@@ -780,8 +780,9 @@ class TransferRemoteFileService(
         when (result) {
             is DomainResult.Success -> {
                 val localRef = result.value.localFile
-                val completed = updateTaskState(task.id, TransferState.Completed(result.value))
-                if (completed != null) backgroundBridge.onTransferCompleted(completed, localRef)
+                reportTerminal(task.id, TransferState.Completed(result.value)) {
+                    backgroundBridge.onTransferCompleted(it, localRef)
+                }
                 // Stop/clear the ongoing foreground notification BEFORE opening the file.
                 notifyBridgeActive()
                 if (task.purpose == TransferPurpose.OPEN_PREVIEW) {
@@ -1066,11 +1067,10 @@ class TransferRemoteFileService(
             is DomainResult.Success -> {
                 val finalPath = result.value
                 val size = (taskById(task.id)?.bytesTotal ?: -1L).let { if (it >= 0L) it else task.sizeHintBytes }
-                val completed = updateTaskState(
+                reportTerminal(
                     task.id,
                     TransferState.Completed(TransferOutcome.Uploaded(finalPath, size.coerceAtLeast(0L))),
-                )
-                if (completed != null) backgroundBridge.onUploadCompleted(completed, finalPath)
+                ) { backgroundBridge.onUploadCompleted(it, finalPath) }
             }
             is DomainResult.Failure -> markFailure(task, control, result.error)
         }
@@ -1405,9 +1405,8 @@ class TransferRemoteFileService(
         result: DomainResult<TransferOutcome.Uploaded, SftpError>,
     ) {
         when (result) {
-            is DomainResult.Success -> {
-                val completed = updateTaskState(task.id, TransferState.Completed(result.value))
-                if (completed != null) backgroundBridge.onUploadCompleted(completed, result.value.remotePath)
+            is DomainResult.Success -> reportTerminal(task.id, TransferState.Completed(result.value)) {
+                backgroundBridge.onUploadCompleted(it, result.value.remotePath)
             }
             is DomainResult.Failure -> markFailure(task, control, result.error)
         }
@@ -1427,8 +1426,9 @@ class TransferRemoteFileService(
         if (control.isCancelled || error is SftpError.Cancelled) {
             updateTaskState(task.id, TransferState.Cancelled)
         } else {
-            val failed = updateTaskState(task.id, TransferState.Failed(error))
-            if (failed != null) backgroundBridge.onTransferFailed(failed, error)
+            reportTerminal(task.id, TransferState.Failed(error)) {
+                backgroundBridge.onTransferFailed(it, error)
+            }
         }
     }
 
@@ -1460,6 +1460,15 @@ class TransferRemoteFileService(
             }
         }
         return updatedTask
+    }
+
+    /** Records the terminal state and tells the bridge under [bridgeLock] so no empty list can overtake it. */
+    private inline fun reportTerminal(
+        id: TransferId,
+        newState: TransferState,
+        tell: (TransferTask) -> Unit,
+    ) = synchronized(bridgeLock) {
+        updateTaskState(id, newState)?.let(tell)
     }
 
     /** One at a time, list read inside: whatever thread comes last tells the bridge the latest. */
