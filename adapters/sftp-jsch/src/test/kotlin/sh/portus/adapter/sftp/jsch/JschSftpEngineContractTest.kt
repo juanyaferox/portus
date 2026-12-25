@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import org.apache.sshd.common.file.virtualfs.VirtualFileSystemFactory
+import org.apache.sshd.core.CoreModuleProperties
 import org.apache.sshd.server.SshServer
 import org.apache.sshd.server.keyprovider.SimpleGeneratorHostKeyProvider
 import org.apache.sshd.sftp.server.SftpSubsystemFactory
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.io.TempDir
 import sh.portus.domain.contract.ByteArrayUploadSource
 import sh.portus.domain.contract.SftpEngineContractSuite
@@ -39,10 +41,12 @@ import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
+/** Aborted from another thread: `runTest` alone waits for ever on a blocked thread. */
+@Timeout(value = 90, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class JschSftpEngineContractTest {
 
     @Test
-    fun `JschSftpEngine satisfies full SftpEngineContractSuite against real embedded SSHD SFTP server`(
+    fun `transfers, dotfiles and recursive delete work against the embedded SSHD SFTP server`(
         @TempDir tempDir: Path,
     ) = runTest {
         val sftpRoot = Files.createDirectory(tempDir.resolve("sftp-root"))
@@ -67,15 +71,7 @@ class JschSftpEngineContractTest {
                 address = HostAddress("127.0.0.1", sshd.port),
                 username = "ferox",
             )
-            SftpEngineContractSuite.verifyAll(
-                engine = engine,
-                target = target,
-                validCredentials = ResolvedCredentials.Password("vpn-secret-2026"),
-                invalidCredentials = ResolvedCredentials.Password("wrong-pass"),
-                writableRoot = RemotePath.ROOT,
-            )
-
-            // Additional real-protocol edge cases: dotfiles, nested recursive delete, file copy & Phase 3 transferOps
+            // Real-protocol edge cases: dotfiles, nested recursive delete, file copy & Phase 3 transferOps
             val session = (engine.connect(
                 target = target,
                 credentials = ResolvedCredentials.Password("vpn-secret-2026"),
@@ -310,18 +306,52 @@ class JschSftpEngineContractTest {
     }
 
     @Test
+    fun `JschSftpEngine satisfies full SftpEngineContractSuite against real embedded SSHD SFTP server`(
+        @TempDir tempDir: Path,
+    ) = runTest {
+        val sshd = server(tempDir, sftpRoot = Files.createDirectory(tempDir.resolve("sftp-root")))
+        sshd.start()
+        try {
+            SftpEngineContractSuite.verifyAll(
+                engine = JschSftpEngine(),
+                target = ConnectionTarget(HostId("contract"), HostAddress("127.0.0.1", sshd.port), "demo"),
+                validCredentials = ResolvedCredentials.Password("pw"),
+                invalidCredentials = ResolvedCredentials.Password("wrong-pass"),
+                writableRoot = RemotePath.ROOT,
+            )
+        } finally {
+            sshd.stop(true)
+        }
+    }
+
+    @Test
     fun `JschSftpEngine maps closed local port to SftpError Unreachable`() = runTest {
         val engine = JschSftpEngine()
         val res = engine.connect(
             target = ConnectionTarget(
                 hostId = HostId("unreachable"),
                 address = HostAddress("127.0.0.1", 1),
-                username = "ferox",
+                username = "demo",
                 connectTimeoutMillis = 2000L,
             ),
             credentials = ResolvedCredentials.Password("pw"),
             hostKeyVerifier = HostKeyVerifier { _, _, _ -> HostKeyVerificationResult.Trusted },
         )
         assertTrue(res is DomainResult.Failure && res.error is SftpError.Unreachable)
+    }
+
+    private fun server(
+        tempDir: Path,
+        sftpRoot: Path,
+        sftp: SftpSubsystemFactory = SftpSubsystemFactory.Builder().build(),
+    ): SshServer = SshServer.setUpDefaultServer().apply {
+        host = "127.0.0.1"
+        port = 0
+        keyPairProvider = SimpleGeneratorHostKeyProvider(tempDir.resolve("hostkey.ser"))
+        setPasswordAuthenticator { _, password, _ -> password == "pw" }
+        subsystemFactories = listOf(sftp)
+        fileSystemFactory = VirtualFileSystemFactory(sftpRoot)
+        // As OpenSSH does: without it every small reply waits some 40 ms for an ACK.
+        CoreModuleProperties.TCP_NODELAY.set(this, true)
     }
 }
