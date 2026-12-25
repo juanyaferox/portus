@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,7 +41,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -644,6 +648,7 @@ private fun EmptyHostsState(
     }
 }
 
+/** The server form: its fields scroll, and the keys that save it are always in sight at its foot. */
 @Composable
 internal fun HostEditorSheetContent(
     form: HostEditorFormUi,
@@ -651,11 +656,65 @@ internal fun HostEditorSheetContent(
     onPickKeyFile: () -> Unit = {},
 ) {
     val colors = PortusThemeTokens.colors
+    // Saving with an error goes to its field, each time: the user may have scrolled away since.
+    val spots = remember { EditorField.entries.associateWith { BringIntoViewRequester() } }
+    var saves by remember { mutableIntStateOf(0) }
+    LaunchedEffect(form.validationError, saves) {
+        form.validationError?.let { spots.getValue(it.field()).bringIntoView() }
+    }
+    fun save(connect: Boolean) {
+        saves++
+        onIntent(HostsIntent.SaveEditor(connectAfterSave = connect))
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        HostEditorFields(
+            form = form,
+            onIntent = onIntent,
+            onPickKeyFile = onPickKeyFile,
+            spots = spots,
+            modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+        )
+        PortusDottedDivider(modifier = Modifier.padding(horizontal = 20.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp),
+        ) {
+            PortusPillButton(
+                label = "Guardar",
+                containerColor = colors.surfaceElevated,
+                contentColor = colors.textPrimary,
+                enabled = !form.isSaving,
+                onClick = { save(connect = false) },
+                modifier = Modifier.weight(1f),
+            )
+            PortusPillButton(
+                label = "Conectar",
+                icon = PortusIcons.ArrowRight,
+                containerColor = colors.accent,
+                contentColor = colors.onAccent,
+                enabled = !form.isSaving,
+                onClick = { save(connect = true) },
+                modifier = Modifier.weight(1.2f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun HostEditorFields(
+    form: HostEditorFormUi,
+    onIntent: (HostsIntent) -> Unit,
+    onPickKeyFile: () -> Unit,
+    spots: Map<EditorField, BringIntoViewRequester>,
+    modifier: Modifier = Modifier,
+) {
     var showPassword by remember { mutableStateOf(false) }
     val invalid = form.validationError
     fun errorFor(field: EditorField): String? = invalid?.takeIf { it.field() == field }?.toSpanishText()
+    fun spotOf(field: EditorField): Modifier = Modifier.bringIntoViewRequester(spots.getValue(field))
 
-    Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+    Column(modifier = modifier) {
         PortusSheetHeader(
             eyebrow = if (form.isEditing) "configuración del módulo" else "nuevo módulo sftp",
             title = when {
@@ -669,7 +728,7 @@ internal fun HostEditorSheetContent(
         )
         Column(
             verticalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
         ) {
             PortusTextField(
                 value = form.name,
@@ -679,10 +738,11 @@ internal fun HostEditorSheetContent(
                 text = FieldText.PROSE,
                 error = errorFor(EditorField.NAME),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
+                modifier = spotOf(EditorField.NAME),
             )
 
             val addressError = errorFor(EditorField.ADDRESS)
-            Column {
+            Column(modifier = spotOf(EditorField.ADDRESS)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     PortusTextField(
                         value = form.host,
@@ -722,6 +782,7 @@ internal fun HostEditorSheetContent(
                 placeholder = "root",
                 error = errorFor(EditorField.USER),
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
+                modifier = spotOf(EditorField.USER),
             )
 
             AccessPicker(selected = form.access, onSelect = { onIntent(HostsIntent.SetAccess(it)) })
@@ -742,6 +803,7 @@ internal fun HostEditorSheetContent(
                             onClick = { showPassword = !showPassword },
                         )
                     },
+                    modifier = spotOf(EditorField.PASSWORD),
                 )
                 HostAccess.SSH_KEY -> {
                     Column {
@@ -753,6 +815,7 @@ internal fun HostEditorSheetContent(
                             error = errorFor(EditorField.KEY),
                             lines = 5,
                             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                            modifier = spotOf(EditorField.KEY),
                         )
                         PortusWordButton(label = "Elegir fichero", onClick = onPickKeyFile, modifier = Modifier.align(Alignment.End))
                     }
@@ -764,6 +827,7 @@ internal fun HostEditorSheetContent(
                         error = errorFor(EditorField.PASSPHRASE),
                         secure = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
+                        modifier = spotOf(EditorField.PASSPHRASE),
                     )
                 }
                 HostAccess.NONE -> PortusDialogText("El servidor te reconoce por la red, como con Tailscale SSH.")
@@ -795,29 +859,6 @@ internal fun HostEditorSheetContent(
                 enabled = !form.checkingServerCopy,
                 onCheckedChange = { onIntent(HostsIntent.SetCopyOnServer(it)) },
             )
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-            ) {
-                PortusPillButton(
-                    label = "Guardar",
-                    containerColor = colors.surfaceElevated,
-                    contentColor = colors.textPrimary,
-                    enabled = !form.isSaving,
-                    onClick = { onIntent(HostsIntent.SaveEditor(connectAfterSave = false)) },
-                    modifier = Modifier.weight(1f),
-                )
-                PortusPillButton(
-                    label = "Conectar",
-                    icon = PortusIcons.ArrowRight,
-                    containerColor = colors.accent,
-                    contentColor = colors.onAccent,
-                    enabled = !form.isSaving,
-                    onClick = { onIntent(HostsIntent.SaveEditor(connectAfterSave = true)) },
-                    modifier = Modifier.weight(1.2f),
-                )
-            }
         }
     }
 }

@@ -7,6 +7,7 @@ import android.os.Parcel
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -18,6 +19,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -27,6 +30,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -49,6 +53,7 @@ import sh.portus.presentation.hosts.HostCardUi
 import sh.portus.presentation.hosts.HostEditorFormUi
 import sh.portus.presentation.hosts.HostsIntent
 import sh.portus.presentation.hosts.HostsState
+import sh.portus.ui.compose.common.toSpanishText
 import sh.portus.ui.compose.hosts.HostEditorSheetContent
 import sh.portus.ui.compose.hosts.HostsScreen
 
@@ -106,6 +111,49 @@ class ServerEditorTest {
             }
         }
         capture("editor-access-font15")
+    }
+
+    /** What the keyboard leaves of a 640 dp screen. */
+    private val besideTheKeyboard = 340.dp
+
+    @Test
+    fun theSaveKeysAreAlwaysInSight() {
+        form = form.copy(access = HostAccess.SSH_KEY)
+        var height by mutableStateOf(640.dp)
+        show { Box(Modifier.height(height)) { PortusSheetBody { HostEditorSheetContent(form = form, onIntent = {}) } } }
+        for (space in listOf(640.dp, besideTheKeyboard)) {
+            for (scale in listOf(1f, 1.5f)) {
+                height = space
+                fontScale = scale
+                compose.waitForIdle()
+                for (label in listOf("Guardar", "Conectar")) {
+                    compose.onNodeWithText(label).assertIsDisplayed()
+                    assertFalse("«$label» is cut at $scale", compose.onNodeWithText(label).isCut())
+                }
+                capture("editor-360x${space.value.toInt()}-font${(scale * 10).toInt()}")
+            }
+        }
+    }
+
+    @Test
+    fun savingWithAnErrorOutOfSightGoesToItEachTime() {
+        show {
+            Box(Modifier.height(besideTheKeyboard)) {
+                PortusSheetBody {
+                    HostEditorSheetContent(form = form, onIntent = { if (it is HostsIntent.SaveEditor) form = form.copy(validationError = ValidationReason.EMPTY_NAME) })
+                }
+            }
+        }
+        repeat(2) {
+            compose.onNodeWithText("Copiar en el servidor").performScrollTo()
+            compose.onNodeWithText("NOMBRE VISIBLE").assertIsNotDisplayed()
+            compose.onNodeWithText("Guardar").performClick()
+            compose.onNodeWithText(ValidationReason.EMPTY_NAME.toSpanishText()).assertIsDisplayed()
+        }
+
+        // One further down than what shows: the key's, under a field of its own.
+        form = form.copy(access = HostAccess.SSH_KEY, validationError = ValidationReason.MISSING_SSH_KEY)
+        compose.onNodeWithText(ValidationReason.MISSING_SSH_KEY.toSpanishText()).assertIsDisplayed()
     }
 
     @Test
