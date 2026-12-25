@@ -241,7 +241,7 @@ val uiComposeModule: Module = module {
     viewModel { HostsViewModel(get()) }
     viewModel { BrowserViewModel(get()) }
     viewModel { SettingsViewModel(get()) }
-    viewModel { TransfersViewModel(get()) }
+    viewModel { TransfersViewModel(get(), get()) }
     viewModel { ViewerViewModel(get()) }
     viewModel { LockViewModel(get()) }
 }

@@ -1,9 +1,13 @@
 package sh.portus.ui.compose.viewmodel
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import sh.portus.presentation.browser.BrowserEffect
 import sh.portus.presentation.browser.BrowserIntent
 import sh.portus.presentation.browser.BrowserState
@@ -53,11 +57,31 @@ class SettingsViewModel(storeFactory: SettingsStoreFactory) : ViewModel() {
     fun dispatch(intent: SettingsIntent) = store.dispatch(intent)
 }
 
-class TransfersViewModel(storeFactory: TransfersStoreFactory) : ViewModel() {
+class TransfersViewModel(storeFactory: TransfersStoreFactory, savedState: SavedStateHandle) : ViewModel() {
     private val store = storeFactory.create(viewModelScope)
     val state: StateFlow<TransfersState> = store.state
     val effects: SharedFlow<TransfersEffect> = store.effects
+
+    /**
+     * A share waits for its folder even if Android kills the app meanwhile. Its references are saved
+     * as bytes: hundreds of them as text come near the most an activity may save.
+     */
+    init {
+        savedState.remove<ByteArray>(PENDING_SHARE)?.let { refs ->
+            dispatch(TransfersIntent.StageSharedFiles(refs.decodeToString().lines()))
+        }
+        viewModelScope.launch {
+            state.map { it.pendingShare?.refs }.distinctUntilChanged().collect { refs ->
+                savedState[PENDING_SHARE] = refs?.joinToString("\n")?.encodeToByteArray()
+            }
+        }
+    }
+
     fun dispatch(intent: TransfersIntent) = store.dispatch(intent)
+
+    private companion object {
+        const val PENDING_SHARE = "pendingShare"
+    }
 }
 
 class ViewerViewModel(storeFactory: ViewerStoreFactory) : ViewModel() {

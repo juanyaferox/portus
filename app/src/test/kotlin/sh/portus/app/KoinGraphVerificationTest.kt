@@ -1,6 +1,7 @@
 package sh.portus.app
 
 import android.content.Context
+import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
 import org.junit.Assert.assertNotNull
@@ -11,6 +12,7 @@ import org.koin.core.annotation.KoinExperimentalAPI
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
 import org.koin.core.module.Module
+import org.koin.core.parameter.parametersOf
 import org.koin.dsl.module
 import org.koin.test.verify.verify
 import org.robolectric.RobolectricTestRunner
@@ -52,6 +54,8 @@ class KoinGraphVerificationTest {
                 android.app.Application::class,
                 // The failure wording the bridge gets is passed by hand from presentation, not resolved.
                 Function1::class,
+                // koinViewModel makes it from the activity it is called in.
+                SavedStateHandle::class,
             ),
         )
     }
@@ -78,7 +82,7 @@ class KoinGraphVerificationTest {
         assertNotNull(koin.get<HostsViewModel>())
         assertNotNull(koin.get<BrowserViewModel>())
         assertNotNull(koin.get<SettingsViewModel>())
-        assertNotNull(koin.get<TransfersViewModel>())
+        assertNotNull(koin.get<TransfersViewModel> { parametersOf(SavedStateHandle()) })
         assertNotNull(koin.get<ViewerViewModel>())
         assertNotNull(koin.get<LockViewModel>())
     }

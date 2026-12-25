@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -34,6 +35,12 @@ class SharedIntentTest {
             "content://0%40${context.packageName}.fileprovider/sftp_preview/notas.txt",
         )
         assertEquals(StageSharedFiles(listOf(photo), refused = 4), intent.sharedFiles(context))
+    }
+
+    @Test
+    fun reopeningTheAppFromRecentsDoesNotBringAnOldShareBack() {
+        val intent = share("content://com.example.gallery/42").addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        assertNull(intent.sharedFiles(context))
     }
 
     @Test
