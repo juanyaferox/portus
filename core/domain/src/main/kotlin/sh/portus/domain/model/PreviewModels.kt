@@ -74,7 +74,8 @@ object PreviewClassifier {
         "cc", "cs", "rb", "php", "swift", "sql", "html", "htm", "css", "scss", "lua", "pl", "r", "dart", "vue",
         // config
         "yml", "yaml", "json", "toml", "conf", "cfg", "ini", "xml", "properties", "gradle", "service",
-        "socket", "timer", "mount", "inc", "nginx", "env", "cnf", "rules", "list", "repo", "tf", "hcl",
+        "socket", "timer", "mount", "target", "path", "slice", "swap", "network", "netdev", "inc", "nginx", "env",
+        "cnf", "rc", "config", "rules", "list", "repo", "tf", "hcl",
         "editorconfig", "gitignore", "gitattributes", "dockerignore", "lock",
         // scripts
         "sh", "bash", "zsh", "fish", "ps1", "bat",
@@ -88,42 +89,43 @@ object PreviewClassifier {
         "diff", "patch", "sum", "sha256", "md5", "asc", "sig",
     )
 
-    /** Extension-less files that are text in practice on Linux servers. */
-    private val knownTextNames = setOf(
-        "dockerfile", "containerfile", "makefile", "jenkinsfile", "vagrantfile", "procfile", "gemfile",
-        "rakefile", "license", "licence", "readme", "changelog", "authors", "notice", "copying", "todo",
-        "hosts", "hostname", "fstab", "passwd", "group", "shadow", "crontab", "sudoers", "resolv.conf",
-        "authorized_keys", "known_hosts", "config", "environment", "profile", "motd", "issue",
-        "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "caddyfile", "brewfile", "justfile", "pipfile",
+    private val logExt = setOf("log", "out", "err", "journal")
+
+    /** Logs of `/var/log` that carry no extension. */
+    private val logNames = setOf("syslog", "messages", "secure", "maillog", "dmesg", "cron", "debug")
+
+    /** Extension-less files of `/etc` and `~/.ssh` with `#` comments. */
+    private val hashCommentedNames = setOf(
+        "crontab", "hosts", "fstab", "authorized_keys", "known_hosts", "sudoers", "environment", "sshd_config", "ssh_config",
     )
 
-    fun previewKindOf(node: RemoteNode, maxTextBytes: Long = Long.MAX_VALUE): PreviewKind {
-        if (node.isNavigableDirectory) return PreviewKind.EXTERNAL
-        val name = node.name
-        val ext = FileKindClassifier.extensionOf(name)
-        if (ext in inAppImageExt) return PreviewKind.IMAGE
-        if (ext == "pdf") return PreviewKind.PDF
-        if (isTextName(name)) return PreviewKind.TEXT
-        // Unknown extension-less small files are usually text on a Linux box (`.bashrc`, `version`, ...).
-        val lower = name.lowercase()
-        val hasNoExtension = ext.isEmpty() || (lower.startsWith(".") && lower.indexOf('.', 1) < 0)
-        if (hasNoExtension && node.sizeBytes in 0..maxTextBytes.coerceAtMost(SMALL_UNKNOWN_TEXT_BYTES)) {
-            return PreviewKind.TEXT
+    /** What backups, templates and log rotations append: `nginx.conf.bak`, `syslog.2`, `messages-20261220`. */
+    private val copySuffix = Regex("""(\.(bak|old|save|orig|dist|example|sample|dpkg-[a-z]+|rpmnew|rpmsave|\d+)|-\d{8}|~)$""")
+
+    /** The lower-case name without its copy suffixes. `.gz` and the like stay: such a copy is not text. */
+    private fun originalNameOf(name: String): String {
+        var original = name.lowercase()
+        while (true) {
+            val shorter = original.replace(copySuffix, "")
+            if (shorter == original || shorter.isEmpty()) return original
+            original = shorter
         }
-        return PreviewKind.EXTERNAL
     }
 
-    fun isTextName(name: String): Boolean {
-        val lower = name.lowercase()
-        if (lower in knownTextNames) return true
-        if (lower.startsWith(".") && lower.removePrefix(".") in knownTextNames) return true
-        // Dotfiles such as .bashrc / .zshrc / .gitconfig / .env.local
-        if (lower.startsWith(".") && (lower.endsWith("rc") || lower.endsWith("config") || lower.startsWith(".env"))) {
-            return true
-        }
-        if (lower.endsWith(".log.1") || Regex("""\.log\.\d+$""").containsMatchIn(lower)) return true
-        val ext = FileKindClassifier.extensionOf(name)
-        return ext in textExt
+    private fun isLog(originalName: String): Boolean =
+        originalName in logNames || FileKindClassifier.extensionOf(originalName) in logExt
+
+    /**
+     * A name without extension opens in the viewer whatever its size: on a Linux box it is usually text
+     * (`.bashrc`, `sshd_config`, `VERSION`), only the first bytes are read and they tell a binary.
+     */
+    fun previewKindOf(node: RemoteNode): PreviewKind {
+        if (node.isNavigableDirectory) return PreviewKind.EXTERNAL
+        val ext = FileKindClassifier.extensionOf(node.name)
+        if (ext in inAppImageExt) return PreviewKind.IMAGE
+        if (ext == "pdf") return PreviewKind.PDF
+        val originalExt = FileKindClassifier.extensionOf(originalNameOf(node.name))
+        return if (originalExt.isEmpty() || originalExt in textExt) PreviewKind.TEXT else PreviewKind.EXTERNAL
     }
 
     /** Above this, a file is not downloaded for its thumbnail. */
@@ -143,28 +145,26 @@ object PreviewClassifier {
     fun isThumbnailCandidate(node: RemoteNode, maxSourceBytes: Long): Boolean =
         thumbnailKindOf(node, maxSourceBytes) != null
 
-    fun defaultWindowFor(name: String): PreviewWindow {
-        val lower = name.lowercase()
-        val ext = FileKindClassifier.extensionOf(name)
-        val isLog = ext in setOf("log", "out", "err", "journal") || Regex("""\.log\.\d+$""").containsMatchIn(lower)
-        return if (isLog) PreviewWindow.TAIL else PreviewWindow.HEAD
-    }
+    fun defaultWindowFor(name: String): PreviewWindow =
+        if (isLog(originalNameOf(name))) PreviewWindow.TAIL else PreviewWindow.HEAD
 
     fun languageOf(name: String): TextLanguage {
-        val lower = name.lowercase()
+        val lower = originalNameOf(name)
+        if (isLog(lower)) return TextLanguage.LOG
         if (lower == "dockerfile" || lower == "containerfile" || lower.endsWith(".dockerfile")) return TextLanguage.DOCKERFILE
+        if (lower == "caddyfile") return TextLanguage.NGINX
+        if (lower == "jenkinsfile") return TextLanguage.C_LIKE
+        if (lower in setOf("gemfile", "rakefile", "vagrantfile", "brewfile")) return TextLanguage.PYTHON
         if (lower == "makefile" || lower == "justfile") return TextLanguage.SHELL
-        if (lower in setOf("crontab", "hosts", "fstab", "authorized_keys", "known_hosts", "sudoers", "environment")) {
-            return TextLanguage.SHELL
-        }
+        if (lower in hashCommentedNames) return TextLanguage.SHELL
         if (lower.startsWith(".") && (lower.endsWith("rc") || lower.endsWith("profile"))) return TextLanguage.SHELL
         if (lower == ".env" || lower.startsWith(".env.")) return TextLanguage.INI
-        if (Regex("""\.log\.\d+$""").containsMatchIn(lower)) return TextLanguage.LOG
-        return when (FileKindClassifier.extensionOf(name)) {
+        return when (FileKindClassifier.extensionOf(lower)) {
             "sh", "bash", "zsh", "fish", "ps1", "bat" -> TextLanguage.SHELL
             "yml", "yaml" -> TextLanguage.YAML
             "json" -> TextLanguage.JSON
-            "ini", "cfg", "toml", "properties", "service", "socket", "timer", "mount", "env", "cnf",
+            "ini", "cfg", "toml", "properties", "service", "socket", "timer", "mount", "target", "path",
+            "slice", "swap", "network", "netdev", "env", "cnf",
             "editorconfig", "gitconfig", "repo", "conf" -> if (lower.contains("nginx")) TextLanguage.NGINX else TextLanguage.INI
             "nginx" -> TextLanguage.NGINX
             "xml", "html", "htm", "svg", "vue" -> TextLanguage.XML
@@ -173,10 +173,7 @@ object PreviewClassifier {
             "py", "rb", "pl", "r" -> TextLanguage.PYTHON
             "sql" -> TextLanguage.SQL
             "md", "markdown", "rst", "adoc" -> TextLanguage.MARKDOWN
-            "log", "out", "err", "journal" -> TextLanguage.LOG
             else -> TextLanguage.PLAIN
         }
     }
-
-    private const val SMALL_UNKNOWN_TEXT_BYTES = 2L * 1024 * 1024
 }

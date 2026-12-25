@@ -114,7 +114,7 @@ class PreviewAndSupportTest {
         assertEquals(PreviewKind.EXTERNAL, PreviewClassifier.previewKindOf(file("movie.mkv")))
         assertEquals(PreviewKind.PDF, PreviewClassifier.previewKindOf(file("report.pdf")))
         assertEquals(PreviewKind.PDF, PreviewClassifier.previewKindOf(file("Factura.PDF")))
-        assertEquals(PreviewKind.EXTERNAL, PreviewClassifier.previewKindOf(file("blob", 50L * 1024 * 1024)))
+        assertEquals(PreviewKind.TEXT, PreviewClassifier.previewKindOf(file("blob", 50L * 1024 * 1024)))
 
         assertEquals(PreviewWindow.TAIL, PreviewClassifier.defaultWindowFor("access.log"))
         assertEquals(PreviewWindow.TAIL, PreviewClassifier.defaultWindowFor("syslog.log.2"))
@@ -141,6 +141,36 @@ class PreviewAndSupportTest {
                 maxSourceBytes = 10_000,
             ),
         )
+    }
+
+    @Test
+    fun `the files a sysadmin opens every day are text, whatever their size`() {
+        fun kindOf(name: String) =
+            PreviewClassifier.previewKindOf(FakeSftpSession.fileNode(RemotePath.of("/x/$name"), sizeBytes = 50L * 1024 * 1024))
+
+        val text = listOf(
+            "syslog", "messages", "auth.log.1", "kern.log.2", "syslog.1", "messages-20261220",
+            "nginx.conf.bak", "nginx.conf.old", "nginx.conf.save", "nginx.conf.orig", "nginx.conf.dist", "nginx.conf~",
+            ".env.example", "php.ini.sample", "sshd_config.dpkg-old", "app.yml.bak.1", "multi-user.target",
+            "Caddyfile", "Jenkinsfile", "Gemfile", "Vagrantfile", "known_hosts", "authorized_keys", "sshd_config",
+        )
+        assertEquals(emptyList<String>(), text.filter { kindOf(it) != PreviewKind.TEXT })
+        val external = listOf("syslog.2.gz", "auth.log.1.xz", "backup.tar.gz", "backup.tar.gz.old", "libssl.so.3", "movie.mkv.bak")
+        assertEquals(emptyList<String>(), external.filter { kindOf(it) != PreviewKind.EXTERNAL })
+
+        // Logs open at the end, their rotations too.
+        val logs = listOf("syslog", "messages", "syslog.1", "messages-20261220", "auth.log.1", "access.log.old")
+        assertEquals(emptyList<String>(), logs.filter { PreviewClassifier.defaultWindowFor(it) != PreviewWindow.TAIL })
+        assertEquals(emptyList<String>(), logs.filter { PreviewClassifier.languageOf(it) != TextLanguage.LOG })
+        assertEquals(PreviewWindow.HEAD, PreviewClassifier.defaultWindowFor("nginx.conf.bak"))
+
+        // A copy is coloured like its original.
+        assertEquals(TextLanguage.NGINX, PreviewClassifier.languageOf("nginx.conf.bak"))
+        assertEquals(TextLanguage.YAML, PreviewClassifier.languageOf("compose.yml.example"))
+        assertEquals(TextLanguage.INI, PreviewClassifier.languageOf(".env.sample"))
+        assertEquals(TextLanguage.INI, PreviewClassifier.languageOf("multi-user.target"))
+        assertEquals(TextLanguage.SHELL, PreviewClassifier.languageOf("sshd_config"))
+        assertEquals(TextLanguage.PYTHON, PreviewClassifier.languageOf("Vagrantfile"))
     }
 
     @Test
