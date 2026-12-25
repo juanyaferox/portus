@@ -129,6 +129,7 @@ Cada adaptador Android declara **sus propios permisos** en su `AndroidManifest.x
   * Toma el primer nombre libre (`carpeta (1)`…), crea la carpeta raíz y encola **una sola tarea** (`TransferTask.folderFiles`) que recorre el árbol SAF en streaming (`LocalSourceGateway.walkFolder`) mientras los workers crean cada subcarpeta al vuelo y suben archivos en paralelo hasta el límite de concurrencia.
   * Cada archivo se abre solo al empezar su subida y se cierra al acabar; lo ya subido se recuerda en memoria para que pausar, reconectar o reintentar solo envíe lo que falta.
 * `listDirectory` de un archivo falla con `NotADirectory`, nunca lista el archivo como hijo de sí mismo. JSch responde a `ls archivo` con ese archivo solo; el adaptador lo detecta y lo confirma con un `stat` (solo en ese caso). El TCK lo comprueba.
+* Un servidor suele tener una clave por algoritmo y la app confía en **una**. El motor pide primero el algoritmo de `HostKeyVerifier.trustedKey` (también en las conexiones paralelas de transferencia): así un servidor conocido no parece otro porque él o la app empiecen a preferir otro algoritmo. Si ya no ofrece ese algoritmo, es `HostKeyChanged`. El TCK lo comprueba (`verifyTrustedKeyIsAskedFor`).
 * `AuthMethod` sellado desde día 1: `AuthMethod.Password` (flujo principal VPN + contraseña Linux) y `AuthMethod.SshKey` (opcional, sin tocar esquema ni dominio).
 
 ### 5. Contract Tests (TCK) en `:domain` (`testFixtures`)

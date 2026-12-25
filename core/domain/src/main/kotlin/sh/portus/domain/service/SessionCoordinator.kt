@@ -148,15 +148,17 @@ class SessionCoordinator(
         val credentials = resolveCredentials(profile)
             ?: return fail(initialPath, SftpError.Failed(FailureReason.NO_SAVED_CREDENTIALS))
 
-        val verifier = HostKeyVerifier { host, port, actualFingerprint ->
-            val known = knownHostRepository.find(host, port)
-            when {
-                known == null -> HostKeyVerificationResult.Unknown(actualFingerprint)
-                known.fingerprint == actualFingerprint -> HostKeyVerificationResult.Trusted
-                else -> HostKeyVerificationResult.Mismatch(
-                    expected = known.fingerprint,
-                    actual = actualFingerprint,
-                )
+        val verifier = object : HostKeyVerifier {
+            override suspend fun trustedKey(host: String, port: Int): HostKeyFingerprint? =
+                knownHostRepository.find(host, port)?.fingerprint
+
+            override suspend fun verify(host: String, port: Int, fingerprint: HostKeyFingerprint): HostKeyVerificationResult {
+                val trusted = trustedKey(host, port)
+                return when (trusted) {
+                    null -> HostKeyVerificationResult.Unknown(fingerprint)
+                    fingerprint -> HostKeyVerificationResult.Trusted
+                    else -> HostKeyVerificationResult.Mismatch(expected = trusted, actual = fingerprint)
+                }
             }
         }
 
