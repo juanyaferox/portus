@@ -318,6 +318,24 @@ object LocalSourceGatewayContractSuite {
         contractCheck(gateway.keepAccess(picked.ref)) { "Keeping it again changes nothing" }
         gateway.releaseAccess(picked.ref)
         gateway.releaseAccess(picked.ref)
+
+        val text = "leche, pan\nñandú 😀"
+        val saved = gateway.saveText("lista.txt", text).getOrNull()
+        contractCheck(saved?.displayName == "lista.txt") { "A saved text goes by its name, got $saved" }
+        val other = gateway.saveText("lista.txt", "otra").getOrNull()
+        contractCheck(saved!!.ref != other?.ref) { "Two texts of the same name do not step on each other" }
+        contractCheck(gateway.describe(listOf(saved.ref)) == listOf(saved)) { "A saved text is described like a picked file" }
+        contractCheck(gateway.keepAccess(saved.ref)) { "A saved text stays readable" }
+
+        val source = gateway.open(saved.ref).getOrNull()
+        val read = ByteArray(100)
+        val count = source?.readAt(0L, read, 0, read.size) ?: -1
+        source?.close()
+        contractCheck(count >= 0 && read.decodeToString(0, count) == text) { "A saved text reads back whole" }
+
+        gateway.releaseAccess(saved.ref)
+        contractCheck(gateway.describe(listOf(saved.ref)).isEmpty()) { "A text let go is gone" }
+        contractCheck(other != null && gateway.describe(listOf(other.ref)) == listOf(other)) { "The other text stays" }
     }
 }
 

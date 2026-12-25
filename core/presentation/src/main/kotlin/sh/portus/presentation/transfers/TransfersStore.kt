@@ -97,6 +97,7 @@ class TransfersStore(
             is TransfersIntent.UploadFiles -> planAndUpload(intent.hostId, intent.destinationPath, intent.refs)
             is TransfersIntent.UploadFolder -> uploadFolder(intent.hostId, intent.destinationPath, intent.folderRef)
             is TransfersIntent.StageSharedFiles -> stageSharedFiles(intent.refs, intent.refused)
+            is TransfersIntent.StageSharedText -> stageSharedText(intent.subject, intent.text)
             is TransfersIntent.UploadStagedHere -> uploadStaged(intent.hostId, intent.destinationPath)
             TransfersIntent.DiscardStagedFiles -> showStaged(emptyList())
 
@@ -114,12 +115,26 @@ class TransfersStore(
                 if (unreadable == 0) emit(UiMessage.NothingSelectedToUpload)
                 return@launch
             }
-            // One share may come before the last one has been placed: they wait together.
-            showStaged((staged + sources).distinctBy { it.ref })
+            joinStaged(sources)
             // The banner counts them too: what could not be read is the news.
             if (unreadable == 0) emit(UiMessage.SharedFilesReady(sources.size))
         }
     }
+
+    private fun stageSharedText(subject: String?, text: String) {
+        scope.launch {
+            when (val saved = transfers.saveSharedText(subject, text)) {
+                is DomainResult.Failure -> emit(saved.error.toUiMessage())
+                is DomainResult.Success -> {
+                    joinStaged(listOf(saved.value))
+                    emit(UiMessage.SharedFilesReady(1))
+                }
+            }
+        }
+    }
+
+    /** A share may come before the last one has been placed: they wait together. */
+    private fun joinStaged(sources: List<LocalSourceInfo>) = showStaged((staged + sources).distinctBy { it.ref })
 
     private fun showStaged(sources: List<LocalSourceInfo>) {
         staged = sources

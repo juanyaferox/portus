@@ -204,6 +204,9 @@ interface TransferRemoteFileUseCase {
     /** Resolves names/sizes of local content picked by the user (SAF / share sheet). */
     suspend fun describeLocalSources(refs: List<String>): List<LocalSourceInfo>
 
+    /** Turns a text or link shared from another app into a `.txt` to upload, named by its [subject] or first words. */
+    suspend fun saveSharedText(subject: String?, text: String): DomainResult<LocalSourceInfo, SftpError>
+
     /** Checks the destination for name conflicts, and that [refs] can be read, before anything is uploaded. */
     suspend fun planUpload(
         hostId: HostId,

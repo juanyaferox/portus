@@ -782,6 +782,7 @@ class FakeLocalSourceGateway : LocalSourceGateway {
         private set
 
     private val shared = HashSet<String>()
+    private val texts = HashSet<String>()
     private var appLeft = false
 
     /** What stays readable once the app is left ([leaveApp]). */
@@ -796,7 +797,7 @@ class FakeLocalSourceGateway : LocalSourceGateway {
     /** The app is closed: whatever was not kept, or is not open already, can no longer be read. */
     fun leaveApp() {
         appLeft = true
-        files.keys.retainAll { ref -> kept.any { ref == it || ref.startsWith("$it/") } }
+        files.keys.retainAll { ref -> ref in texts || kept.any { ref == it || ref.startsWith("$it/") } }
         folders.keys.retainAll(kept)
     }
 
@@ -807,7 +808,15 @@ class FakeLocalSourceGateway : LocalSourceGateway {
 
     override suspend fun releaseAccess(ref: String) {
         kept.remove(ref)
+        if (texts.remove(ref)) files.remove(ref)
         if (appLeft) leaveApp()
+    }
+
+    override suspend fun saveText(name: String, text: String): DomainResult<LocalSourceInfo, SftpError> {
+        val ref = "text:${files.size}"
+        texts += ref
+        add(ref, name, text.toByteArray())
+        return DomainResult.ok(describe(listOf(ref)).single())
     }
 
     /** A picked folder: [contents] maps each file's path inside it to its bytes; [emptyFolders] adds bare subfolders. */

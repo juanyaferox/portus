@@ -255,6 +255,9 @@ class TransferRemoteFileService(
     override suspend fun describeLocalSources(refs: List<String>): List<LocalSourceInfo> =
         if (refs.isEmpty()) emptyList() else localSourceGateway.describe(refs)
 
+    override suspend fun saveSharedText(subject: String?, text: String): DomainResult<LocalSourceInfo, SftpError> =
+        localSourceGateway.saveText(sharedTextFileName(subject, text), text)
+
     override suspend fun planUpload(
         hostId: HostId,
         destinationDir: RemotePath,

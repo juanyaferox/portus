@@ -27,7 +27,7 @@ import java.io.File
 
 /**
  * Single Activity host. Besides the Compose root it:
- * - receives files from other apps' share sheet (ACTION_SEND / ACTION_SEND_MULTIPLE),
+ * - receives files and texts from other apps' share sheet (ACTION_SEND / ACTION_SEND_MULTIPLE),
  * - provides the biometric authenticator for the optional app lock,
  * - opens / shares local files with other apps through FileProvider or MediaStore URIs.
  */
@@ -78,7 +78,7 @@ class MainActivity : FragmentActivity(), PlatformActions {
     }
 
     private fun handleShareIntent(intent: Intent?) {
-        intent?.sharedFiles(this)?.let(incomingShares::trySend)
+        intent?.toShare(this)?.let(incomingShares::trySend)
     }
 
     private fun requestNotificationPermissionIfNeeded() {

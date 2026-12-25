@@ -144,6 +144,14 @@ class ContentOfOtherAppsTest {
         assertEquals(listOf("foto.jpg"), described.map { it.displayName })
     }
 
+    @Test
+    fun aSharedTextNobodyUploadedIsNotKeptForever() = runTest {
+        val old = (gateway.saveText("vieja.txt", "a") as DomainResult.Success).value
+        File(context.cacheDir, "shared_text").listFiles()!!.single().setLastModified(System.currentTimeMillis() - 8L * 24 * 3600 * 1000)
+        val new = (gateway.saveText("nueva.txt", "b") as DomainResult.Success).value
+        assertEquals(listOf(new), gateway.describe(listOf(old.ref, new.ref)))
+    }
+
     private fun persisted() = context.contentResolver.persistedUriPermissions.map { it.uri.toString() }.toSet()
 
     @Test

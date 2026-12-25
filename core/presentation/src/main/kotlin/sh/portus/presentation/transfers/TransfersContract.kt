@@ -123,6 +123,9 @@ sealed interface TransfersIntent {
      * how many more came that Portus must not read.
      */
     data class StageSharedFiles(val refs: List<String>, val refused: Int = 0) : TransfersIntent
+
+    /** A text or link shared from another app: it waits like a file, and is uploaded as a `.txt`. */
+    data class StageSharedText(val subject: String?, val text: String) : TransfersIntent
     data class UploadStagedHere(val hostId: String, val destinationPath: String) : TransfersIntent
     data object DiscardStagedFiles : TransfersIntent
 

@@ -471,6 +471,25 @@ class PhaseThreeFourStoresTest {
     }
 
     @Test
+    fun `a shared text waits next to the shared files and goes up as a txt`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.share("1.jpg")
+            h.transfersStore.dispatch(TransfersIntent.StageSharedText("Compra", "leche, pan"))
+            h.scope.advanceUntilIdle()
+            assertEquals(listOf("1.jpg", "Compra.txt"), h.waiting())
+            assertEquals(UiMessage.SharedFilesReady(1), h.transferMessages().last())
+
+            h.transfersStore.dispatch(TransfersIntent.UploadStagedHere(hostId, "/srv"))
+            h.scope.advanceUntilIdle()
+            assertArrayEquals("leche, pan".toByteArray(), h.fs.contents[RemotePath.of("/srv/Compra.txt")])
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
     fun `tapping upload twice places a share only once`() = runTest {
         val h = Harness(this)
         try {
