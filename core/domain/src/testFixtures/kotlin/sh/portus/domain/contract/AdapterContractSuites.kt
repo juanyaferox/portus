@@ -182,10 +182,28 @@ object HostRepositoryContractSuite {
 
         hostRepository.upsert(hostRepository.getById(id)!!.copy(copyOnServer = true))
         contractCheck(hostRepository.getById(id)?.copyOnServer == true) { "copyOnServer did not persist" }
+        contractCheck(hostRepository.observeHostsWithBookmarks().first().single().bookmarks == listOf(bm)) {
+            "Saving a host again must keep its bookmarks"
+        }
 
-        bookmarkRepository.delete("bm-1")
+        listOf(AuthMethod.SshKey("key-1", "phrase-1"), AuthMethod.SshKey("key-1")).forEach { auth ->
+            hostRepository.upsert(hostRepository.getById(id)!!.copy(authMethod = auth))
+            contractCheck(hostRepository.getById(id)?.authMethod == auth) { "$auth did not persist" }
+        }
+
+        // Last connected first, then the never connected by name; saving one again moves none.
+        listOf("host-2" to "Router", "host-3" to "nas", "host-4" to "nas").forEach { (other, name) ->
+            hostRepository.upsert(profile.copy(id = HostId(other), name = name))
+        }
+        hostRepository.upsert(hostRepository.getById(HostId("host-3"))!!.copy(username = "root"))
+        val order = hostRepository.observeHostsWithBookmarks().first().map { it.profile.id.value }
+        contractCheck(order == listOf("host-1", "host-3", "host-4", "host-2")) { "Unexpected host order: $order" }
+
         hostRepository.delete(id)
         contractCheck(hostRepository.getById(id) == null) { "Host must be null after delete" }
+        contractCheck(bookmarkRepository.observeForHost(id).first().isEmpty()) {
+            "Deleting a host must delete its bookmarks"
+        }
     }
 }
 

@@ -90,6 +90,11 @@ class FakeBookmarkRepository : BookmarkRepository {
     override suspend fun delete(bookmarkId: String) {
         state.update { it - bookmarkId }
     }
+
+    /** What the real database does by itself when the host goes. */
+    fun deleteForHost(hostId: HostId) {
+        state.update { map -> map.filterValues { it.hostId != hostId } }
+    }
 }
 
 class FakeHostRepository(
@@ -99,7 +104,7 @@ class FakeHostRepository(
 
     override fun observeHostsWithBookmarks(): Flow<List<HostWithBookmarks>> =
         combine(hosts, bookmarks.observeAll()) { hostMap, allBookmarks ->
-            hostMap.values.map { profile ->
+            hostMap.values.sortedWith(CARD_ORDER).map { profile ->
                 HostWithBookmarks(
                     profile = profile,
                     bookmarks = allBookmarks.filter { it.hostId == profile.id },
@@ -122,6 +127,13 @@ class FakeHostRepository(
 
     override suspend fun delete(id: HostId) {
         hosts.update { it - id }
+        bookmarks.deleteForHost(id)
+    }
+
+    private companion object {
+        /** The real database's: last connected first, then by name. */
+        val CARD_ORDER = compareByDescending<HostProfile> { it.lastConnectedAtEpochMillis ?: 0L }
+            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
     }
 }
 
