@@ -101,6 +101,7 @@ private fun FailureReason.toErrorKind(): ErrorKind = when (this) {
     FailureReason.KEY_PASSPHRASE_REJECTED -> ErrorKind.KEY_PASSPHRASE_REJECTED
     FailureReason.INCOMPLETE_HOST -> ErrorKind.INCOMPLETE_HOST
     FailureReason.SERVER_TIMED_OUT -> ErrorKind.SERVER_TIMED_OUT
+    FailureReason.ENCRYPTION_MISMATCH -> ErrorKind.ENCRYPTION_MISMATCH
 }
 
 /** The last segment the user knows the item by (`/` stays `/`). */

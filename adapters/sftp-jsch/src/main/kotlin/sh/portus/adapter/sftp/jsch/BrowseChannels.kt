@@ -77,10 +77,15 @@ internal class BrowseChannels(
     private val patience: LinkPatience,
     private val isReusableFailure: (Throwable) -> Boolean,
 ) {
+    private class Waiter {
+        val ready = CompletableDeferred<ChannelSftp?>()
+        var delivered: ChannelSftp? = null
+    }
+
     private val lock = Any()
     private var idle: ChannelSftp? = initialChannel
     private val active = LinkedHashSet<ChannelSftp>()
-    private val waiters = ArrayDeque<CompletableDeferred<ChannelSftp?>>()
+    private val waiters = ArrayDeque<Waiter>()
 
     @Volatile
     private var closed = false
@@ -197,7 +202,7 @@ internal class BrowseChannels(
                 return opened
             }
 
-            val waiter: CompletableDeferred<ChannelSftp?>
+            val waiter: Waiter
             synchronized(lock) {
                 if (closed) throw IOException("Sesión SFTP desconectada")
                 val candidate = idle
@@ -209,14 +214,14 @@ internal class BrowseChannels(
                 if (active.isEmpty()) {
                     throw JSchException("channel is not opened.")
                 }
-                waiter = CompletableDeferred<ChannelSftp?>().also { waiters.addLast(it) }
+                waiter = Waiter().also { waiters.addLast(it) }
             }
             val handed = try {
-                waiter.await()
+                waiter.ready.await()
             } catch (ce: CancellationException) {
                 val lateToClose = synchronized(lock) {
                     if (!waiters.remove(waiter)) {
-                        val late = runCatching { waiter.getCompleted() }.getOrNull()
+                        val late = waiter.delivered
                         if (late != null) releaseLocked(late, reusable = true) else null
                     } else {
                         null
@@ -243,8 +248,7 @@ internal class BrowseChannels(
             ch
         } catch (e: JSchException) {
             runCatching { ch.disconnect() }
-            val refused = session.isConnected &&
-                e.message.orEmpty().contains("channel is not opened", ignoreCase = true)
+            val refused = session.isConnected && isChannelRefusedMessage(e.message.orEmpty())
             if (refused && synchronized(lock) { active.isNotEmpty() || idle != null }) {
                 null
             } else {
@@ -266,7 +270,8 @@ internal class BrowseChannels(
         if (!closed && reusable && channel.isConnected) {
             while (waiters.isNotEmpty()) {
                 val next = waiters.removeFirst()
-                if (next.complete(channel)) {
+                if (next.ready.complete(channel)) {
+                    next.delivered = channel
                     active.add(channel)
                     return null
                 }
@@ -279,7 +284,7 @@ internal class BrowseChannels(
         }
         if (active.isEmpty() && idle == null) {
             while (waiters.isNotEmpty()) {
-                waiters.removeFirst().complete(null)
+                waiters.removeFirst().ready.complete(null)
             }
         }
         return channel
@@ -294,7 +299,7 @@ internal class BrowseChannels(
             toClose.addAll(active)
             active.clear()
             while (waiters.isNotEmpty()) {
-                waiters.removeFirst().completeExceptionally(IOException("Sesión SFTP desconectada"))
+                waiters.removeFirst().ready.completeExceptionally(IOException("Sesión SFTP desconectada"))
             }
         }
         toClose.forEach { runCatching { it.disconnect() } }

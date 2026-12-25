@@ -104,6 +104,9 @@ enum class FailureReason {
 
     /** The server stopped answering an operation while the session stayed open. */
     SERVER_TIMED_OUT,
+
+    /** Client and server have no SSH cipher, key exchange, or host-key algorithm in common. */
+    ENCRYPTION_MISMATCH,
 }
 
 /** Why the phone could not write a file: it is full, or anything else. */

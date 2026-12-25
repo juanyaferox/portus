@@ -1,8 +1,18 @@
 package sh.portus.adapter.sftp.jsch
 
+import org.apache.sshd.client.future.DefaultOpenFuture
+import org.apache.sshd.client.future.OpenFuture
+import org.apache.sshd.common.AttributeRepository
 import org.apache.sshd.common.PropertyResolverUtils
+import org.apache.sshd.common.SshConstants
+import org.apache.sshd.common.channel.Channel
+import org.apache.sshd.common.channel.exception.SshChannelOpenException
 import org.apache.sshd.common.file.virtualfs.VirtualFileSystemFactory
+import org.apache.sshd.common.session.Session as MinaSession
+import org.apache.sshd.common.util.buffer.Buffer
 import org.apache.sshd.server.SshServer
+import org.apache.sshd.server.channel.ChannelSession
+import org.apache.sshd.server.channel.ChannelSessionFactory
 import org.apache.sshd.server.keyprovider.SimpleGeneratorHostKeyProvider
 import org.apache.sshd.server.session.ServerSession
 import org.apache.sshd.sftp.SftpModuleProperties
@@ -59,6 +69,35 @@ internal class TestServer(
     val port: Int get() = sshd.port
 
     override fun close() = sshd.stop(true)
+}
+
+private val OPEN_CHANNELS_KEY = AttributeRepository.AttributeKey<AtomicInteger>()
+
+/** Mimics OpenSSH `MaxSessions`: rejects extra channels with SSH_MSG_CHANNEL_OPEN_FAILURE while keeping the session alive. */
+internal fun SshServer.capChannelsPerSession(max: Int) {
+    channelFactories = listOf(
+        object : ChannelSessionFactory() {
+            override fun createChannel(session: MinaSession): Channel = object : ChannelSession() {
+                override fun open(recipient: Long, rwSize: Long, packetSize: Long, buffer: Buffer): OpenFuture {
+                    val count = session.computeAttributeIfAbsent(OPEN_CHANNELS_KEY) { AtomicInteger(0) }
+                    if (count.incrementAndGet() > max) {
+                        count.decrementAndGet()
+                        return DefaultOpenFuture(this, null).apply {
+                            setException(
+                                SshChannelOpenException(
+                                    channelId,
+                                    SshConstants.SSH_OPEN_ADMINISTRATIVELY_PROHIBITED,
+                                    "no more sessions",
+                                ),
+                            )
+                        }
+                    }
+                    addCloseFutureListener { count.decrementAndGet() }
+                    return super.open(recipient, rwSize, packetSize, buffer)
+                }
+            }
+        },
+    )
 }
 
 internal suspend fun JschSftpEngine.tryConnect(port: Int): DomainResult<SftpSession, SftpError> = connect(

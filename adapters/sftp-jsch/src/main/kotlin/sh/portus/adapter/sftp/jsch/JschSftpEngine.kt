@@ -4,7 +4,9 @@ import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.HostKey
 import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
+import com.jcraft.jsch.JSchAlgoNegoFailException
 import com.jcraft.jsch.JSchException
+import com.jcraft.jsch.JSchSessionDisconnectException
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.SftpException
 import com.jcraft.jsch.UIKeyboardInteractive
@@ -37,6 +39,7 @@ import sh.portus.domain.port.outbound.ServerShellOps
 import sh.portus.domain.port.outbound.SftpTransferOps
 import sh.portus.domain.port.outbound.UploadSource
 import java.io.ByteArrayInputStream
+import java.io.EOFException
 import java.io.IOException
 import java.io.OutputStream
 import java.net.ConnectException
@@ -265,6 +268,9 @@ class JschSftpEngine internal constructor(
         val cause = generateSequence(error) { it.cause }.toList()
         return when {
             error is KnownFailureException -> SftpError.Failed(error.reason)
+            cause.any { it is JSchAlgoNegoFailException } ||
+                msg.contains("Algorithm negotiation fail", ignoreCase = true) ->
+                SftpError.Failed(FailureReason.ENCRYPTION_MISMATCH)
             cause.any {
                 it is UnknownHostException ||
                     it is ConnectException ||
@@ -278,6 +284,9 @@ class JschSftpEngine internal constructor(
             msg.contains("timeout", ignoreCase = true) ||
                 msg.contains("Connection refused", ignoreCase = true) ->
                 SftpError.Unreachable(target.address.normalizedHost, target.address.port, msg)
+            cause.any { it is JSchSessionDisconnectException || it is SocketException || it is EOFException } ||
+                isConnectionDropMessage(msg) ->
+                SftpError.Disconnected(msg)
             else -> SftpError.Unknown(msg.ifBlank { error::class.simpleName ?: "SSH error" })
         }
     }
@@ -479,28 +488,16 @@ internal class JschSftpSession(
         if (cancelled) return SftpError.Cancelled
         if (t is KnownFailureException) return SftpError.Failed(t.reason)
         val msg = t.message.orEmpty()
-        if (isConnectionDropMessage(msg) || !session.isConnected) {
+        if (!session.isConnected || isConnectionDropMessage(msg)) {
             return SftpError.Disconnected(msg.ifBlank { "Conexión SFTP interrumpida" })
         }
         return when (t) {
             is SftpException -> mapSftpException(t, path)
-            is JSchException -> SftpError.Disconnected(msg)
+            is JSchException -> if (isChannelRefusedMessage(msg)) SftpError.Unknown(msg) else SftpError.Disconnected(msg)
             is SocketException -> SftpError.Disconnected(msg)
             is IOException -> SftpError.Disconnected(msg)
             else -> SftpError.Unknown(msg.ifBlank { t::class.simpleName ?: "Error de transferencia" })
         }
-    }
-
-    private fun isConnectionDropMessage(msg: String): Boolean {
-        val lower = msg.lowercase()
-        return lower.contains("inputstream is closed") ||
-            lower.contains("pipe closed") ||
-            lower.contains("broken pipe") ||
-            lower.contains("session is down") ||
-            lower.contains("channel is not opened") ||
-            lower.contains("connection reset") ||
-            lower.contains("socket closed") ||
-            lower.contains("end of io stream")
     }
 
     override suspend fun homeDirectory(): DomainResult<RemotePath, SftpError> = execute(null) {
@@ -735,7 +732,11 @@ internal class JschSftpSession(
         } catch (e: SftpException) {
             DomainResult.err(mapSftpException(e, path))
         } catch (e: JSchException) {
-            DomainResult.err(SftpError.Disconnected(e.message))
+            val msg = e.message.orEmpty()
+            DomainResult.err(
+                if (isAlive && isChannelRefusedMessage(msg)) SftpError.Unknown(msg)
+                else SftpError.Disconnected(e.message),
+            )
         } catch (e: SocketException) {
             DomainResult.err(SftpError.Disconnected(e.message))
         } catch (e: IOException) {
@@ -778,4 +779,24 @@ internal class JschSftpSession(
         val parts = longname.trim().split(Regex("\\s+"))
         return if (parts.size >= 4) parts[2] to parts[3] else uid.toString() to gid.toString()
     }
+}
+
+internal fun isConnectionDropMessage(msg: String): Boolean {
+    val lower = msg.lowercase()
+    return lower.contains("inputstream is closed") ||
+        lower.contains("pipe closed") ||
+        lower.contains("broken pipe") ||
+        lower.contains("session is down") ||
+        lower.contains("connection reset") ||
+        lower.contains("socket closed") ||
+        lower.contains("end of io stream") ||
+        lower.contains("connection is closed by foreign host") ||
+        lower.contains("ssh_msg_disconnect") ||
+        lower.contains("packet corrupt")
+}
+
+internal fun isChannelRefusedMessage(msg: String): Boolean {
+    val lower = msg.lowercase()
+    return lower.contains("channel is not opened") ||
+        (lower.contains("failed to send") && lower.contains("request"))
 }

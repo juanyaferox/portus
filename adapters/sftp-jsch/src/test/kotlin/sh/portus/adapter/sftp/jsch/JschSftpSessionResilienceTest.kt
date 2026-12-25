@@ -275,7 +275,7 @@ class JschSftpSessionResilienceTest {
         TestServer(
             tempDir,
             events = slow,
-            configure = { CoreModuleProperties.MAX_CONCURRENT_CHANNELS.set(this, 1) },
+            configure = { capChannelsPerSession(1) },
         ).use { server ->
             server.folder("first", files = 2)
             server.folder("second", files = 3)

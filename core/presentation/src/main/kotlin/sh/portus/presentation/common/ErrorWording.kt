@@ -72,6 +72,9 @@ private fun ErrorKind.wording(): Wording = when (this) {
     ErrorKind.SERVER_TIMED_OUT -> Wording("El servidor no respondió a tiempo") {
         "El servidor tardó demasiado en responder. Vuelve a intentarlo."
     }
+    ErrorKind.ENCRYPTION_MISMATCH -> Wording("Cifrado no compatible") {
+        "El servidor y el móvil no coinciden en ningún cifrado SSH."
+    }
     ErrorKind.UNKNOWN -> Wording("Algo falló: reintenta") { "Algo falló en el servidor. Vuelve a intentarlo." }
 }
 
