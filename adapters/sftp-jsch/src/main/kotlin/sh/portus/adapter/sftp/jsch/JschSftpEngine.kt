@@ -637,7 +637,12 @@ internal class JschSftpSession(
             for (raw in entries) {
                 val entry = raw as? ChannelSftp.LsEntry ?: continue
                 if (entry.filename == "." || entry.filename == "..") continue
-                deleteRecursive(path.resolve(entry.filename), recursive = true)
+                try {
+                    deleteRecursive(path.resolve(entry.filename), recursive = true)
+                } catch (e: SftpException) {
+                    // Someone else took it away first (a cancelled upload tidying up): already deleted.
+                    if (e.id != ChannelSftp.SSH_FX_NO_SUCH_FILE) throw e
+                }
             }
         }
         channel.rmdir(path.value)
