@@ -540,10 +540,11 @@ class BrowserStore(
     }
 
     /**
-     * Opens [path]. With [pushHistory] the folder shown now becomes a step back, but only once
-     * [path] has opened: a folder that fails, or that a newer navigation overtakes, was never visited.
+     * Opens [path]. With [pushHistory] the folder shown now becomes a step back, and with [popHistory]
+     * the top step is popped, in both cases only once [path] has opened: a folder that fails, or that
+     * a newer navigation overtakes, never changes the history.
      */
-    private fun navigateTo(path: RemotePath, pushHistory: Boolean) {
+    private fun navigateTo(path: RemotePath, pushHistory: Boolean, popHistory: Boolean = false) {
         if (!_state.value.canBrowse) return
         val hostId = _state.value.activeHostId ?: return
         val cameFrom = RemotePath.of(_state.value.currentPath).takeIf { pushHistory && folderOpened }
@@ -553,18 +554,18 @@ class BrowserStore(
                 selectionMode = false,
                 selectedPaths = emptySet(),
                 inspector = null,
-                canNavigateBack = computeCanNavigateBack(hostId),
             )
         }
         if (hadSelection) reprojectState()
-        loadDirectory(HostId(hostId), path, isRefresh = false, cameFrom = cameFrom)
+        loadDirectory(HostId(hostId), path, isRefresh = false, cameFrom = cameFrom, popHistory = popHistory)
     }
 
     /** System back: the folder opened before this one. With none left (the session's first folder) it stays. */
     private fun navigateBack() {
+        if (!_state.value.canBrowse) return
         val hostId = _state.value.activeHostId ?: return
-        val previous = historyByHost[hostId]?.removeLastOrNull() ?: return
-        navigateTo(previous, pushHistory = false)
+        val previous = historyByHost[hostId]?.lastOrNull() ?: return
+        navigateTo(previous, pushHistory = false, popHistory = true)
     }
 
     private fun recordVisit(hostId: String, from: RemotePath) {
@@ -608,7 +609,13 @@ class BrowserStore(
         }
     }
 
-    private fun loadDirectory(hostId: HostId, path: RemotePath, isRefresh: Boolean, cameFrom: RemotePath? = null) {
+    private fun loadDirectory(
+        hostId: HostId,
+        path: RemotePath,
+        isRefresh: Boolean,
+        cameFrom: RemotePath? = null,
+        popHistory: Boolean = false,
+    ) {
         loadJob?.cancel()
         loadingPath = path
         _state.update {
@@ -626,7 +633,11 @@ class BrowserStore(
                     rawNodes = res.value.nodes
                     folderOpened = true
                     val resolved = res.value.resolvedPath
-                    if (cameFrom != null && cameFrom != resolved) recordVisit(hostId.value, cameFrom)
+                    if (popHistory) {
+                        historyByHost[hostId.value]?.removeLastOrNull()
+                    } else if (cameFrom != null && cameFrom != resolved) {
+                        recordVisit(hostId.value, cameFrom)
+                    }
                     manageSessions.recordCurrentPath(hostId, resolved)
                     _state.update {
                         val moved = it.currentPath != resolved.value

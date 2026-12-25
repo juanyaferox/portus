@@ -485,4 +485,39 @@ class BrowserPlaceTest {
         h.scope.advanceUntilIdle()
         assertEquals("beta:/srv [a.txt, b.txt]", h.state.place())
     }
+
+    @Test
+    fun `A failed or cancelled back navigation keeps its history entry`() = browse { h ->
+        h.alfa.put("/srv/", "/srv/a/", "/srv/a/b/", "/srv/a/b/c/")
+        h.open(h.alfa)
+        h.send(BrowserIntent.ClickItem("/srv/a"), BrowserIntent.ClickItem("/srv/a/b"))
+        assertEquals("/srv/a/b", h.state.currentPath)
+
+        // Failed back: /srv/a temporarily fails, so staying in /srv/a/b keeps /srv/a on the stack.
+        h.alfa.fs.unreadable[RemotePath.of("/srv/a")] = SftpError.PermissionDenied(RemotePath.of("/srv/a"))
+        h.send(BrowserIntent.NavigateBack)
+        assertEquals("/srv/a/b", h.state.currentPath)
+        assertTrue(h.state.canNavigateBack)
+
+        // Once readable again, back lands on /srv/a rather than skipping it.
+        h.alfa.fs.unreadable.remove(RemotePath.of("/srv/a"))
+        val backGate = CompletableDeferred<Unit>()
+        h.alfa.fs.listGate = { path -> if (path == RemotePath.of("/srv/a")) backGate.await() }
+
+        // Cancelled back: navigating forward to /srv/a/b/c cancels the in-flight back without losing /srv/a.
+        h.send(BrowserIntent.NavigateBack)
+        h.send(BrowserIntent.ClickItem("/srv/a/b/c"))
+        backGate.complete(Unit)
+        h.alfa.fs.listGate = null
+        h.scope.advanceUntilIdle()
+        assertEquals("/srv/a/b/c", h.state.currentPath)
+
+        h.send(BrowserIntent.NavigateBack)
+        assertEquals("/srv/a/b", h.state.currentPath)
+        h.send(BrowserIntent.NavigateBack)
+        assertEquals("/srv/a", h.state.currentPath, "cancelled back must not have dropped /srv/a")
+        h.send(BrowserIntent.NavigateBack)
+        assertEquals("/srv", h.state.currentPath)
+        assertFalse(h.state.canNavigateBack)
+    }
 }
