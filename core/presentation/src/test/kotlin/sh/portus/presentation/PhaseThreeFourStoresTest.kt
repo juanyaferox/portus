@@ -1,6 +1,7 @@
 package sh.portus.presentation
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -276,6 +277,30 @@ class PhaseThreeFourStoresTest {
             h.viewer.dispatch(ViewerIntent.OpenExternally)
             h.scope.advanceUntilIdle()
             assertTrue(h.viewerEffects.any { it is ViewerEffect.OpenLocalFile && it.absolutePath == pdf.localPath })
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `leaving a preview that is downloading or failed leaves nothing in the queue`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.fs.chunkGate = { path, _ -> if (path.name == "photo.png") awaitCancellation() }
+            h.viewer.dispatch(ViewerIntent.OpenImage(hostId, "/srv/photo.png", "photo.png", 4096))
+            h.scope.advanceUntilIdle()
+            assertEquals(1, h.transfers.tasks.value.size)
+            h.viewer.dispatch(ViewerIntent.Close)
+            h.scope.advanceUntilIdle()
+            assertEquals(emptyList<Any>(), h.transfers.tasks.value, "a preview is not a download")
+
+            h.viewer.dispatch(ViewerIntent.OpenPdf(hostId, "/srv/gone.pdf", "gone.pdf", 2048))
+            h.scope.advanceUntilIdle()
+            assertNotNull((h.viewer.state.value.content as ViewerContentUi.Media).error)
+            h.viewer.dispatch(ViewerIntent.Close)
+            h.scope.advanceUntilIdle()
+            assertEquals(emptyList<Any>(), h.transfers.tasks.value)
         } finally {
             h.close()
         }

@@ -308,10 +308,6 @@ class ViewerStore(
     }
 
     private fun close() {
-        mediaTransferId?.let { id ->
-            val unfinished = transfers.tasks.value.firstOrNull { it.id == id }?.isUnfinished == true
-            if (unfinished) transfers.cancelTransfer(id)
-        }
         resetJobs()
         rawText = ""
         _state.value = ViewerState()
@@ -323,8 +319,9 @@ class ViewerStore(
         mediaWatchJob?.cancel()
         mediaWatchJob = null
         mediaTransferId?.let { id ->
-            val unfinished = transfers.tasks.value.firstOrNull { it.id == id }?.isUnfinished == true
-            if (unfinished) transfers.cancelTransfer(id)
+            // A preview is not a download: nothing of it stays in the queue.
+            transfers.cancelTransfer(id)
+            transfers.dismissTransfer(id)
         }
         mediaTransferId = null
     }
