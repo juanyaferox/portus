@@ -10,7 +10,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -33,8 +35,13 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Foreground Service keeping active SFTP downloads & file previews alive
  * when the user switches apps or locks the screen, with live progress notifications.
+ *
+ * Only the service stops itself: Android kills the app if a service started with
+ * startForegroundService() is stopped before it entered the foreground.
  */
 class PortusTransferService : Service() {
+
+    private var lastStartId = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -44,9 +51,9 @@ class PortusTransferService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Always satisfy startForegroundService() contract before inspecting stop/cancel actions
-        val summary = currentSummary.get()
-        val notification = buildOngoingNotification(this, summary)
+        lastStartId = startId
+        // Always satisfy startForegroundService() contract before inspecting cancel actions
+        val notification = buildOngoingNotification(this, currentSummary.get())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 ONGOING_NOTIFICATION_ID,
@@ -57,26 +64,24 @@ class PortusTransferService : Service() {
             startForeground(ONGOING_NOTIFICATION_ID, notification)
         }
 
-        when {
-            intent?.action == ACTION_CANCEL_ALL -> {
-                onCancelAllCallback.get()?.invoke()
-                stopSelfCleanly()
-            }
-            intent?.action == ACTION_STOP || summary.activeCount == 0 -> {
-                stopSelfCleanly()
-            }
-        }
+        running.set(this)
+
+        if (intent?.action == ACTION_CANCEL_ALL) onCancelAllCallback.get()?.invoke()
+        stopIfIdle()
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        running.compareAndSet(this, null)
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         super.onDestroy()
     }
 
-    private fun stopSelfCleanly() {
+    /** Main thread. Stops by start id, so a start already on its way keeps the service up. */
+    internal fun stopIfIdle() {
+        if (currentSummary.get().activeCount > 0) return
         stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        stopSelf(lastStartId)
     }
 
     internal data class OngoingSummary(
@@ -96,9 +101,10 @@ class PortusTransferService : Service() {
         const val ONGOING_NOTIFICATION_ID = 4101
 
         const val ACTION_UPDATE = "sh.portus.action.TRANSFER_UPDATE"
-        const val ACTION_STOP = "sh.portus.action.TRANSFER_STOP"
         const val ACTION_CANCEL_ALL = "sh.portus.action.TRANSFER_CANCEL_ALL"
 
+        /** The service, once it has entered the foreground. */
+        internal val running = AtomicReference<PortusTransferService?>(null)
         internal val currentSummary = AtomicReference(OngoingSummary())
         internal val onCancelAllCallback = AtomicReference<(() -> Unit)?>(null)
         private val completionNotificationId = AtomicInteger(4200)
@@ -186,6 +192,8 @@ class AndroidTransferBackgroundBridge(
     @Volatile
     private var appInForeground: Boolean = false
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     private val completionNotificationIds = ConcurrentHashMap<String, Int>()
 
     fun bindCancelAllHandler(handler: () -> Unit) {
@@ -204,9 +212,8 @@ class AndroidTransferBackgroundBridge(
             PortusTransferService.currentSummary.set(PortusTransferService.OngoingSummary(activeCount = 0))
             if (serviceActive) {
                 serviceActive = false
-                runCatching {
-                    appContext.stopService(Intent(appContext, PortusTransferService::class.java))
-                }
+                // A service that has not started yet sees for itself that nothing is active.
+                PortusTransferService.running.get()?.let { mainHandler.post(it::stopIfIdle) }
             }
             nm?.cancel(PortusTransferService.ONGOING_NOTIFICATION_ID)
             return
