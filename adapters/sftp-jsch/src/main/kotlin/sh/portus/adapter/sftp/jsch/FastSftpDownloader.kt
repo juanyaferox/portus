@@ -6,12 +6,15 @@ import com.jcraft.jsch.Session
 import com.jcraft.jsch.SocketFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.withContext
 import sh.portus.domain.model.ByteRangeSet
 import sh.portus.domain.model.ByteSpan
@@ -357,6 +360,7 @@ internal class FastSftpDownloader(
             }
 
             streamError.get()?.let { throw it }
+            currentCoroutineContext().ensureActive()
 
             val finalBytes = synchronized(reorderLock) {
                 while (true) {
@@ -368,8 +372,12 @@ internal class FastSftpDownloader(
             }
             destination.flush()
 
+            val wantsWholeFile = maxBytes == Long.MAX_VALUE
             if (isCancelled()) {
                 DomainResult.err(SftpError.Cancelled)
+            } else if (wantsWholeFile && finalBytes < fileSize) {
+                // The server ended the file before its size: cut short, or it shrank meanwhile.
+                DomainResult.err(SftpError.Disconnected("Fin de archivo en $finalBytes de $fileSize bytes"))
             } else {
                 val finalTotal = if (fileSize > 0L) fileSize else finalBytes
                 onProgress(finalBytes, finalTotal)
@@ -575,8 +583,13 @@ internal class FastSftpDownloader(
                     }
                 }
 
-                workerJobs.awaitAll()
-                diskWriter.signalFinish()
+                try {
+                    workerJobs.awaitAll()
+                } finally {
+                    // Also when cancelled: the writer ends only when told to, once no worker needs it.
+                    withContext(NonCancellable) { workerJobs.joinAll() }
+                    diskWriter.signalFinish()
+                }
                 diskJob.await()
             }
 
@@ -744,6 +757,9 @@ internal class FastSftpDownloader(
                 if (inFlight.get() <= 0) {
                     dispatcher.flushOpenBlock()
                     if (totalReceived.get() >= bytesNeeded) break
+                    // The rest of a short reply is queued before that reply stops counting as in flight,
+                    // so a look at the queue made before it arrived says nothing: look again.
+                    if (localRetries.isNotEmpty()) continue
                     if (activeWorkers.get() <= 1 && retryQueue.isEmpty() && blockQueue.remaining() == 0) {
                         break
                     }
@@ -765,15 +781,9 @@ internal class FastSftpDownloader(
             workerError.get()?.let { throw it }
             dispatcher.flushOpenBlock()
         } catch (t: Throwable) {
-            runCatching { dispatcher.flushOpenBlock() }
             // Re-queue EVERY unreceived byte owned by this worker so surviving workers complete seamlessly.
-            for (unreceived in pending.values) {
-                retryQueue.add(unreceived)
-            }
-            while (true) {
-                val r = localRetries.pollFirst() ?: break
-                retryQueue.add(r)
-            }
+            retryQueue.addAll(dispatcher.surrender())
+            runCatching { dispatcher.flushOpenBlock() }
             if (blockCur < blockEnd) {
                 retryQueue.add(ByteRange(blockCur, blockEnd - blockCur))
             }
@@ -857,6 +867,10 @@ internal class FastSftpDownloader(
         private val freeBlocks = ArrayBlockingQueue<WriteBlock>(maxBlocks)
         private val readyQueue = ArrayBlockingQueue<WriteBlock>(maxBlocks + 2)
         private val allocatedCount = AtomicInteger(0)
+
+        /** Nobody writes any more: a network thread still handing over late bytes must not wait for it. */
+        @Volatile
+        private var finished = false
         val stallNanos = AtomicLong(0L)
         val writeNanos = AtomicLong(0L)
 
@@ -877,7 +891,7 @@ internal class FastSftpDownloader(
             }
 
             val waitStart = System.nanoTime()
-            while (!isCancelled() && writeError == null) {
+            while (!isCancelled() && writeError == null && !finished) {
                 val block = try {
                     freeBlocks.poll(100L, TimeUnit.MILLISECONDS)
                 } catch (_: InterruptedException) {
@@ -897,12 +911,12 @@ internal class FastSftpDownloader(
                 freeBlocks.offer(block)
                 return
             }
-            if (isCancelled() || writeError != null) {
+            if (isCancelled() || writeError != null || finished) {
                 block.length = 0
                 freeBlocks.offer(block)
                 return
             }
-            while (!isCancelled() && writeError == null) {
+            while (!isCancelled() && writeError == null && !finished) {
                 val offered = try {
                     readyQueue.offer(block, 100L, TimeUnit.MILLISECONDS)
                 } catch (_: InterruptedException) {
@@ -940,6 +954,7 @@ internal class FastSftpDownloader(
             } catch (t: Throwable) {
                 if (writeError == null) writeError = t
             } finally {
+                finished = true
                 // Drain remaining blocks back to freeBlocks so no network thread can block on shutdown
                 while (true) {
                     val leftover = readyQueue.poll() ?: break
@@ -978,7 +993,12 @@ internal class FastSftpDownloader(
         private var onProgress: ((Long, Long) -> Unit)? = null
         private var wakeSender: (() -> Unit)? = null
 
+        /** The worker gave its unfinished ranges back to the others: what still arrives is no longer its own. */
+        @Volatile
+        private var surrendered = false
+
         private var activeBlock: WriteBlock? = null
+        private var currentId = 0
         private var currentReq: ByteRange? = null
         private var currentWritePos: Long = 0L
         private var currentUsefulRemaining: Int = 0
@@ -986,7 +1006,9 @@ internal class FastSftpDownloader(
 
         val frameSink: DirectSftpFrameSink = DirectSftpFrameSink(
             onDataStart = { respId, dataLen ->
-                val req = pending?.remove(respId)
+                // It stays pending until its last byte: the link may die in the middle.
+                val req = pending?.get(respId)
+                currentId = respId
                 currentReq = req
                 if (req != null && dataLen > 0) {
                     currentWritePos = req.offset
@@ -998,16 +1020,17 @@ internal class FastSftpDownloader(
                 }
             },
             onDataBytes = { buf, off, len ->
-                if (currentUsefulRemaining <= 0 || isCancelled()) return@DirectSftpFrameSink
+                if (currentUsefulRemaining <= 0 || surrendered || isCancelled()) return@DirectSftpFrameSink
                 val writer = diskWriter ?: return@DirectSftpFrameSink
                 var srcOff = off
                 var toCopy = minOf(len, currentUsefulRemaining)
                 while (toCopy > 0 && !isCancelled() && writer.writeError == null) {
-                    var blockToFlush: WriteBlock? = null
+                    // Handing a block over (it never waits: the queue has room for all of them) is part of
+                    // the same step, so that a worker that ends leaves no counted bytes half way to the disk.
                     val copied = synchronized(blockLock) {
                         var blk = activeBlock
                         if (blk != null && (currentWritePos != blk.fileOffset + blk.length || blk.length >= blk.data.size)) {
-                            blockToFlush = blk
+                            writer.submitBlock(blk)
                             activeBlock = null
                             blk = null
                         }
@@ -1017,16 +1040,13 @@ internal class FastSftpDownloader(
                             System.arraycopy(buf, srcOff, blk.data, blk.length, n)
                             blk.length += n
                             if (blk.length >= blk.data.size) {
-                                blockToFlush = blk
+                                writer.submitBlock(blk)
                                 activeBlock = null
                             }
                             n
                         } else {
                             0
                         }
-                    }
-                    if (blockToFlush != null) {
-                        writer.submitBlock(blockToFlush!!)
                     }
                     if (copied > 0) {
                         srcOff += copied
@@ -1052,21 +1072,14 @@ internal class FastSftpDownloader(
                 currentUsefulWritten = 0
 
                 if (req != null && written > 0) {
-                    val nowTotal = totalReceived?.addAndGet(written.toLong()) ?: 0L
-                    // Cap displayed bytes below the total until AsyncDiskWriter finishes flushing all blocks
-                    val reported = if (bytesNeeded > 1L) minOf(nowTotal, bytesNeeded - 1L) else nowTotal
-                    onProgress?.invoke(progressBase + reported, fileSize)
-
-                    if (written < req.length) {
-                        adaptiveChunkSize?.let { shrinkChunkSize(it, written) }
-                        observedChunkSize?.let { shrinkChunkSize(it, written) }
-                        localRetries?.addFirst(
-                            ByteRange(
-                                offset = req.offset + written,
-                                length = req.length - written,
-                            ),
-                        )
+                    val nowTotal = settle(currentId, req, written)
+                    if (nowTotal != null) {
+                        // Cap displayed bytes below the total until AsyncDiskWriter finishes flushing all blocks
+                        val reported = if (bytesNeeded > 1L) minOf(nowTotal, bytesNeeded - 1L) else nowTotal
+                        onProgress?.invoke(progressBase + reported, fileSize)
                     }
+                } else if (req != null) {
+                    workerError?.compareAndSet(null, SftpProtocolException(SSH_FX_EOF, "Respuesta vacía en offset ${req.offset}"))
                 }
                 val rem = inFlight?.decrementAndGet() ?: 0
                 val curChunk = adaptiveChunkSize?.get() ?: INITIAL_CHUNK_SIZE
@@ -1132,6 +1145,26 @@ internal class FastSftpDownloader(
             this.workerError = workerError
             this.onProgress = onProgress
             this.wakeSender = wakeSender
+        }
+
+        /**
+         * Counts the [written] bytes of request [id] and queues what its reply left out. Null when the
+         * request is no longer this worker's: whoever has it now counts it, never both.
+         */
+        private fun settle(id: Int, req: ByteRange, written: Int): Long? = synchronized(blockLock) {
+            if (surrendered || pending?.remove(id) == null) return null
+            if (written < req.length) {
+                adaptiveChunkSize?.let { shrinkChunkSize(it, written) }
+                observedChunkSize?.let { shrinkChunkSize(it, written) }
+                localRetries?.addFirst(ByteRange(offset = req.offset + written, length = req.length - written))
+            }
+            totalReceived?.addAndGet(written.toLong())
+        }
+
+        /** Gives up every range asked for and not fully received, for the other workers to fetch. */
+        fun surrender(): List<ByteRange> = synchronized(blockLock) {
+            surrendered = true
+            pending.orEmpty().values + localRetries.orEmpty()
         }
 
         fun flushOpenBlock() {
