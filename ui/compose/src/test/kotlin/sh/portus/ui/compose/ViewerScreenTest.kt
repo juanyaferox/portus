@@ -1,5 +1,7 @@
 package sh.portus.ui.compose
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -7,15 +9,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.text.TextLayoutResult
 import kotlinx.coroutines.flow.MutableSharedFlow
 import org.junit.Assert.assertEquals
@@ -135,5 +145,36 @@ class ViewerScreenTest {
         compose.waitForIdle()
         back()
         assertEquals(listOf(ViewerIntent.ToggleSearch, ViewerIntent.Close), intents)
+    }
+
+    @Test
+    fun aLongPressSelectsTextAcrossLinesWithoutTheirNumbers() {
+        show(text((1..400).joinToString("\n") { "word$it goes here" }))
+        compose.onNodeWithText("word3 goes here").performTouchInput {
+            down(centerLeft + Offset(5f, 0f))
+            advanceEventTime(1_000)
+            moveBy(Offset(5f, 0f))
+            moveBy(Offset(0f, height * 1f))
+            up()
+        }
+        compose.waitForIdle()
+        assertEquals("word3 goes here\nword4", copySelection())
+
+        // The lines of a selection may leave the screen, and the file may change under it.
+        scrollTo(line = 300, column = 0)
+        scrollTo(line = 0, column = 0)
+        assertEquals("word3 goes here\nword4", copySelection())
+        content = text("another file")
+        compose.waitForIdle()
+        compose.onNodeWithText("another file").assertExists()
+    }
+
+    private fun copySelection(): String {
+        val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
+        clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+        // The selection handles are windows of their own.
+        compose.onAllNodes(isRoot()).onFirst().performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.C) } }
+        compose.waitForIdle()
+        return clipboard.primaryClip?.getItemAt(0)?.text.toString()
     }
 }

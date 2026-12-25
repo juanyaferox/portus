@@ -30,6 +30,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -401,7 +403,7 @@ private fun TextLines(
             }
             onScrolled()
         }
-        Box(
+        SelectionContainer(
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (content.wrapLines) Modifier else Modifier.horizontalScroll(horizontal)),
@@ -449,15 +451,18 @@ private fun TextLineRow(
     }
     Row(modifier = Modifier.padding(end = LINE_END)) {
         if (showNumbers) {
-            Text(
-                text = line.number?.toString() ?: "",
-                style = gutterStyle,
-                textAlign = TextAlign.End,
-                maxLines = 1,
-                modifier = Modifier
-                    .width(gutterWidth)
-                    .padding(end = 8.dp),
-            )
+            // Selecting text to copy it leaves the numbers out.
+            DisableSelection {
+                Text(
+                    text = line.number?.toString() ?: "",
+                    style = gutterStyle,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .width(gutterWidth)
+                        .padding(end = 8.dp),
+                )
+            }
         } else {
             Spacer(Modifier.width(UNNUMBERED_START))
         }
