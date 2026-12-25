@@ -132,6 +132,8 @@ portus/
   :adapters:network-android:testDebugUnitTest :ui:compose:testDebugUnitTest \
   :app:testDebugUnitTest
 
+# GitHub lanza lo mismo, más lint y la compilación release, en cada PR (.github/workflows/tests.yml)
+
 # Capturas PNG de las pantallas (Robolectric, sin emulador) → ui/compose/build/screenshots/
 ./gradlew :ui:compose:testDebugUnitTest
 

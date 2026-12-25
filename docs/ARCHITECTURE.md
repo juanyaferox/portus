@@ -202,7 +202,7 @@ Los estados (`Queued`, `Preparing`, `Running`, `Retrying`, `Paused`, `Completed`
 ## Estructura de carpetas y módulos Gradle (`sh.portus`)
 
 ```text
-/home/ferox/portus/
+portus/
 ├── app/                         # :app (sh.portus.app · Koin, MainActivity, biometría, verify tests)
 ├── core/                        # Núcleo 100 % Kotlin JVM (sin Android, sin DI)
 │   ├── domain/                  # :core:domain (sh.portus.domain + testFixtures TCK)
