@@ -39,6 +39,7 @@ import sh.portus.designsystem.compose.components.portusBackdrop
 import sh.portus.designsystem.compose.theme.PortusAccent
 import sh.portus.designsystem.compose.theme.PortusTheme
 import sh.portus.designsystem.compose.theme.PortusThemeStyle
+import sh.portus.presentation.common.ValidationReason
 import sh.portus.presentation.hosts.HostAccess
 import sh.portus.presentation.hosts.HostCardStatus
 import sh.portus.presentation.hosts.HostCardUi
@@ -115,6 +116,17 @@ class ServerEditorTest {
         compose.onNodeWithContentDescription("Opciones de NAS").performClick()
         compose.onNodeWithText("Duplicar").performClick()
         assertEquals(listOf<HostsIntent>(HostsIntent.DuplicateHost("nas")), intents.toList())
+    }
+
+    @Test
+    fun aPrivateKeyCanBePickedFromAFile() {
+        var picks = 0
+        form = form.copy(access = HostAccess.SSH_KEY, validationError = ValidationReason.KEY_IS_PUBLIC)
+        show { PortusSheetBody { HostEditorSheetContent(form = form, onIntent = {}, onPickKeyFile = { picks++ }) } }
+        compose.onNodeWithText("ELEGIR FICHERO").performScrollTo().performClick()
+        assertEquals(1, picks)
+        compose.onNodeWithText("Es la clave pública; elige la privada, sin .pub").assertExists()
+        capture("editor-key-is-public")
     }
 
     @Test

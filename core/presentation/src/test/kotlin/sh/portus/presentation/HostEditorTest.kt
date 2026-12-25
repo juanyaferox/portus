@@ -21,6 +21,7 @@ import sh.portus.domain.contract.FakeHostRepository
 import sh.portus.domain.contract.FakeKnownHostRepository
 import sh.portus.domain.contract.FakeLastSessionStore
 import sh.portus.domain.contract.FakeLocalFileGateway
+import sh.portus.domain.contract.FakeLocalSourceGateway
 import sh.portus.domain.contract.FakeRemoteFileSystem
 import sh.portus.domain.contract.FakeSecretVault
 import sh.portus.domain.contract.FakeSftpEngine
@@ -40,6 +41,7 @@ import sh.portus.domain.port.inbound.ManageHostsUseCase
 import sh.portus.domain.port.inbound.SaveHostRequest
 import sh.portus.domain.service.ManageHostsService
 import sh.portus.domain.service.ManageSessionsService
+import sh.portus.domain.service.ReadKeyFileService
 import sh.portus.domain.service.SessionCoordinator
 import sh.portus.domain.service.TransferRemoteFileService
 import sh.portus.presentation.common.ErrorKind
@@ -89,7 +91,15 @@ class HostEditorTest {
             dispatchers = TestDispatcherProvider(dispatcher),
             managerScope = scope,
         )
-        val store = HostsStore(SlowHosts(manageHosts), ManageSessionsService(coordinator), scope, transfers)
+        val phoneFiles = FakeLocalSourceGateway()
+        private val keyFiles = ReadKeyFileService(phoneFiles, TestDispatcherProvider(dispatcher))
+        val store = HostsStore(
+            SlowHosts(manageHosts), ManageSessionsService(coordinator), scope, transfers,
+            keyFiles = { ref ->
+                delay(1_000)
+                keyFiles.readKeyFile(ref)
+            },
+        )
         val effects = mutableListOf<HostsEffect>()
 
         init {
@@ -252,6 +262,65 @@ class HostEditorTest {
         assertEquals(HostAccess.NONE, editor!!.access)
         then(HostsIntent.SetAccess(HostAccess.PASSWORD), HostsIntent.SaveEditor(connectAfterSave = false))
         assertEquals(ValidationReason.MISSING_PASSWORD, editor!!.validationError)
+    }
+
+    /** Only the marks of a key: what the form goes by. */
+    private val privateKey = "-----BEGIN OPENSSH PRIVATE KEY-----"
+    private val publicKey = "ssh-ed25519 AAAA ana@nas"
+
+    @Test
+    fun `A picked private key fills in its field and is saved in the vault`() = editorTest {
+        phoneFiles.add("id", "id_ed25519", privateKey.toByteArray())
+        phoneFiles.add("pub", "id_ed25519.pub", publicKey.toByteArray())
+        phoneFiles.add("photo", "foto.jpg", ByteArray(100 * 1024))
+        then(
+            HostsIntent.OpenNewHost,
+            HostsIntent.UpdateName("nas"),
+            HostsIntent.UpdateHost("192.0.2.5"),
+            HostsIntent.UpdateUsername("ana"),
+            HostsIntent.SetAccess(HostAccess.SSH_KEY),
+        )
+        for ((ref, problem) in listOf(
+            "pub" to ValidationReason.KEY_IS_PUBLIC,
+            "photo" to ValidationReason.NOT_A_PRIVATE_KEY,
+            "gone" to ValidationReason.KEY_FILE_UNREADABLE,
+        )) {
+            then(HostsIntent.PickKeyFile(ref))
+            assertEquals(problem, editor!!.validationError)
+            assertEquals("", editor!!.sshPrivateKey)
+        }
+
+        then(HostsIntent.PickKeyFile("id"))
+        assertNull(editor!!.validationError)
+        assertEquals(privateKey, editor!!.sshPrivateKey)
+        then(HostsIntent.SaveEditor(connectAfterSave = false))
+        assertEquals(listOf(privateKey), vault.snapshot().values.toList())
+    }
+
+    @Test
+    fun `A key pasted by mistake is told like a picked one`() = editorTest {
+        then(
+            HostsIntent.OpenNewHost,
+            HostsIntent.UpdateName("nas"),
+            HostsIntent.UpdateHost("192.0.2.5"),
+            HostsIntent.UpdateUsername("ana"),
+            HostsIntent.SetAccess(HostAccess.SSH_KEY),
+            HostsIntent.UpdateSshKey(publicKey),
+            HostsIntent.SaveEditor(connectAfterSave = false),
+        )
+        assertEquals(ValidationReason.KEY_IS_PUBLIC, editor!!.validationError)
+    }
+
+    @Test
+    fun `A key still being read never lands in another server's editor`() = editorTest {
+        phoneFiles.add("id", "id_ed25519", privateKey.toByteArray())
+        val vps = saved("vps", "192.0.2.6")
+        then(HostsIntent.OpenNewHost)
+        now(HostsIntent.PickKeyFile("id"))
+        scope.advanceTimeBy(500)
+        then(HostsIntent.DismissEditor, HostsIntent.OpenEditHost(vps))
+
+        assertEquals("", editor!!.sshPrivateKey)
     }
 
     @Test

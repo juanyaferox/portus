@@ -16,6 +16,7 @@ import sh.portus.domain.model.AuthMethod
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.HostKeyFingerprint
+import sh.portus.domain.model.OfferedKey
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.ServerCopyCheck
 import sh.portus.domain.model.SessionStatus
@@ -23,6 +24,7 @@ import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.ManageHostsUseCase
 import sh.portus.domain.port.inbound.ManageSessionsUseCase
+import sh.portus.domain.port.inbound.ReadKeyFileUseCase
 import sh.portus.domain.port.inbound.SaveHostRequest
 import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
 import sh.portus.presentation.common.TofuPromptUi
@@ -39,6 +41,7 @@ class HostsStore(
     private val manageSessions: ManageSessionsUseCase,
     private val scope: CoroutineScope,
     private val transfers: TransferRemoteFileUseCase? = null,
+    private val keyFiles: ReadKeyFileUseCase? = null,
 ) {
     private val _state = MutableStateFlow(HostsState())
     val state: StateFlow<HostsState> = _state.asStateFlow()
@@ -46,8 +49,9 @@ class HostsStore(
     private val _effects = MutableSharedFlow<HostsEffect>(extraBufferCapacity = 16)
     val effects: SharedFlow<HostsEffect> = _effects.asSharedFlow()
 
-    /** Belongs to the editor that asked: its answer must not reach the next one. */
+    /** Each belongs to the editor that asked: its answer must not reach the next one. */
     private var serverCopyCheck: Job? = null
+    private var keyFileRead: Job? = null
 
     init {
         scope.launch {
@@ -119,6 +123,7 @@ class HostsStore(
             is HostsIntent.UpdatePassword -> updateEditor { copy(password = intent.value, validationError = null) }
             is HostsIntent.SetAccess -> updateEditor { copy(access = intent.access, validationError = null) }
             is HostsIntent.UpdateSshKey -> updateEditor { copy(sshPrivateKey = intent.value, validationError = null) }
+            is HostsIntent.PickKeyFile -> readKeyFile(intent.ref)
             is HostsIntent.UpdateSshPassphrase -> updateEditor { copy(sshPassphrase = intent.value, validationError = null) }
             is HostsIntent.UpdateInitialPath -> updateEditor { copy(initialPath = intent.value) }
             is HostsIntent.UpdateAccentKey -> updateEditor { copy(accentKey = intent.value) }
@@ -169,6 +174,7 @@ class HostsStore(
 
     private fun showEditor(form: HostEditorFormUi?) {
         serverCopyCheck?.cancel()
+        keyFileRead?.cancel()
         _state.update { it.copy(editor = form) }
     }
 
@@ -177,6 +183,23 @@ class HostsStore(
             val editor = current.editor ?: return@update current
             current.copy(editor = editor.block())
         }
+    }
+
+    private fun readKeyFile(ref: String) {
+        val reader = keyFiles ?: return
+        keyFileRead = scope.launch {
+            val key = reader.readKeyFile(ref)
+            updateEditor {
+                if (key is OfferedKey.Private) copy(sshPrivateKey = key.text, validationError = null) else copy(validationError = key.problem())
+            }
+        }
+    }
+
+    private fun OfferedKey.problem(): ValidationReason? = when (this) {
+        is OfferedKey.Private -> null
+        OfferedKey.Public -> ValidationReason.KEY_IS_PUBLIC
+        OfferedKey.NotAKey -> ValidationReason.NOT_A_PRIVATE_KEY
+        OfferedKey.Unreadable -> ValidationReason.KEY_FILE_UNREADABLE
     }
 
     /** Off at once; on only after the open session to that server shows it may run `cp`. */
@@ -239,6 +262,7 @@ class HostsStore(
                 ValidationReason.MISSING_SSH_KEY
             form.asksPasswordAgain && form.password.isEmpty() -> ValidationReason.RETYPE_PASSWORD
             form.asksPassphraseAgain && form.sshPassphrase.isEmpty() -> ValidationReason.RETYPE_PASSPHRASE
+            form.access == HostAccess.SSH_KEY && form.sshPrivateKey.isNotBlank() -> OfferedKey.of(form.sshPrivateKey).problem()
             else -> null
         }
         if (validationError != null) {

@@ -62,6 +62,9 @@ enum class ValidationReason {
     EMPTY_USERNAME,
     MISSING_PASSWORD,
     MISSING_SSH_KEY,
+    KEY_IS_PUBLIC,
+    NOT_A_PRIVATE_KEY,
+    KEY_FILE_UNREADABLE,
 
     /** The address changed: what was saved for the old machine is not sent to the new one. */
     RETYPE_PASSWORD,

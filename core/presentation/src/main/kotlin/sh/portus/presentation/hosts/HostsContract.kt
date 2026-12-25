@@ -117,6 +117,9 @@ sealed interface HostsIntent {
     data class UpdatePassword(val value: String) : HostsIntent
     data class SetAccess(val access: HostAccess) : HostsIntent
     data class UpdateSshKey(val value: String) : HostsIntent
+
+    /** [ref] is the file picked as the private key, which fills in the key field. */
+    data class PickKeyFile(val ref: String) : HostsIntent
     data class UpdateSshPassphrase(val value: String) : HostsIntent
     data class UpdateInitialPath(val value: String) : HostsIntent
     data class UpdateAccentKey(val value: String) : HostsIntent

@@ -25,6 +25,7 @@ import sh.portus.domain.port.inbound.ManagePreferencesUseCase
 import sh.portus.domain.port.inbound.ManageSessionsUseCase
 import sh.portus.domain.port.inbound.MutateRemoteNodeUseCase
 import sh.portus.domain.port.inbound.PreviewRemoteFileUseCase
+import sh.portus.domain.port.inbound.ReadKeyFileUseCase
 import sh.portus.domain.port.inbound.ThumbnailUseCase
 import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
 import sh.portus.domain.port.outbound.BookmarkRepository
@@ -50,6 +51,7 @@ import sh.portus.domain.service.ManagePreferencesService
 import sh.portus.domain.service.ManageSessionsService
 import sh.portus.domain.service.MutateRemoteNodeService
 import sh.portus.domain.service.PreviewRemoteFileService
+import sh.portus.domain.service.ReadKeyFileService
 import sh.portus.domain.service.SessionCoordinator
 import sh.portus.domain.service.ThumbnailService
 import sh.portus.domain.service.TransferRemoteFileService
@@ -176,6 +178,7 @@ val domainModule: Module = module {
             bridge.bindCancelAllHandler { service.cancelAllActive() }
         }
     }
+    single<ReadKeyFileUseCase> { ReadKeyFileService(get(), get()) }
     single<PreviewRemoteFileUseCase> { PreviewRemoteFileService(get()) }
     single<ThumbnailUseCase> {
         ThumbnailService(
@@ -195,7 +198,8 @@ val uiComposeModule: Module = module {
         val manageHosts: ManageHostsUseCase = get()
         val manageSessions: ManageSessionsUseCase = get()
         val transfers: TransferRemoteFileUseCase = get()
-        HostsStoreFactory { scope -> HostsStore(manageHosts, manageSessions, scope, transfers) }
+        val keyFiles: ReadKeyFileUseCase = get()
+        HostsStoreFactory { scope -> HostsStore(manageHosts, manageSessions, scope, transfers, keyFiles) }
     }
     single<BrowserStoreFactory> {
         val manageSessions: ManageSessionsUseCase = get()

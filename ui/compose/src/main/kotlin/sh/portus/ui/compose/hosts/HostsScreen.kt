@@ -103,6 +103,7 @@ fun HostsScreen(
     modifier: Modifier = Modifier,
     pendingShare: PendingShareUi? = null,
     onDiscardShare: () -> Unit = {},
+    onPickKeyFile: () -> Unit = {},
 ) {
     val colors = PortusThemeTokens.colors
     val dot = PortusThemeTokens.dot
@@ -210,7 +211,7 @@ fun HostsScreen(
 
     state.editor?.let { editor ->
         PortusSheet(onDismissRequest = { onIntent(HostsIntent.DismissEditor) }) {
-            HostEditorSheetContent(form = editor, onIntent = onIntent)
+            HostEditorSheetContent(form = editor, onIntent = onIntent, onPickKeyFile = onPickKeyFile)
         }
     }
 
@@ -646,6 +647,7 @@ private fun EmptyHostsState(
 internal fun HostEditorSheetContent(
     form: HostEditorFormUi,
     onIntent: (HostsIntent) -> Unit,
+    onPickKeyFile: () -> Unit = {},
 ) {
     val colors = PortusThemeTokens.colors
     var showPassword by remember { mutableStateOf(false) }
@@ -741,15 +743,18 @@ internal fun HostEditorSheetContent(
                     },
                 )
                 HostAccess.SSH_KEY -> {
-                    PortusTextField(
-                        value = form.sshPrivateKey,
-                        onValueChange = { onIntent(HostsIntent.UpdateSshKey(it)) },
-                        label = "Clave privada OpenSSH / PEM",
-                        placeholder = if (form.hasSavedKey) KEEPS_SAVED else "-----BEGIN OPENSSH PRIVATE KEY-----",
-                        error = errorFor(EditorField.KEY),
-                        lines = 5,
-                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
-                    )
+                    Column {
+                        PortusTextField(
+                            value = form.sshPrivateKey,
+                            onValueChange = { onIntent(HostsIntent.UpdateSshKey(it)) },
+                            label = "Clave privada OpenSSH / PEM",
+                            placeholder = if (form.hasSavedKey) KEEPS_SAVED else "-----BEGIN OPENSSH PRIVATE KEY-----",
+                            error = errorFor(EditorField.KEY),
+                            lines = 5,
+                            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                        )
+                        PortusWordButton(label = "Elegir fichero", onClick = onPickKeyFile, modifier = Modifier.align(Alignment.End))
+                    }
                     PortusTextField(
                         value = form.sshPassphrase,
                         onValueChange = { onIntent(HostsIntent.UpdateSshPassphrase(it)) },
@@ -873,7 +878,11 @@ private fun ValidationReason.field(): EditorField = when (this) {
     ValidationReason.EMPTY_HOST, ValidationReason.INVALID_PORT -> EditorField.ADDRESS
     ValidationReason.EMPTY_USERNAME -> EditorField.USER
     ValidationReason.MISSING_PASSWORD, ValidationReason.RETYPE_PASSWORD -> EditorField.PASSWORD
-    ValidationReason.MISSING_SSH_KEY -> EditorField.KEY
+    ValidationReason.MISSING_SSH_KEY,
+    ValidationReason.KEY_IS_PUBLIC,
+    ValidationReason.NOT_A_PRIVATE_KEY,
+    ValidationReason.KEY_FILE_UNREADABLE,
+    -> EditorField.KEY
     ValidationReason.RETYPE_PASSPHRASE -> EditorField.PASSPHRASE
 }
 
