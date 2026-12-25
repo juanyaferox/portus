@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -23,6 +24,7 @@ import sh.portus.domain.model.LocalFileRef
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.RetryReason
 import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.TransferId
 import sh.portus.domain.model.TransferOutcome
 import sh.portus.domain.model.TransferPurpose
 import sh.portus.domain.model.TransferState
@@ -53,7 +55,7 @@ class PortusTransferService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
-        // Always satisfy startForegroundService() contract before inspecting cancel actions
+        // Always satisfy startForegroundService() contract before anything else
         val notification = buildOngoingNotification(this, currentSummary.get())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
@@ -66,8 +68,6 @@ class PortusTransferService : Service() {
         }
 
         running.set(this)
-
-        if (intent?.action == ACTION_CANCEL_ALL) onCancelAllCallback.get()?.invoke()
         stopIfIdle()
         return START_NOT_STICKY
     }
@@ -100,15 +100,18 @@ class PortusTransferService : Service() {
         const val CHANNEL_ONGOING = "portus_transfers_ongoing"
         const val CHANNEL_DONE = "portus_transfers_done"
         const val ONGOING_NOTIFICATION_ID = 4101
+        const val PAUSED_NOTIFICATION_ID = 4102
 
         const val ACTION_UPDATE = "sh.portus.action.TRANSFER_UPDATE"
-        const val ACTION_CANCEL_ALL = "sh.portus.action.TRANSFER_CANCEL_ALL"
+        const val ACTION_PAUSE = "sh.portus.action.TRANSFER_PAUSE"
+        const val ACTION_RESUME = "sh.portus.action.TRANSFER_RESUME"
+        const val ACTION_CANCEL = "sh.portus.action.TRANSFER_CANCEL"
 
         /** The service, once it has entered the foreground. */
         internal val running = AtomicReference<PortusTransferService?>(null)
         internal val currentSummary = AtomicReference(OngoingSummary())
         internal val openApp = AtomicReference<Intent?>(null)
-        internal val onCancelAllCallback = AtomicReference<(() -> Unit)?>(null)
+        internal val onButton = AtomicReference<((action: String?) -> Unit)?>(null)
         private val completionNotificationId = AtomicInteger(4200)
 
         fun ensureChannels(context: Context) {
@@ -134,17 +137,6 @@ class PortusTransferService : Service() {
 
         internal fun buildOngoingNotification(context: Context, summary: OngoingSummary): Notification {
             ensureChannels(context)
-            val cancelIntent = Intent(context, PortusTransferService::class.java).apply {
-                action = ACTION_CANCEL_ALL
-            }
-            val cancelPi = PendingIntent.getService(
-                context,
-                2,
-                cancelIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            val cancelLabel = if (summary.activeCount > 1) "Cancelar todo" else "Cancelar"
-
             val smallIcon = when {
                 summary.isWaitingOnly -> R.drawable.ic_portus_notif_retry
                 summary.isPreviewOnly -> R.drawable.ic_portus_notif_open
@@ -152,7 +144,7 @@ class PortusTransferService : Service() {
                 else -> R.drawable.ic_portus_notif_download
             }
 
-            return NotificationCompat.Builder(context, CHANNEL_ONGOING)
+            val builder = NotificationCompat.Builder(context, CHANNEL_ONGOING)
                 .setColor(ContextCompat.getColor(context, R.color.portus_notification_accent))
                 .setSmallIcon(smallIcon)
                 .setContentTitle(summary.title)
@@ -162,9 +154,17 @@ class PortusTransferService : Service() {
                 .setSilent(true)
                 .setProgress(100, summary.progressPercent, summary.indeterminate)
                 .setContentIntent(openAppPendingIntent(context))
-                .addAction(0, cancelLabel, cancelPi)
-                .build()
+            // A file being opened has someone waiting for it: there is nothing to pause.
+            if (!summary.isPreviewOnly) builder.addAction(0, "Pausar", buttonPendingIntent(context, ACTION_PAUSE))
+            return builder.addAction(0, "Cancelar", buttonPendingIntent(context, ACTION_CANCEL)).build()
         }
+
+        internal fun buttonPendingIntent(context: Context, action: String): PendingIntent = PendingIntent.getBroadcast(
+            context,
+            2,
+            Intent(context, TransferActionReceiver::class.java).setAction(action),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
 
         internal fun openAppPendingIntent(context: Context): PendingIntent? = openApp.get()?.let {
             PendingIntent.getActivity(
@@ -179,6 +179,13 @@ class PortusTransferService : Service() {
     }
 }
 
+/** The buttons of the transfer notifications: they work with the service stopped too. */
+class TransferActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        PortusTransferService.onButton.get()?.invoke(intent.action)
+    }
+}
+
 /** Called from the transfer threads and from the main one, so everything it does takes its lock. */
 class AndroidTransferBackgroundBridge(
     private val context: Context,
@@ -189,6 +196,10 @@ class AndroidTransferBackgroundBridge(
 ) : TransferBackgroundBridge {
 
     private var serviceActive: Boolean = false
+
+    private var activeTasks: List<TransferTask> = emptyList()
+
+    private var pausedTasks: List<TransferTask> = emptyList()
 
     private var lastNotifyAtMs: Long = 0L
 
@@ -206,10 +217,22 @@ class AndroidTransferBackgroundBridge(
 
     init {
         PortusTransferService.openApp.set(openApp)
+        // The queue lives in memory: what an earlier process left paused can no longer be resumed.
+        context.getSystemService(NotificationManager::class.java)?.cancel(PortusTransferService.PAUSED_NOTIFICATION_ID)
     }
 
-    fun bindCancelAllHandler(handler: () -> Unit) {
-        PortusTransferService.onCancelAllCallback.set(handler)
+    /** What the notification buttons do to each transfer they are about. */
+    fun bindActions(pause: (TransferId) -> Unit, resume: (TransferId) -> Unit, cancel: (TransferId) -> Unit) {
+        PortusTransferService.onButton.set { action ->
+            // Called without the lock: the queue answers through onActiveTransfersChanged.
+            val (active, paused) = synchronized(this) { activeTasks to pausedTasks }
+            when (action) {
+                PortusTransferService.ACTION_PAUSE ->
+                    active.filter { it.purpose != TransferPurpose.OPEN_PREVIEW }.forEach { pause(it.id) }
+                PortusTransferService.ACTION_RESUME -> paused.forEach { resume(it.id) }
+                PortusTransferService.ACTION_CANCEL -> active.forEach { cancel(it.id) }
+            }
+        }
     }
 
     @Synchronized
@@ -218,9 +241,13 @@ class AndroidTransferBackgroundBridge(
     }
 
     @Synchronized
-    override fun onActiveTransfersChanged(activeTasks: List<TransferTask>) {
+    override fun onActiveTransfersChanged(activeTasks: List<TransferTask>, pausedTasks: List<TransferTask>) {
         val appContext = context.applicationContext
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        val newlyPaused = pausedTasks.map { it.id } != this.pausedTasks.map { it.id }
+        val wasActive = this.activeTasks.isNotEmpty()
+        this.activeTasks = activeTasks
+        this.pausedTasks = pausedTasks
 
         if (activeTasks.isEmpty()) {
             PortusTransferService.currentSummary.set(PortusTransferService.OngoingSummary(activeCount = 0))
@@ -231,9 +258,14 @@ class AndroidTransferBackgroundBridge(
             }
             if (wakeLock.isHeld) wakeLock.release()
             nm?.cancel(PortusTransferService.ONGOING_NOTIFICATION_ID)
+            when {
+                pausedTasks.isEmpty() -> nm?.cancel(PortusTransferService.PAUSED_NOTIFICATION_ID)
+                wasActive || newlyPaused -> showPaused()
+            }
             return
         }
 
+        if (!wasActive) nm?.cancel(PortusTransferService.PAUSED_NOTIFICATION_ID)
         PortusTransferService.currentSummary.set(buildSummary(activeTasks))
 
         if (!serviceActive) {
@@ -274,6 +306,28 @@ class AndroidTransferBackgroundBridge(
                 PortusTransferService.buildOngoingNotification(appContext, PortusTransferService.currentSummary.get()),
             )
         }
+    }
+
+    /** Everything left is paused: the service is gone, so this one waits quietly and can be swiped away. */
+    private fun showPaused() {
+        val appContext = context.applicationContext
+        PortusTransferService.ensureChannels(appContext)
+        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val single = pausedTasks.singleOrNull()
+        val notification = NotificationCompat.Builder(appContext, PortusTransferService.CHANNEL_ONGOING)
+            .setColor(ContextCompat.getColor(appContext, R.color.portus_notification_accent))
+            .setSmallIcon(R.drawable.ic_portus_notif_pause)
+            .setContentTitle(if (single != null) "Transferencia en pausa" else "${pausedTasks.size} transferencias en pausa")
+            .setContentText(single?.fileName ?: "Seguirán desde donde iban")
+            .setSilent(true)
+            .setContentIntent(PortusTransferService.openAppPendingIntent(appContext))
+            .addAction(
+                0,
+                "Reanudar",
+                PortusTransferService.buttonPendingIntent(appContext, PortusTransferService.ACTION_RESUME),
+            )
+            .build()
+        runCatching { nm.notify(PortusTransferService.PAUSED_NOTIFICATION_ID, notification) }
     }
 
     @Synchronized

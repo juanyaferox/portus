@@ -594,7 +594,7 @@ class TransferEngineTest {
         val telling = CountDownLatch(1)
         val toldEmpty = CountDownLatch(1)
         val slowBridge = object : TransferBackgroundBridge by NoOpTransferBackgroundBridge {
-            override fun onActiveTransfersChanged(activeTasks: List<TransferTask>) {
+            override fun onActiveTransfersChanged(activeTasks: List<TransferTask>, pausedTasks: List<TransferTask>) {
                 if (activeTasks.isNotEmpty()) {
                     telling.countDown()
                     toldEmpty.await(300, TimeUnit.MILLISECONDS)
@@ -624,7 +624,7 @@ class TransferEngineTest {
     fun `the bridge hears how the last transfer ended before it hears that none is left`() = runTest {
         val heard = mutableListOf<String>()
         val bridge = object : TransferBackgroundBridge by NoOpTransferBackgroundBridge {
-            override fun onActiveTransfersChanged(activeTasks: List<TransferTask>) {
+            override fun onActiveTransfersChanged(activeTasks: List<TransferTask>, pausedTasks: List<TransferTask>) {
                 if (activeTasks.isEmpty() && heard.lastOrNull() != "none left") heard += "none left"
             }
             override fun onTransferCompleted(task: TransferTask, localFile: LocalFileRef) {
@@ -647,6 +647,39 @@ class TransferEngineTest {
             h.scope.advanceUntilIdle()
 
             assertEquals(listOf("a.bin", "none left", "up.txt", "none left"), heard)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `the bridge is told which transfers are paused besides the active ones`() = runTest {
+        var active = emptyList<String>()
+        var paused = emptyList<String>()
+        val bridge = object : TransferBackgroundBridge by NoOpTransferBackgroundBridge {
+            override fun onActiveTransfersChanged(activeTasks: List<TransferTask>, pausedTasks: List<TransferTask>) {
+                active = activeTasks.map { it.fileName }
+                paused = pausedTasks.map { it.fileName }
+            }
+        }
+        val h = Harness(this, bridge = bridge)
+        try {
+            h.connect()
+            h.fs.putFile(RemotePath.of("/srv/a.bin"), bytes(64 * 1024))
+            h.fs.putFile(RemotePath.of("/srv/b.bin"), bytes(64 * 1024))
+            val gate = Channel<Unit>(Channel.UNLIMITED)
+            h.fs.chunkGate = { _, _ -> gate.receive() }
+            h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/a.bin"), RemotePath.of("/srv/b.bin")))
+            h.scope.advanceUntilIdle()
+
+            h.service.pauseTransfer(h.task("a.bin").id)
+            repeat(2) { gate.send(Unit) }
+            h.scope.advanceUntilIdle()
+            assertEquals(listOf("b.bin") to listOf("a.bin"), active to paused)
+
+            h.service.cancelTransfer(h.task("a.bin").id)
+            h.scope.advanceUntilIdle()
+            assertEquals(listOf("b.bin") to emptyList<String>(), active to paused)
         } finally {
             h.close()
         }

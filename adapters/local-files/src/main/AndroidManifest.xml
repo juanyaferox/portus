@@ -12,5 +12,8 @@
             android:name="sh.portus.adapter.local.files.PortusTransferService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <receiver
+            android:name="sh.portus.adapter.local.files.TransferActionReceiver"
+            android:exported="false" />
     </application>
 </manifest>

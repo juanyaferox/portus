@@ -1464,7 +1464,8 @@ class TransferRemoteFileService(
 
     /** One at a time, list read inside: whatever thread comes last tells the bridge the latest. */
     private fun notifyBridgeActive() = synchronized(bridgeLock) {
-        backgroundBridge.onActiveTransfersChanged(_tasks.value.filter { it.isActive })
+        val (active, paused) = _tasks.value.filter { it.isUnfinished }.partition { it.isActive }
+        backgroundBridge.onActiveTransfersChanged(active, paused)
     }
 
     companion object {

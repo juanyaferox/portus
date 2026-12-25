@@ -181,7 +181,7 @@ interface ThumbnailStore {
  */
 interface TransferBackgroundBridge {
     /** Never called twice at once. How a transfer ended is told before the list without it. */
-    fun onActiveTransfersChanged(activeTasks: List<TransferTask>)
+    fun onActiveTransfersChanged(activeTasks: List<TransferTask>, pausedTasks: List<TransferTask> = emptyList())
     fun onTransferCompleted(task: TransferTask, localFile: LocalFileRef)
     fun onTransferFailed(task: TransferTask, error: SftpError)
     fun onLocalFileOpened(localFilePath: String) = Unit
@@ -189,7 +189,7 @@ interface TransferBackgroundBridge {
 }
 
 object NoOpTransferBackgroundBridge : TransferBackgroundBridge {
-    override fun onActiveTransfersChanged(activeTasks: List<TransferTask>) = Unit
+    override fun onActiveTransfersChanged(activeTasks: List<TransferTask>, pausedTasks: List<TransferTask>) = Unit
     override fun onTransferCompleted(task: TransferTask, localFile: LocalFileRef) = Unit
     override fun onTransferFailed(task: TransferTask, error: SftpError) = Unit
 }

@@ -181,7 +181,11 @@ val domainModule: Module = module {
             networkMonitor = get(),
             preferences = get(),
         ).also { service ->
-            bridge.bindCancelAllHandler { service.cancelAllActive() }
+            bridge.bindActions(
+                pause = service::pauseTransfer,
+                resume = service::resumeTransfer,
+                cancel = service::cancelTransfer,
+            )
         }
     }
     single<PreviewRemoteFileUseCase> { PreviewRemoteFileService(get()) }

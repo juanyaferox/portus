@@ -155,6 +155,81 @@ class PortusTransferServiceTest {
         assertEquals(openApp.component, shadowOf(notifications).allNotifications.single().tapTarget)
     }
 
+    @Test
+    fun pausarComesFirstAndCancelarOnlyTakesWhatIsActive() {
+        bindActions()
+        bridge.onActiveTransfersChanged(listOf(task("a.txt"), task("b.txt")), pausedTasks = listOf(task("c.txt", paused)))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        bridge.onActiveTransfersChanged(listOf(task("a.txt"), task("b.txt")), pausedTasks = listOf(task("c.txt", paused)))
+
+        val shown = ongoing()!!
+        assertEquals(listOf("Pausar", "Cancelar"), shown.actions.map { it.title.toString() })
+
+        shown.press("Cancelar")
+        assertEquals(listOf("cancel a.txt", "cancel b.txt"), pressed)
+    }
+
+    @Test
+    fun oncePausedTheNotificationOffersToResume() {
+        bindActions()
+        bridge.onActiveTransfersChanged(listOf(task("a.txt")))
+        startedService(startId = 1).get().let { shadowOf(it).lastForegroundNotification.press("Pausar") }
+        assertEquals(listOf("pause a.txt"), pressed)
+
+        bridge.onActiveTransfersChanged(emptyList(), pausedTasks = listOf(task("a.txt", paused)))
+        val shown = pausedNotification()!!
+        assertEquals("Transferencia en pausa", shown.title)
+        assertEquals("a.txt", shown.text)
+        assertEquals(listOf("Reanudar"), shown.actions.map { it.title.toString() })
+        shown.press("Reanudar")
+        assertEquals(listOf("pause a.txt", "resume a.txt"), pressed)
+
+        bridge.onActiveTransfersChanged(listOf(task("a.txt")))
+        assertNull(pausedNotification())
+    }
+
+    @Test
+    fun aDismissedPauseNotificationDoesNotComeBackUnlessSomethingElseIsPaused() {
+        bridge.onActiveTransfersChanged(listOf(task("a.txt"), task("b.txt")))
+        bridge.onActiveTransfersChanged(emptyList(), pausedTasks = listOf(task("a.txt", paused)))
+        notifications.cancelAll()
+
+        bridge.onActiveTransfersChanged(emptyList(), pausedTasks = listOf(task("a.txt", paused)))
+        assertNull(pausedNotification())
+
+        bridge.onActiveTransfersChanged(emptyList(), pausedTasks = listOf(task("a.txt", paused), task("b.txt", paused)))
+        assertEquals("2 transferencias en pausa", pausedNotification()?.title)
+
+        bridge.onActiveTransfersChanged(emptyList())
+        assertNull(pausedNotification())
+    }
+
+    @Test
+    fun aFileBeingOpenedCanOnlyBeCancelled() {
+        bridge.onActiveTransfersChanged(listOf(task("a.txt", purpose = TransferPurpose.OPEN_PREVIEW)))
+        val shown = shadowOf(startedService(startId = 1).get()).lastForegroundNotification
+
+        assertEquals(listOf("Cancelar"), shown.actions.map { it.title.toString() })
+    }
+
+    private val pressed = mutableListOf<String>()
+
+    private fun bindActions() = bridge.bindActions(
+        pause = { pressed += "pause ${it.value}" },
+        resume = { pressed += "resume ${it.value}" },
+        cancel = { pressed += "cancel ${it.value}" },
+    )
+
+    private fun Notification.press(label: String) {
+        val intent = shadowOf(actions.single { it.title == label }.actionIntent).savedIntent
+        TransferActionReceiver().onReceive(app, intent)
+    }
+
+    private val paused = TransferState.Paused(bytesTransferred = 25L, totalBytes = 100L)
+
+    private fun pausedNotification(): Notification? =
+        shadowOf(notifications).getNotification(PortusTransferService.PAUSED_NOTIFICATION_ID)
+
     private val Notification.tapTarget: ComponentName?
         get() = contentIntent?.let { shadowOf(it).savedIntent.component }
 
