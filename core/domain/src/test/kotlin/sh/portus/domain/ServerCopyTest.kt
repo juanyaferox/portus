@@ -1,5 +1,6 @@
 package sh.portus.domain
 
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
@@ -49,7 +50,7 @@ class ServerCopyTest {
         val engine = FakeSftpEngine(expectedPassword = "pw", sessionFactory = { FakeSftpSession(RemotePath.of("/srv"), nodes) })
         val coordinator = SessionCoordinator(engine, hosts, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher), FakeLastSessionStore())
         val manageHosts = ManageHostsService(hosts, bookmarks, vault, coordinator, SequentialIdGenerator())
-        val mutate = MutateRemoteNodeService(coordinator, hosts)
+        val mutate = MutateRemoteNodeService(coordinator, hosts, MutableStateFlow(emptyList()))
         val session: FakeSftpSession get() = engine.lastSession!!
 
         suspend fun host(copyOnServer: Boolean, connect: Boolean = true): HostId {

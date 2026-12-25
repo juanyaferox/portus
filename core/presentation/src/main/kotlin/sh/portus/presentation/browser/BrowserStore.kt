@@ -27,6 +27,7 @@ import sh.portus.domain.model.PreviewKind
 import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SessionStatus
+import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.ThumbnailMode
 import sh.portus.domain.model.TransferId
 import sh.portus.domain.model.TransferOutcome
@@ -48,6 +49,7 @@ import sh.portus.domain.service.FolderArchive
 import sh.portus.presentation.transfers.TransferBatches
 import sh.portus.domain.service.NameTruncator
 import sh.portus.domain.service.NodeSorter
+import sh.portus.presentation.common.BlockedChange
 import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.common.toDomain
 import sh.portus.presentation.common.toSortLabel
@@ -903,7 +905,7 @@ class BrowserStore(
                         _effects.emit(BrowserEffect.ShowMessage(UiMessage.Renamed(dialog.currentName, res.value.name)))
                         refresh(isPullRefresh = false)
                     }
-                    is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
+                    is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage(BlockedChange.RENAME)))
                 }
             }
             is BrowserDialogUi.DeleteConfirm -> delete(HostId(hostId), dialog.paths.map { RemotePath.of(it) })
@@ -926,6 +928,7 @@ class BrowserStore(
     /** The rows leave the listing at once; whatever the server then does not delete comes back. */
     private fun delete(hostId: HostId, targets: List<RemotePath>) {
         scope.launch {
+            val before = _state.value
             val leaving = targets.mapTo(HashSet()) { hostId to it }
             deleting += leaving
             clearSelectionState()
@@ -935,9 +938,13 @@ class BrowserStore(
                 val gone = report.deleted.toSet()
                 rawNodes = rawNodes.filterNot { it.path in gone }
             }
+            val refused = report.error is SftpError.TransferInProgress
+            // Refused before starting: the selection stays, to take out of it what is being transferred.
+            if (refused) _state.update { it.copy(selectionMode = before.selectionMode, selectedPaths = before.selectedPaths) }
             reprojectState()
-            _effects.emit(BrowserEffect.ShowMessage(report.error?.toUiMessage() ?: UiMessage.Deleted(report.deleted.size)))
-            refresh(isPullRefresh = false)
+            val message = report.error?.toUiMessage(BlockedChange.DELETE) ?: UiMessage.Deleted(report.deleted.size)
+            _effects.emit(BrowserEffect.ShowMessage(message))
+            if (!refused) refresh(isPullRefresh = false)
         }
     }
 
@@ -990,7 +997,7 @@ class BrowserStore(
                     _effects.emit(BrowserEffect.ShowMessage(msg))
                     refresh(isPullRefresh = false)
                 }
-                is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
+                is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage(BlockedChange.MOVE)))
             }
         }
     }

@@ -6,6 +6,7 @@ import sh.portus.domain.model.AccentColor
 import sh.portus.domain.model.ActiveSessionInfo
 import sh.portus.domain.model.AuthMethod
 import sh.portus.domain.model.Bookmark
+import sh.portus.domain.model.BusyItem
 import sh.portus.domain.model.CellDensity
 import sh.portus.domain.model.ConcurrentTransfers
 import sh.portus.domain.model.CopyReport
@@ -33,6 +34,8 @@ import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.SortDirection
 import sh.portus.domain.model.SortField
 import sh.portus.domain.model.ThemeMode
+import sh.portus.domain.model.TransferPurpose
+import sh.portus.domain.model.TransferTask
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.BrowseRemoteUseCase
 import sh.portus.domain.port.inbound.DirectoryListing
@@ -234,6 +237,7 @@ class BrowseRemoteService(
 class MutateRemoteNodeService(
     private val coordinator: SessionCoordinator,
     private val hostRepository: HostRepository,
+    private val transfers: StateFlow<List<TransferTask>>,
 ) : MutateRemoteNodeUseCase {
     override suspend fun createDirectory(
         hostId: HostId,
@@ -271,6 +275,7 @@ class MutateRemoteNodeService(
         }
         val target = from.parent().resolve(clean)
         if (target == from) return DomainResult.ok(target)
+        inUse(hostId, listOf(from))?.let { return DomainResult.err(it) }
         return coordinator.withActiveSession(hostId) { session ->
             when (val res = session.rename(from, target)) {
                 is DomainResult.Success -> DomainResult.ok(target)
@@ -279,11 +284,21 @@ class MutateRemoteNodeService(
         }
     }
 
+    /** The refusal for changing [paths] when a transfer still under way is using any of them; null when none is. */
+    private fun inUse(hostId: HostId, paths: List<RemotePath>): SftpError.TransferInProgress? {
+        val live = transfers.value.filter {
+            it.hostId == hostId && it.isUnfinished && it.purpose != TransferPurpose.OPEN_PREVIEW
+        }
+        val busy = paths.mapNotNull { path -> live.firstOrNull { it.uses(path) }?.let { BusyItem(path.name, it.isUpload) } }
+        return if (busy.isEmpty()) null else SftpError.TransferInProgress(busy)
+    }
+
     override suspend fun deleteAll(
         hostId: HostId,
         paths: List<RemotePath>,
     ): DeleteReport {
         if (paths.isEmpty()) return DeleteReport(emptyList())
+        inUse(hostId, paths)?.let { return DeleteReport(emptyList(), it) }
         // Outside the block, which runs again from the start if the link drops half way.
         val deleted = LinkedHashSet<RemotePath>()
         val outcome = coordinator.withActiveSession(hostId) { session ->
@@ -373,6 +388,7 @@ class MutateRemoteNodeService(
         destinationDir: RemotePath,
     ): DomainResult<Int, SftpError> {
         if (sources.isEmpty()) return DomainResult.ok(0)
+        inUse(hostId, sources)?.let { return DomainResult.err(it) }
         return coordinator.withActiveSession(hostId) { session ->
             var count = 0
             for (src in sources) {

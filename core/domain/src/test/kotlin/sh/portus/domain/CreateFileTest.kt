@@ -1,5 +1,6 @@
 package sh.portus.domain
 
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -44,7 +45,7 @@ class CreateFileTest {
         val engine = FakeSftpEngine(expectedPassword = "pw", sessionFactory = { FakeSftpSession(RemotePath.of("/srv"), nodes) })
         val coordinator = SessionCoordinator(engine, hosts, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher), FakeLastSessionStore())
         val manageHosts = ManageHostsService(hosts, bookmarks, vault, coordinator, SequentialIdGenerator())
-        val mutate = MutateRemoteNodeService(coordinator, hosts)
+        val mutate = MutateRemoteNodeService(coordinator, hosts, MutableStateFlow(emptyList()))
         val id = (manageHosts.saveHost(
             SaveHostRequest(name = "nas", host = "10.8.0.5", username = "ferox", auth = AuthInput.Password("pw")),
         ) as DomainResult.Success).value.id

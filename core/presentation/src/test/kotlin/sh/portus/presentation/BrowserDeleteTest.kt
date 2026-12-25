@@ -2,6 +2,7 @@ package sh.portus.presentation
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -10,6 +11,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import sh.portus.domain.contract.FakeBookmarkRepository
 import sh.portus.domain.contract.FakeClock
@@ -26,6 +28,7 @@ import sh.portus.domain.contract.FakeSftpSession
 import sh.portus.domain.contract.SequentialIdGenerator
 import sh.portus.domain.contract.TestDispatcherProvider
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.HostId
 import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SftpError
@@ -41,6 +44,8 @@ import sh.portus.domain.service.TransferRemoteFileService
 import sh.portus.presentation.browser.BrowserEffect
 import sh.portus.presentation.browser.BrowserIntent
 import sh.portus.presentation.browser.BrowserStore
+import sh.portus.presentation.browser.ClipboardMode
+import sh.portus.presentation.common.BlockedChange
 import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.UiMessage
 
@@ -72,7 +77,7 @@ class BrowserDeleteTest {
             localSourceGateway = sources,
         )
         val browser = BrowserStore(
-            manageSessions, manageHosts, BrowseRemoteService(coordinator), MutateRemoteNodeService(coordinator, hosts),
+            manageSessions, manageHosts, BrowseRemoteService(coordinator), MutateRemoteNodeService(coordinator, hosts, transfers.tasks),
             transfers, ManagePreferencesService(FakePreferencesRepository(), knownHosts), scope,
         )
         val messages = mutableListOf<UiMessage>()
@@ -81,13 +86,15 @@ class BrowserDeleteTest {
             scope.launch { browser.effects.collect { if (it is BrowserEffect.ShowMessage) messages += it.message } }
         }
 
+        var hostId: HostId = HostId("unset")
+
         suspend fun connect() {
             listOf("/srv/a", "/srv/b", "/srv/c").forEach { fs.nodes[RemotePath.of(it)] = FakeSftpSession.dirNode(RemotePath.of(it)) }
-            val id = (manageHosts.saveHost(
+            hostId = (manageHosts.saveHost(
                 SaveHostRequest(name = "nas", host = "192.0.2.5", username = "ferox", auth = AuthInput.Password("pw"), initialPath = "/srv"),
             ) as DomainResult.Success).value.id
             knownHosts.trust(KnownHost("192.0.2.5", 22, engine.serverFingerprint, 1L))
-            manageSessions.connect(id)
+            manageSessions.connect(hostId)
             scope.advanceUntilIdle()
         }
 
@@ -98,6 +105,15 @@ class BrowserDeleteTest {
             paths.drop(1).forEach { browser.dispatch(BrowserIntent.ClickItem(it)) }
             browser.dispatch(BrowserIntent.OpenDeleteConfirm(paths))
             browser.dispatch(BrowserIntent.ConfirmDialog)
+            scope.advanceUntilIdle()
+        }
+
+        /** Starts uploading a phone folder [name] into /srv that gets stuck on its first file. */
+        suspend fun uploadFolder(name: String) {
+            sources.addFolder("tree:$name", name, mapOf("a.jpg" to ByteArray(50_000)))
+            fs.chunkGate = { _, _ -> awaitCancellation() }
+            transfers.uploadFolder(hostId, RemotePath.of("/srv"), "tree:$name")
+            browser.dispatch(BrowserIntent.Refresh)
             scope.advanceUntilIdle()
         }
 
@@ -205,6 +221,67 @@ class BrowserDeleteTest {
             h.scope.advanceUntilIdle()
 
             assertEquals("/srv/c", h.browser.state.value.currentPath)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `A folder being uploaded stops the whole delete, keeps the selection and can go once cancelled`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            h.uploadFolder("fotos")
+
+            h.delete("a", "fotos", "b")
+            assertEquals(listOf("a", "b", "c", "fotos"), h.shown())
+            assertEquals(setOf("/srv/a", "/srv/fotos", "/srv/b"), h.selected())
+            assertEquals(listOf<UiMessage>(UiMessage.BlockedByTransfer(BlockedChange.DELETE, "fotos", others = 0, isUpload = true)), h.messages)
+
+            h.transfers.pauseAll()
+            h.scope.advanceUntilIdle()
+            h.browser.dispatch(BrowserIntent.ClearSelection)
+            h.delete("fotos")
+            assertEquals(2, h.messages.size, "paused, it still has work left")
+            assertEquals(h.messages.first(), h.messages.last())
+
+            h.transfers.cancelAllActive()
+            h.scope.advanceUntilIdle()
+            h.browser.dispatch(BrowserIntent.ClearSelection)
+            h.delete("a", "fotos", "b")
+            assertEquals(listOf("c"), h.shown())
+            assertEquals(UiMessage.Deleted(3), h.messages.last())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `A folder being downloaded can not be deleted, renamed or moved`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            h.fs.putFile(RemotePath.of("/srv/a/big.bin"), ByteArray(50_000))
+            h.fs.chunkGate = { _, _ -> awaitCancellation() }
+            h.browser.dispatch(BrowserIntent.DownloadPaths(listOf("/srv/a")))
+            h.scope.advanceUntilIdle()
+
+            h.delete("a")
+            h.browser.dispatch(BrowserIntent.OpenRename("/srv/a"))
+            h.browser.dispatch(BrowserIntent.UpdateDialogInput("z"))
+            h.browser.dispatch(BrowserIntent.ConfirmDialog)
+            h.scope.advanceUntilIdle()
+            h.browser.dispatch(BrowserIntent.StageClipboard(listOf("/srv/a", "/srv/b"), ClipboardMode.MOVE))
+            h.browser.dispatch(BrowserIntent.ClickItem("/srv/c"))
+            h.scope.advanceUntilIdle()
+            h.browser.dispatch(BrowserIntent.PasteClipboard)
+            h.scope.advanceUntilIdle()
+
+            assertEquals(
+                BlockedChange.entries.map { UiMessage.BlockedByTransfer(it, "a", others = 0, isUpload = false) },
+                h.messages.filterIsInstance<UiMessage.BlockedByTransfer>(),
+            )
+            assertTrue(listOf("/srv/a", "/srv/b").all { RemotePath.of(it) in h.fs.nodes }, "${h.fs.nodes.keys}")
         } finally {
             h.close()
         }

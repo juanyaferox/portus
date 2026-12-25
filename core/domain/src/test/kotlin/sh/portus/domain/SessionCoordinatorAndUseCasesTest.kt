@@ -1,5 +1,6 @@
 package sh.portus.domain
 
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -120,7 +121,7 @@ class SessionCoordinatorAndUseCasesTest {
         val manageHosts = ManageHostsService(hostRepo, bookmarks, vault, coordinator, SequentialIdGenerator())
         val manageSessions = ManageSessionsService(coordinator)
         val browser = BrowseRemoteService(coordinator)
-        val mutate = MutateRemoteNodeService(coordinator, hostRepo)
+        val mutate = MutateRemoteNodeService(coordinator, hostRepo, MutableStateFlow(emptyList()))
 
         val profile = (manageHosts.saveHost(
             SaveHostRequest(

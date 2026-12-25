@@ -84,8 +84,15 @@ internal fun SftpError.toUiMessage(): UiMessage.ConnectionError = when (this) {
     is SftpError.InvalidPath -> UiMessage.ConnectionError(ErrorKind.INVALID_PATH, raw.takeIf { it.isNotBlank() })
     is SftpError.Disconnected -> UiMessage.ConnectionError(ErrorKind.DISCONNECTED)
     SftpError.Cancelled -> UiMessage.ConnectionError(ErrorKind.CANCELLED)
+    is SftpError.TransferInProgress -> UiMessage.ConnectionError(ErrorKind.TRANSFER_IN_PROGRESS, items.firstOrNull()?.name)
     is SftpError.Failed -> UiMessage.ConnectionError(reason.toErrorKind(), subject)
     is SftpError.Unknown -> UiMessage.ConnectionError(ErrorKind.UNKNOWN)
+}
+
+/** Why [change] was not done: the transfer to cancel first, or any other failure in its own words. */
+internal fun SftpError.toUiMessage(change: BlockedChange): UiMessage {
+    val busy = (this as? SftpError.TransferInProgress)?.items ?: return toUiMessage()
+    return UiMessage.BlockedByTransfer(change, busy.first().name, busy.size - 1, busy.map { it.isUpload }.distinct().singleOrNull())
 }
 
 private fun FailureReason.toErrorKind(): ErrorKind = when (this) {

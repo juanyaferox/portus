@@ -121,7 +121,7 @@ class PhaseThreeFourStoresTest {
             scope = scope,
         )
         val browser = BrowserStore(
-            manageSessions, manageHosts, BrowseRemoteService(coordinator), MutateRemoteNodeService(coordinator, hosts),
+            manageSessions, manageHosts, BrowseRemoteService(coordinator), MutateRemoteNodeService(coordinator, hosts, transfers.tasks),
             transfers, managePrefs, scope, thumbnails,
         )
         val transfersStore = TransfersStore(transfers, managePrefs, scope)

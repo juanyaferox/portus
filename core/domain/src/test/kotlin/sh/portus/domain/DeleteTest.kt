@@ -1,5 +1,6 @@
 package sh.portus.domain
 
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
@@ -43,7 +44,7 @@ class DeleteTest {
         val vault = FakeSecretVault()
         val engine = FakeSftpEngine(expectedPassword = "pw", sessionFactory = { FakeSftpSession(RemotePath.of("/srv"), fs = fs) })
         val coordinator = SessionCoordinator(engine, hosts, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher), FakeLastSessionStore())
-        val mutate = MutateRemoteNodeService(coordinator, hosts)
+        val mutate = MutateRemoteNodeService(coordinator, hosts, MutableStateFlow(emptyList()))
         var hostId: HostId = HostId("unset")
 
         suspend fun connect() {

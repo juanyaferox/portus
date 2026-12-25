@@ -123,6 +123,10 @@ interface BrowseRemoteUseCase {
     suspend fun stat(hostId: HostId, path: RemotePath): DomainResult<RemoteNode, SftpError>
 }
 
+/**
+ * Changes on the server. Deleting, renaming and moving are refused whole, before touching anything
+ * ([SftpError.TransferInProgress]), when a transfer still under way is using any of the items.
+ */
 interface MutateRemoteNodeUseCase {
     suspend fun createDirectory(hostId: HostId, parent: RemotePath, name: String): DomainResult<RemotePath, SftpError>
 
