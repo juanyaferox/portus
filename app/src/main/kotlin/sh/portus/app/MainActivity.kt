@@ -16,7 +16,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
-import androidx.core.content.IntentCompat
 import androidx.core.net.toUri
 import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.channels.Channel
@@ -78,22 +77,8 @@ class MainActivity : FragmentActivity(), PlatformActions {
     }
 
     private fun handleShareIntent(intent: Intent?) {
-        val refs = extractSharedUris(intent ?: return)
+        val refs = intent?.sharedRefs(this).orEmpty()
         if (refs.isNotEmpty()) incomingShares.trySend(refs)
-    }
-
-    private fun extractSharedUris(intent: Intent): List<String> {
-        val fromExtras = when (intent.action) {
-            Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
-            Intent.ACTION_SEND_MULTIPLE ->
-                IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
-            else -> return emptyList()
-        }
-        val uris = fromExtras.ifEmpty {
-            val clip = intent.clipData ?: return emptyList()
-            (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
-        }
-        return uris.map { it.toString() }.distinct()
     }
 
     private fun requestNotificationPermissionIfNeeded() {

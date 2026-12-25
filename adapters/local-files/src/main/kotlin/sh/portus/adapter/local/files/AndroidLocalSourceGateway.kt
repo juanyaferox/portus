@@ -27,21 +27,31 @@ import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.outbound.LocalSourceGateway
 import sh.portus.domain.port.outbound.UploadSource
-import java.io.File
-import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 
 /**
- * Resolves `content://` (SAF picker, share sheet) and `file://` references for uploads.
+ * Whether another app serves this content: the only thing Portus reads from the phone to upload.
+ * Any app can name a `file://` path or one of Portus's own providers in a share, and those would be
+ * opened with Portus's own permissions, its database included.
+ */
+fun Uri.isContentOfAnotherApp(context: Context): Boolean {
+    // Decoded and without its «user@», which is how the resolver looks the provider up.
+    val provider = authority?.substringAfterLast('@')?.takeIf { it.isNotEmpty() } ?: return false
+    return scheme == ContentResolver.SCHEME_CONTENT &&
+        context.packageManager.resolveContentProvider(provider, 0)?.packageName != context.packageName
+}
+
+/**
+ * Resolves the `content://` references of other apps (SAF picker, share sheet) for uploads.
  *
  * Sources are opened eagerly: Android checks URI grants only when a descriptor is opened, so keeping
  * it open lets the upload finish even after the granting Activity is gone.
  */
 class AndroidLocalSourceGateway(
-    context: Context,
+    private val context: Context,
 ) : LocalSourceGateway {
 
     private val resolver: ContentResolver = context.applicationContext.contentResolver
@@ -52,12 +62,10 @@ class AndroidLocalSourceGateway(
 
     override suspend fun open(ref: String): DomainResult<UploadSource, SftpError> = withContext(Dispatchers.IO) {
         val uri = ref.toUri()
+        if (!uri.isContentOfAnotherApp(context)) {
+            return@withContext DomainResult.err(SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE))
+        }
         try {
-            if (uri.scheme == ContentResolver.SCHEME_FILE || uri.scheme == null) {
-                val file = File(uri.path ?: ref)
-                val channel = FileInputStream(file).channel
-                return@withContext DomainResult.ok(ChannelUploadSource(channel, file.length(), closeable = channel))
-            }
             val pfd = resolver.openFileDescriptor(uri, "r")
             if (pfd != null) {
                 // Positional reads (pread) only work on regular files; pipes/sockets must be streamed.
@@ -150,11 +158,7 @@ class AndroidLocalSourceGateway(
 
     private fun describeOne(ref: String): LocalSourceInfo? {
         val uri = ref.toUri()
-        if (uri.scheme == ContentResolver.SCHEME_FILE || uri.scheme == null) {
-            val file = File(uri.path ?: ref)
-            if (!file.isFile || !file.canRead()) return null
-            return LocalSourceInfo(ref, file.name, file.length(), null)
-        }
+        if (!uri.isContentOfAnotherApp(context)) return null
         var name: String? = null
         var size = -1L
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
