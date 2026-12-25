@@ -835,26 +835,40 @@ internal class FastSftpDownloader(
         }
     }
 
-    /** Pre-split queue of the byte ranges still missing, claimed by parallel workers. */
-    internal class WorkBlockQueue(spans: List<ByteSpan>, blockBytes: Long) {
-        private val blocks = ConcurrentLinkedQueue<ByteRange>()
-        private val count = AtomicInteger(0)
-
-        init {
-            for (span in spans) {
-                var pos = span.start
-                while (pos < span.endExclusive) {
-                    val len = minOf(blockBytes, span.endExclusive - pos)
-                    blocks.add(ByteRange(pos, len))
-                    count.incrementAndGet()
-                    pos += len
-                }
-            }
+    /** Lazy queue of the byte ranges still missing, claimed by parallel workers in O(spans) memory. */
+    internal class WorkBlockQueue(
+        private val spans: List<ByteSpan>,
+        private val blockBytes: Long,
+    ) {
+        private var spanIdx = 0
+        private var cursor = spans.firstOrNull()?.start ?: 0L
+        private var remainingBlocks: Long = spans.sumOf { span ->
+            if (span.length <= 0L) 0L else (span.length - 1L) / blockBytes + 1L
         }
 
-        fun claim(): ByteRange? = blocks.poll()?.also { count.decrementAndGet() }
+        @Synchronized
+        fun claim(): ByteRange? {
+            while (spanIdx < spans.size) {
+                val span = spans[spanIdx]
+                if (cursor < span.endExclusive) {
+                    val len = minOf(blockBytes, span.endExclusive - cursor)
+                    val range = ByteRange(cursor, len)
+                    cursor += len
+                    remainingBlocks = (remainingBlocks - 1L).coerceAtLeast(0L)
+                    if (cursor >= span.endExclusive) {
+                        spanIdx++
+                        cursor = spans.getOrNull(spanIdx)?.start ?: 0L
+                    }
+                    return range
+                }
+                spanIdx++
+                cursor = spans.getOrNull(spanIdx)?.start ?: 0L
+            }
+            return null
+        }
 
-        fun remaining(): Int = count.get()
+        @Synchronized
+        fun remaining(): Int = remainingBlocks.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 
     private fun shrinkChunkSize(target: AtomicInteger, observed: Int) {

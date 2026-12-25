@@ -329,6 +329,54 @@ class PreviewAndSupportTest {
     }
 
     @Test
+    fun `thumbnails stop at the size limit even if the server keeps sending bytes`() = runTest {
+        val h = RemoteHarness(this)
+        try {
+            h.connect()
+            val store = FakeThumbnailStore()
+            val maxBytes = 8L * 1024
+            val thumbs = ThumbnailService(
+                coordinator = h.coordinator,
+                store = store,
+                networkMonitor = FakeNetworkMonitor(online = true, metered = false),
+                preferences = FakePreferencesRepository(),
+                dispatchers = TestDispatcherProvider(h.dispatcher),
+                scope = h.scope,
+                maxSourceBytes = maxBytes,
+            )
+            // Like a symlink to /dev/zero: lstat reports the link path length (9 B), while reading streams far past maxBytes.
+            val path = RemotePath.of("/srv/zero.png")
+            h.fs.putFile(path, ByteArray(256 * 1024))
+            val linkToZero = RemoteNode.Symlink(
+                name = "zero.png",
+                path = path,
+                targetPath = "/dev/zero",
+                isDirectoryTarget = false,
+                sizeBytes = "/dev/zero".length.toLong(),
+                permissions = PosixPermissions.DEFAULT_FILE,
+                owner = "demo",
+                group = "demo",
+                modifiedAtEpochMillis = 1_700_000_000_000L,
+            )
+            h.fs.nodes[path] = linkToZero
+
+            thumbs.request(h.hostId, listOf(linkToZero))
+            h.scope.advanceUntilIdle()
+
+            assertTrue(thumbs.thumbnails.value.isEmpty(), "oversized stream must not produce a thumbnail")
+            assertTrue(h.fs.bytesDownloaded <= maxBytes, "downloaded ${h.fs.bytesDownloaded} B, limit was $maxBytes B")
+            assertEquals(1, store.storeCalls)
+
+            // Remembering the failure stops it from retrying /dev/zero on the next refresh.
+            thumbs.request(h.hostId, listOf(linkToZero))
+            h.scope.advanceUntilIdle()
+            assertEquals(1, store.storeCalls, "oversized source should not be retried")
+        } finally {
+            h.scope.cancel()
+        }
+    }
+
+    @Test
     fun `adjustable permits are fair and honor a new limit immediately`() = runTest {
         val permits = sh.portus.domain.service.AdjustablePermits(1)
         val order = mutableListOf<Int>()

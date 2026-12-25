@@ -142,4 +142,31 @@ class FastSftpDownloaderResilienceTest {
             session.close()
         }
     }
+
+    @Test
+    fun `A petabyte file does not pre-split millions of work blocks in memory`() {
+        val block = 4L * 1024 * 1024
+        val onePetabyte = 1L shl 50
+        val queue = FastSftpDownloader.WorkBlockQueue(
+            spans = listOf(sh.portus.domain.model.ByteSpan(0L, onePetabyte)),
+            blockBytes = block,
+        )
+        assertEquals(FastSftpDownloader.ByteRange(0L, block), queue.claim())
+        assertEquals(FastSftpDownloader.ByteRange(block, block), queue.claim())
+        assertTrue(queue.remaining() > 0)
+
+        val gaps = FastSftpDownloader.WorkBlockQueue(
+            spans = listOf(
+                sh.portus.domain.model.ByteSpan(0L, 5L * 1024 * 1024),
+                sh.portus.domain.model.ByteSpan(10L * 1024 * 1024, 12L * 1024 * 1024),
+            ),
+            blockBytes = block,
+        )
+        assertEquals(3, gaps.remaining())
+        assertEquals(FastSftpDownloader.ByteRange(0L, block), gaps.claim())
+        assertEquals(FastSftpDownloader.ByteRange(block, 1L * 1024 * 1024), gaps.claim())
+        assertEquals(FastSftpDownloader.ByteRange(10L * 1024 * 1024, 2L * 1024 * 1024), gaps.claim())
+        assertEquals(0, gaps.remaining())
+        assertEquals(null, gaps.claim())
+    }
 }
