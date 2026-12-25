@@ -86,6 +86,12 @@ fun PortusToastHost(toasts: ToastController, modifier: Modifier = Modifier) {
 }
 
 fun UiMessage.toastTone(): ToastTone = when (this) {
+    // All arrived: a confirmation; some did not: a warning; none did: an error.
+    is UiMessage.TransfersFinished -> when {
+        failed == 0 -> ToastTone.SUCCESS
+        done == 0 -> ToastTone.ERROR
+        else -> ToastTone.WARNING
+    }
     is UiMessage.ConnectionError -> when (kind) {
         ErrorKind.CANCELLED -> ToastTone.INFO
         ErrorKind.DISCONNECTED, ErrorKind.NOT_A_DIRECTORY -> ToastTone.WARNING
@@ -93,16 +99,17 @@ fun UiMessage.toastTone(): ToastTone = when (this) {
     }
     is UiMessage.ValidationError -> ToastTone.ERROR
     is UiMessage.ConnectionLost,
+    is UiMessage.ServerCopyNotAllowed,
+    is UiMessage.ServerCopyTurnedOff,
     is UiMessage.NoViewerApp,
     is UiMessage.UploadsSkipped,
     UiMessage.NothingSelectedToUpload,
     UiMessage.DeviceAuthUnavailable,
     -> ToastTone.WARNING
-    is UiMessage.TransfersQueued,
-    is UiMessage.ArchivesQueued,
-    is UiMessage.UploadsQueued,
+    is UiMessage.DownloadUnderway,
     is UiMessage.SharedFilesReady,
     is UiMessage.ClipboardReady,
+    is UiMessage.ServerCopyNeedsConnection,
     is UiMessage.Disconnected,
     is UiMessage.BookmarkRemoved,
     -> ToastTone.INFO
@@ -110,12 +117,12 @@ fun UiMessage.toastTone(): ToastTone = when (this) {
     is UiMessage.HostDeleted,
     is UiMessage.BookmarkAdded,
     is UiMessage.FolderCreated,
+    is UiMessage.FileCreated,
     is UiMessage.Renamed,
     is UiMessage.Deleted,
     is UiMessage.ChmodApplied,
     is UiMessage.Copied,
     is UiMessage.Moved,
-    is UiMessage.Downloaded,
     is UiMessage.KnownHostRevoked,
     is UiMessage.CopiedToClipboard,
     -> ToastTone.SUCCESS

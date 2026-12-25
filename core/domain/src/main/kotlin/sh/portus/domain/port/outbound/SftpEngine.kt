@@ -4,7 +4,6 @@ import kotlinx.coroutines.flow.Flow
 import sh.portus.domain.model.ByteSpan
 import sh.portus.domain.model.ConnectionTarget
 import sh.portus.domain.model.DomainResult
-import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemoteNode
@@ -44,20 +43,15 @@ interface SftpEngine {
     ): DomainResult<SftpSession, SftpError>
 }
 
-/**
- * Lightweight, non-intrusive reachability probe (typically TCP connect) used on app launch
- * to auto-connect when exactly one configured SSH server is reachable.
- */
-fun interface HostReachabilityProbe {
-    suspend fun isReachable(address: HostAddress, timeoutMillis: Long): Boolean
-}
-
 interface SftpBrowserOps {
     suspend fun homeDirectory(): DomainResult<RemotePath, SftpError>
     suspend fun realPath(path: RemotePath): DomainResult<RemotePath, SftpError>
     suspend fun listDirectory(path: RemotePath): DomainResult<List<RemoteNode>, SftpError>
     suspend fun stat(path: RemotePath): DomainResult<RemoteNode, SftpError>
     suspend fun mkdir(path: RemotePath): DomainResult<Unit, SftpError>
+
+    /** Creates an empty file at [path]; fails with [SftpError.AlreadyExists] and leaves it if one is there. */
+    suspend fun createFile(path: RemotePath): DomainResult<Unit, SftpError>
     suspend fun rename(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError>
     suspend fun delete(path: RemotePath, recursive: Boolean = true): DomainResult<Unit, SftpError>
     suspend fun chmod(path: RemotePath, permissions: PosixPermissions): DomainResult<Unit, SftpError>
@@ -180,5 +174,30 @@ interface SftpTransferOps {
 interface SftpSession : SftpBrowserOps {
     val isAlive: Boolean
     val transferOps: SftpTransferOps? get() = null
+
+    /** Commands run on the server over the same SSH connection; null when the engine has none. */
+    val serverShell: ServerShellOps? get() = null
     suspend fun close()
+}
+
+/**
+ * What the server can do by itself, outside SFTP, over the same SSH connection. Accounts limited
+ * to SFTP can not run commands, so every call may simply fail.
+ */
+interface ServerShellOps {
+    /** Whether this account may run `cp` on the server (a harmless probe; false on any failure). */
+    suspend fun canCopy(): Boolean
+
+    /** Copies [from] to [to] with the server's own `cp`, so no byte passes through the phone. */
+    suspend fun copy(from: RemotePath, to: RemotePath): ServerCopyResult
+}
+
+sealed interface ServerCopyResult {
+    data object Copied : ServerCopyResult
+
+    /** [to] is already there; nothing was touched. */
+    data object DestinationExists : ServerCopyResult
+
+    /** The command could not run or `cp` failed; [detail] is only for debugging. */
+    data class Failed(val detail: String) : ServerCopyResult
 }

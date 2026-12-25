@@ -79,6 +79,8 @@ flowchart TD
 ### 1. `:presentation` headless (anti-acoplamiento del stack UI)
 La mayor fuga de las apps Android es meter toda la lógica de pantalla dentro de `androidx.lifecycle.ViewModel` junto a Compose y `R.string`.
 * En Portus, **`:presentation`** es **Kotlin JVM puro** y alberga las máquinas de estado MVI (`HostsStore`, `BrowserStore`, `SettingsStore`, `TransfersStore`, `ViewerStore`, `LockStore`):
+  * Avisos de transferencias (`TransferBatches`): cada acción sigue los ids que le devolvió el dominio y habla una vez, cuando la última termina (`TransfersFinished`). Nada al encolar; solo una descarga grande avisa mientras corre (`DownloadUnderway`, umbrales `BIG_DOWNLOAD_BYTES` y `BIG_DOWNLOAD_FILES`).
+  * La barra «+» (`addBarOpen`) y la hoja de pegar (`pasteSheetOpen`, de la que sale `pasteSheet`) son estado del `BrowserStore`: la barra no convive con la selección (entrar en selección la cierra) y la hoja solo se abre con algo que pegar en este servidor.
   * Gestiona pestañas activas, historial de rutas (lo que retrocede el «atrás» del sistema: una visita solo se guarda cuando la carpeta llega a abrirse; `NavigateUp` sube al padre), selección múltiple, flujo de confirmación TOFU, filtros, ordenación, vista lista/cuadrícula (`1..6`, base `1` = lista) y edición de máscara `chmod`.
   * También gestiona la proyección de la cola de transferencias (velocidad, ETA, resumen), los conflictos de subida y el visor de texto: ventanas HEAD/TAIL, búsqueda y resaltado con `SyntaxHighlighter`, que es Kotlin puro y por tanto testeable sin UI.
   * Emite estados inmutables (`StateFlow<State>`) y efectos puntuales (`SharedFlow<Effect>`) con claves semánticas (`UiMessage`, `FileKind`, `ThemeMode`), **nunca** `R.string`, `Color` ni `Context`.
@@ -96,11 +98,14 @@ La mayor fuga de las apps Android es meter toda la lógica de pantalla dentro de
 
 ### 3. Separación estricta de Driven Adapters
 Cada tecnología externa vive en su propio módulo implementando **solo sus puertos**:
-* `:adapter-sftp-jsch` → `SftpEngine` (`SftpBrowserOps` + `SftpTransferOps`)
+* `:adapter-sftp-jsch` → `SftpEngine` (`SftpBrowserOps` + `SftpTransferOps` + `ServerShellOps`)
+  * `ServerShellOps` ejecuta comandos en el servidor por un canal `exec` de la misma conexión SSH (hoy solo `cp`, para «copiar en el servidor»). Solo cuenta como prueba lo que el comando imprime: una cuenta forzada a SFTP (`ForceCommand internal-sftp`) acepta cualquier comando, lo ignora y sale con 0. Las rutas van siempre entre comillas simples escapadas.
 * `:adapter-database-room` → `HostRepository`, `BookmarkRepository`, `KnownHostRepository`
-* `:adapter-prefs-datastore` → `PreferencesRepository`
+  * Todo cambio de esquema lleva su `Migration` en `PortusDatabase.MIGRATIONS`: el builder cae a una migración destructiva, que borraría los servidores guardados. `PortusDatabaseMigrationTest` abre una base de la versión 1 tal como la creaba Room.
+* `:adapter-prefs-datastore` → `PreferencesRepository`, `LastSessionStore` (cada uno en su archivo)
 * `:adapter-crypto-keystore` → `SecretVault`
 * `:adapter-local-files` → `LocalFileGateway`, `LocalSourceGateway` (SAF / compartir), `ThumbnailStore`, `TransferBackgroundBridge`
+  * `LocalSourceGateway.describeFolder` recorre a lo ancho una carpeta elegida con `OpenDocumentTree` y devuelve sus subcarpetas y archivos con su ruta relativa. Pide las columnas con la forma `Bundle` de `query` y las lee por nombre: hay proveedores que ignoran la proyección.
 * `:adapter-network-android` → `NetworkMonitor`
 
 Ningún adaptador conoce a otro adaptador. Gradle impide los imports cruzados en tiempo de compilación.
@@ -116,7 +121,13 @@ Cada adaptador Android declara **sus propios permisos** en su `AndroidManifest.x
   * Presentación traduce cada error a `UiMessage.ConnectionError(kind, subject)`, donde `subject` es solo lo que el usuario reconoce (servidor, archivo, ruta, usuario). La UI lo redacta en una frase corta con el porqué; ningún `detail` llega a la pantalla (`ErrorWordingTest`, `ErrorTextTest`); todos los textos de fallo salen de una sola tabla en presentación (`ErrorWording.kt`): la frase corta de la cola, la del aviso y la de la notificación del sistema, que `:app` inyecta en `AndroidTransferBackgroundBridge` sin que `local-files` dependa de presentación.
 * Value Objects con invariantes: `RemotePath` (POSIX normalizado), `PosixPermissions` (`0..0777`), `HostAddress` (host + puerto `1..65535`), `GridColumns` (`1..6`, por defecto `1` = lista), `ConcurrentTransfers` (`1..5`), `LockGracePeriod`.
 * Puertos auxiliares deterministas: `ClockPort`, `IdGenerator`, `DispatcherProvider`.
+* «Copiar en el servidor» (`HostProfile.copyOnServer`): `MutateRemoteNodeService.copyAll` copia con `ServerShellOps` cuando el servidor lo tiene activo. Cada llamada va en un `try/catch` que deja pasar la cancelación; si `cp` falla, esa copia y las siguientes siguen por el móvil, el ajuste se apaga y `CopyReport.serverCopyTurnedOff` lo cuenta. Un destino que ya existe se deja a la copia por el móvil, como siempre, sin apagar nada. `ManageHostsUseCase.checkServerCopy` solo pregunta a una sesión ya abierta.
+* `enqueueDownloads`, `enqueueUploads` y `uploadFolder` devuelven los `TransferId` que encolaron, para que quien los pidió pueda seguirlos hasta el final.
 * Segregación de interfaces (ISP): `SftpBrowserOps` (navegación) separado de `SftpTransferOps` (streaming, rangos, subidas reanudables).
+* `SftpBrowserOps.createFile` crea un archivo vacío y falla con `AlreadyExists` si el nombre está ocupado: nunca vacía un archivo que ya existe. `MutateRemoteNodeUseCase.createFile` comparte con `createDirectory` la comprobación del nombre.
+* «Subir carpeta» (`TransferRemoteFileUseCase.uploadFolder`):
+  * Toma el primer nombre libre (`carpeta (1)`…), crea la carpeta raíz y encola **una sola tarea** (`TransferTask.folderFiles`) que recorre el árbol SAF en streaming (`LocalSourceGateway.walkFolder`) mientras los workers crean cada subcarpeta al vuelo y suben archivos en paralelo hasta el límite de concurrencia.
+  * Cada archivo se abre solo al empezar su subida y se cierra al acabar; lo ya subido se recuerda en memoria para que pausar, reconectar o reintentar solo envíe lo que falta.
 * `listDirectory` de un archivo falla con `NotADirectory`, nunca lista el archivo como hijo de sí mismo. JSch responde a `ls archivo` con ese archivo solo; el adaptador lo detecta y lo confirma con un `stat` (solo en ese caso). El TCK lo comprueba.
 * `AuthMethod` sellado desde día 1: `AuthMethod.Password` (flujo principal VPN + contraseña Linux) y `AuthMethod.SshKey` (opcional, sin tocar esquema ni dominio).
 
@@ -127,6 +138,7 @@ Cada adaptador Android declara **sus propios permisos** en su `AndroidManifest.x
 * `HostRepositoryContractSuite`
 * `KnownHostRepositoryContractSuite`
 * `PreferencesRepositoryContractSuite`
+* `LastSessionStoreContractSuite`
 * `SecretVaultContractSuite`
 
 Cualquier adaptador nuevo (por ejemplo `:adapter-sftp-rust`) hereda el mismo Contract Test: si pasa en verde, cumple exactamente el contrato esperado por toda la app. Los dobles en memoria incluyen:
@@ -154,7 +166,7 @@ Con ellos el motor de transferencias se prueba sin Android ni red real.
 | `ByteRangeSet` + `TrackingRandomAccessSink` | Registran los rangos ya persistidos; al reanudar solo se piden los huecos (`skip`). Si el archivo remoto cambió de tamaño, se empieza de cero. |
 | Carpetas (`isArchive`) | Una carpeta pedida se descarga como `carpeta.zip`. `FolderArchiveScanner` la recorre con los listados (sin `stat` por archivo) en estado `Preparing(archivos, bytes)`. `ZipArchiveWriter` escribe el ZIP con escrituras posicionales: parchea cada cabecera local al terminar la entrada (sin *data descriptors*), guarda sin comprimir los formatos ya comprimidos y usa ZIP64 solo donde hace falta. Un reintento rebobina a la entrada en curso; si deja bytes tras el nuevo final, ceros delante del directorio central los tapan. Los elementos ilegibles se omiten y se cuentan en `SavedLocally.skippedEntries`. |
 | Subidas | Escritura en `.nombre.portus-part`, reanudación desde `stat` − 256 KB, publicación con `posix-rename` (o borrar + renombrar), nombres únicos `nombre (1).ext` y limpieza del temporal al cancelar. |
-| `SessionCoordinator` | Reconexión *single-flight* por servidor. `withConnectedSession` nunca reconecta (para miniaturas y limpieza). Un `disconnect` explícito cancela las transferencias de ese servidor. Una sesión abierta que no se puede reconectar (o la de la conexión al abrir, si el servidor se había usado antes) queda `Lost`, no `Failed`, y `connectionLosses` lo anuncia una vez por corte. `checkSessions` busca sesiones muertas: al volver la app con una petición de 10 s como máximo (en un *scope* aparte, porque JSch puede bloquear el hilo más de un minuto con el enlace muerto) y cada 15 s en pantalla mirando solo `isAlive`. |
+| `SessionCoordinator` | Reconexión *single-flight* por servidor. `withConnectedSession` nunca reconecta (para miniaturas y limpieza). Un `disconnect` explícito cancela las transferencias de ese servidor. Una sesión abierta que no se puede reconectar (o la que se recupera al entrar, si el servidor se había usado antes) queda `Lost`, no `Failed`, y `connectionLosses` lo anuncia una vez por corte. Es el único que escribe la *última sesión* (`LastSessionStore`): conectar la deja `OPEN` y la hace de ese servidor; `disconnect` (siempre a mano: tarjeta, pestaña o borrar el servidor) la deja `CLOSED_BY_USER`, y quedar `Lost` la deja `DROPPED`, ambos solo si es la de ese servidor. `sessionToResume` dice qué servidor recupera la app al entrar (al abrirse y cada vez que vuelve): el de la última sesión si está `OPEN` o `DROPPED`, existe y no está ya conectado. `checkSessions` busca sesiones muertas: al volver la app con una petición de 10 s como máximo (en un *scope* aparte, porque JSch puede bloquear el hilo más de un minuto con el enlace muerto) y cada 15 s en pantalla mirando solo `isAlive`. |
 | `TransferBackgroundBridge` | `PortusTransferService` (`:adapter-local-files`) mantiene vivo el proceso con notificación de progreso, velocidad y estado de espera/reintento. |
 
 Los estados (`Queued`, `Preparing`, `Running`, `Retrying`, `Paused`, `Completed`, `Failed`, `Cancelled`) se proyectan en `TransfersStore`. La UI solo pinta textos ya calculados: «38 MB/s», «~18 s», «reintento 2/8».
@@ -177,6 +189,15 @@ Los estados (`Queued`, `Preparing`, `Running`, `Retrying`, `Paused`, `Completed`
   * Ignora las actividades externas que la propia app lanza (prompt del sistema, abrir con…).
 
 ---
+
+## Glosario
+
+| Término | Significado |
+| --- | --- |
+| Sesión | La conexión SFTP abierta con un servidor (`ActiveSessionInfo`): `Connecting`, `Connected`, `Lost` (estaba abierta y no se pudo reconectar) o `Failed` (nunca llegó a abrirse). |
+| Última sesión | El último servidor al que te conectaste y cómo está su sesión (`LastSession`), guardado entre arranques. De sus dos últimos estados guarda el paso entre ellos: `OPEN` (desconectado → conectado), `CLOSED_BY_USER` (conectado → desconectado a mano) o `DROPPED` (conectado → desconectado sin el usuario). |
+| Entrar en la app | Que la app pase a primer plano, al abrirse o al volver a ella (`HostsIntent.AppEntered`): las sesiones abiertas deben responder y la última sesión vuelve sola si está `OPEN` o `DROPPED`. |
+| Recuperar (*resume*) | Reconectar la última sesión al entrar, sin cambiar de pantalla ni avisar; si falla, la sesión queda `Lost` y se anuncia una vez. |
 
 ## Estructura de carpetas y módulos Gradle (`sh.portus`)
 

@@ -322,11 +322,19 @@ class AndroidTransferBackgroundBridge(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
         }
+        val ff = task.folderFiles
+        val title = if (task.isFolderUpload) "Carpeta subida" else "Subida completada"
+        val label = if (task.isFolderUpload) {
+            val count = if (ff != null && ff.done > 0) " (${countEs(ff.done, "archivo", "archivos")})" else ""
+            "${remotePath.name}/$count"
+        } else {
+            remotePath.name
+        }
         val notification = NotificationCompat.Builder(appContext, PortusTransferService.CHANNEL_DONE)
             .setColor(ContextCompat.getColor(appContext, R.color.portus_notification_accent))
             .setSmallIcon(R.drawable.ic_portus_notif_done)
-            .setContentTitle("Subida completada")
-            .setContentText("${remotePath.name} → ${task.hostName}:${remotePath.parent().value}")
+            .setContentTitle(title)
+            .setContentText("$label → ${task.hostName}:${remotePath.parent().value}")
             .setAutoCancel(true)
             .setContentIntent(contentPi)
             .build()
@@ -338,7 +346,12 @@ class AndroidTransferBackgroundBridge(
         PortusTransferService.ensureChannels(appContext)
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
-        val reason = failureReason(error)
+        val ff = task.folderFiles
+        val reason = if (task.isFolderUpload && ff != null && ff.failed > 0 && ff.done > 0) {
+            "${ff.done} de ${ff.found} archivos subidos · ${countEs(ff.failed, "falló", "fallaron")}"
+        } else {
+            failureReason(error)
+        }
 
         val verb = when (task.purpose) {
             TransferPurpose.UPLOAD -> "No se pudo subir"
@@ -359,7 +372,7 @@ class AndroidTransferBackgroundBridge(
     private fun buildSummary(activeTasks: List<TransferTask>): PortusTransferService.OngoingSummary {
         val running = activeTasks.filter { it.state is TransferState.Running }
         val waiting = activeTasks.filter { it.state is TransferState.Retrying }
-        val measured = activeTasks.filter { it.bytesTotal > 0L }
+        val measured = activeTasks.filter { it.hasKnownTotal }
         val totalDone = measured.sumOf { it.bytesDone }
         val totalKnown = measured.sumOf { it.bytesTotal }
         val totalSpeed = running.sumOf { (it.state as TransferState.Running).bytesPerSecond }
@@ -379,6 +392,36 @@ class AndroidTransferBackgroundBridge(
                 single.purpose == TransferPurpose.OPEN_PREVIEW -> "Abriendo"
                 single.purpose == TransferPurpose.UPLOAD -> "Subiendo"
                 else -> "Descargando"
+            }
+            val ff = single.folderFiles
+            if (single.isFolderUpload && ff != null) {
+                val content = when {
+                    state is TransferState.Retrying -> retryText(state)
+                    state is TransferState.Queued -> "En cola…"
+                    ff.listed -> {
+                        val base = "${ff.done} de ${countEs(ff.found, "archivo", "archivos")}"
+                        if (totalKnown > 0L) {
+                            "$base · ${ByteSizeFormatter.format(totalDone)} / ${ByteSizeFormatter.format(totalKnown)} ($pct%)$speedPart"
+                        } else {
+                            base
+                        }
+                    }
+                    ff.found == 0 -> "Buscando archivos…"
+                    else -> {
+                        val base = "${ff.done} de ${ff.found}+ archivos"
+                        if (single.bytesDone > 0L) "$base · ${ByteSizeFormatter.format(single.bytesDone)}$speedPart" else base
+                    }
+                }
+                return PortusTransferService.OngoingSummary(
+                    title = "$verb ${single.fileName}/",
+                    content = content,
+                    progressPercent = pct,
+                    indeterminate = indeterminate,
+                    activeCount = 1,
+                    isPreviewOnly = isPreviewOnly,
+                    isUploadOnly = isUploadOnly,
+                    isWaitingOnly = isWaitingOnly,
+                )
             }
             val content = when {
                 state is TransferState.Preparing -> if (state.itemsFound == 0) {

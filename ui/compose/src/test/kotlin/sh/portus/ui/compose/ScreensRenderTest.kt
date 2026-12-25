@@ -159,7 +159,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.onNodeWithText("srv").assertIsDisplayed()
@@ -178,7 +177,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = { transfersIntents += it },
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.onNodeWithContentDescription("Más acciones").performClick()
@@ -186,6 +184,78 @@ class ScreensRenderTest {
         compose.onNodeWithText("Descargas").assertIsDisplayed().performClick()
         compose.mainClock.advanceTimeBy(300)
         assertEquals(listOf<TransfersIntent>(TransfersIntent.OpenSheet), transfersIntents)
+    }
+
+    @Test
+    fun theExplorerMenuLeavesCreatingAndUploadingToThePlusBar() {
+        render("browser-more-menu-no-create") {
+            BrowserScreen(
+                state = sampleBrowser(columns = 1),
+                transfers = TransfersState(),
+                onIntent = {},
+                onTransfersIntent = {},
+                onGoToHosts = {},
+            )
+        }
+        compose.onNodeWithContentDescription("Más acciones").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Accesos rápidos").assertIsDisplayed()
+        compose.onNodeWithText("Nueva carpeta").assertDoesNotExist()
+        compose.onNodeWithText("Subir archivos").assertDoesNotExist()
+    }
+
+    @Test
+    fun whatIsOnTheClipboardWaitsBehindPegarNotInABannerAtTheTop() {
+        val folder = sampleBrowser(columns = 1)
+        render("browser-clipboard-no-banner") {
+            BrowserScreen(
+                state = folder.copy(
+                    clipboard = sh.portus.presentation.browser.ClipboardUi(
+                        sourceHostId = folder.activeHostId!!,
+                        paths = listOf("/srv/app.log"),
+                        mode = sh.portus.presentation.browser.ClipboardMode.COPY,
+                    ),
+                ),
+                transfers = TransfersState(),
+                onIntent = {},
+                onTransfersIntent = {},
+                onGoToHosts = {},
+            )
+        }
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("1 elemento para copiar aquí").assertDoesNotExist()
+    }
+
+    private fun pressBackWithTheBarOpen(canNavigateBack: Boolean): List<sh.portus.presentation.browser.BrowserIntent> {
+        val intents = mutableListOf<sh.portus.presentation.browser.BrowserIntent>()
+        render("browser-add-bar-back") {
+            BrowserScreen(
+                state = sampleBrowser(columns = 1).copy(addBarOpen = true, canNavigateBack = canNavigateBack),
+                transfers = TransfersState(),
+                onIntent = { intents += it },
+                onTransfersIntent = {},
+                onGoToHosts = {},
+            )
+        }
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        return intents
+    }
+
+    @Test
+    fun backClosesThePlusBarBeforeLeavingTheFolder() {
+        assertEquals(
+            listOf<sh.portus.presentation.browser.BrowserIntent>(sh.portus.presentation.browser.BrowserIntent.CloseAddBar),
+            pressBackWithTheBarOpen(canNavigateBack = true),
+        )
+    }
+
+    @Test
+    fun backClosesThePlusBarEvenAtTheTopFolder() {
+        assertEquals(
+            listOf<sh.portus.presentation.browser.BrowserIntent>(sh.portus.presentation.browser.BrowserIntent.CloseAddBar),
+            pressBackWithTheBarOpen(canNavigateBack = false),
+        )
     }
 
     @Test
@@ -206,7 +276,6 @@ class ScreensRenderTest {
                 onIntent = { intents += it },
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.onNodeWithContentDescription("Carpeta superior").assertIsDisplayed().assertIsEnabled().performClick()
@@ -228,7 +297,6 @@ class ScreensRenderTest {
                 onIntent = { intents += it },
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.onNodeWithContentDescription("Carpeta superior").assertIsDisplayed().assertIsNotEnabled().performClick()
@@ -245,7 +313,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.onNodeWithText("srv").assertIsDisplayed()
@@ -270,7 +337,6 @@ class ScreensRenderTest {
                     onIntent = {},
                     onTransfersIntent = {},
                     onGoToHosts = {},
-                    onPickFilesToUpload = {},
                 )
                 PortusBottomFade(height = 132.dp, modifier = Modifier.align(Alignment.BottomCenter))
                 PortusDockCapsule(
@@ -318,7 +384,6 @@ class ScreensRenderTest {
                     onIntent = {},
                     onTransfersIntent = {},
                     onGoToHosts = {},
-                    onPickFilesToUpload = {},
                 )
                 PortusBottomFade(height = DockClearance + 16.dp, modifier = Modifier.align(Alignment.BottomCenter))
                 PortusDockCapsule(
@@ -354,7 +419,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.onNodeWithText("docker-compose.yml").assertExists()
@@ -430,7 +494,6 @@ class ScreensRenderTest {
                         onIntent = {},
                         onTransfersIntent = {},
                         onGoToHosts = {},
-                        onPickFilesToUpload = {},
                     )
                 }
             }
@@ -481,7 +544,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         // kebab-case breaks after the hyphen, snake_case after an underscore, PascalCase before a capital.
@@ -537,7 +599,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.waitUntil(timeoutMillis = 5_000) {
@@ -770,7 +831,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         val reference = heightOf("conf.d/")
@@ -794,7 +854,6 @@ class ScreensRenderTest {
                     onIntent = {},
                     onTransfersIntent = {},
                     onGoToHosts = {},
-                    onPickFilesToUpload = {},
                 )
             }
         }
@@ -826,7 +885,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         val list = compose.onNode(hasScrollToIndexAction())
@@ -851,7 +909,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(4)
@@ -876,7 +933,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         // Only the selection counter reads "01": no cell carries an index.
@@ -898,7 +954,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.onAllNodesWithText("01").assertCountEquals(0)
@@ -914,7 +969,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.onNodeWithText("6 COL").assertExists()
@@ -940,7 +994,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         // "01" is both the selection counter and the first cell's index.
@@ -1298,6 +1351,34 @@ class ScreensRenderTest {
     }
 
     @Test
+    fun lastHostTheUserDisconnectedOffersToReconnectWithoutAWarning() {
+        val intents = mutableListOf<HostsIntent>()
+        render("hosts-closed") {
+            HostsScreen(
+                state = HostsState(
+                    hosts = listOf(
+                        HostCardUi(
+                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@feroxmain.duckdns.org:2222",
+                            username = "ferox", accentKey = "emerald", usesSshKey = false, status = HostCardStatus.Closed,
+                            initialPath = "~/portus", bookmarks = emptyList(),
+                            lastConnectedAtEpochMillis = System.currentTimeMillis() - 600_000L,
+                        ),
+                    ),
+                    activeSessionCount = 0,
+                    isLoading = false,
+                ),
+                onIntent = { intents += it },
+            )
+        }
+        compose.onNodeWithText("SIN CONEXIÓN").assertIsDisplayed()
+        compose.onNodeWithText("CONEXIÓN PERDIDA").assertDoesNotExist()
+        compose.onNodeWithText("RECONECTAR").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Reconectar a PC").assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        assertEquals(listOf<Any>(HostsIntent.Connect("1")), intents.toList())
+    }
+
+    @Test
     fun explorerWithoutItsConnectionListsNothingAndOffersToReconnect() {
         val intents = mutableListOf<sh.portus.presentation.browser.BrowserIntent>()
         render("browser-lost") {
@@ -1313,7 +1394,6 @@ class ScreensRenderTest {
                 onIntent = { intents += it },
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.onNodeWithText("CONEXIÓN PERDIDA").assertIsDisplayed()
@@ -1357,7 +1437,7 @@ class ScreensRenderTest {
     private fun renderToasts(style: PortusThemeStyle) {
         val messages = listOf(
             UiMessage.FolderCreated("backups"),
-            UiMessage.TransfersQueued(3, "Descargas/Portus"),
+            UiMessage.TransfersFinished(isUpload = true, done = 3, failed = 0, destination = "/srv/fotos"),
             UiMessage.UploadsSkipped(2),
             UiMessage.ConnectionError(ErrorKind.UNREACHABLE, "10.8.0.5"),
             UiMessage.Renamed("nginx.conf", "nginx.conf.bak"),

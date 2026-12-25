@@ -5,13 +5,16 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flow
 import sh.portus.domain.model.Bookmark
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.HostProfile
 import sh.portus.domain.model.HostWithBookmarks
 import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.LastSession
 import sh.portus.domain.model.LocalFileRef
+import sh.portus.domain.model.LocalFolderEntry
 import sh.portus.domain.model.LocalSourceInfo
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.FailureReason
@@ -40,6 +43,14 @@ interface KnownHostRepository {
     suspend fun find(host: String, port: Int): KnownHost?
     suspend fun trust(knownHost: KnownHost)
     suspend fun revoke(host: String, port: Int)
+}
+
+/** Keeps the [LastSession] between launches; absent until a first connection. */
+interface LastSessionStore {
+    fun observe(): Flow<LastSession?>
+
+    /** Replaces the record with what [transform] makes of it, in one step. */
+    suspend fun update(transform: (LastSession?) -> LastSession?)
 }
 
 interface PreferencesRepository {
@@ -109,12 +120,24 @@ interface LocalSourceGateway {
      * after the granting Activity is gone (URI grants are checked only when opening).
      */
     suspend fun open(ref: String): DomainResult<UploadSource, SftpError>
+
+    /** The picked folder [folderRef]'s own name; null when it can not be read. */
+    suspend fun folderName(folderRef: String): String?
+
+    /**
+     * Walks the picked folder [folderRef] breadth first and hands out each subfolder and file as
+     * soon as it is found, so a big folder can start going up before the walk ends. Fails with an
+     * [java.io.IOException] when the folder, or one inside it, can no longer be read.
+     */
+    fun walkFolder(folderRef: String): Flow<LocalFolderEntry>
 }
 
 object NoLocalSourceGateway : LocalSourceGateway {
     override suspend fun describe(refs: List<String>): List<LocalSourceInfo> = emptyList()
     override suspend fun open(ref: String): DomainResult<UploadSource, SftpError> =
         DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
+    override suspend fun folderName(folderRef: String): String? = null
+    override fun walkFolder(folderRef: String): Flow<LocalFolderEntry> = flow { throw java.io.IOException("No folders here") }
 }
 
 data class NetworkStatus(

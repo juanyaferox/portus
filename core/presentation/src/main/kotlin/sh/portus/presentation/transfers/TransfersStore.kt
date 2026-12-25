@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import sh.portus.domain.model.ConflictPolicy
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FolderFiles
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.RetryReason
@@ -53,6 +54,9 @@ class TransfersStore(
 
     private var pendingPlan: UploadPlan? = null
 
+    /** Uploads are told once, when they are up (or failed): never when they are queued. */
+    private val batches = TransferBatches(transfers.tasks, scope)
+
     init {
         scope.launch {
             transfers.tasks.collect { project(it) }
@@ -80,6 +84,7 @@ class TransfersStore(
             is TransfersIntent.Dismiss -> transfers.dismissTransfer(TransferId(intent.transferId))
 
             is TransfersIntent.UploadFiles -> planAndUpload(intent.hostId, intent.destinationPath, intent.refs)
+            is TransfersIntent.UploadFolder -> uploadFolder(intent.hostId, intent.destinationPath, intent.folderRef)
             is TransfersIntent.StageSharedFiles -> stageSharedFiles(intent.refs)
             is TransfersIntent.UploadStagedHere -> {
                 val pending = _state.value.pendingShare ?: return
@@ -114,6 +119,22 @@ class TransfersStore(
                 )
             }
             emit(UiMessage.SharedFilesReady(sources.size))
+        }
+    }
+
+    /** Walking a big folder takes a moment: it shows as preparing, like a share being planned. */
+    private fun uploadFolder(hostId: String, destinationPath: String, folderRef: String) {
+        _state.update { it.copy(isPlanningUpload = true) }
+        scope.launch {
+            val started = transfers.uploadFolder(HostId(hostId), RemotePath.of(destinationPath), folderRef)
+            _state.update { it.copy(isPlanningUpload = false) }
+            when (started) {
+                is DomainResult.Failure -> emit(started.error.toUiMessage())
+                is DomainResult.Success -> {
+                    val name = started.value.remoteFolder.name
+                    batches.followUploads(listOf(started.value.transfer), destination = destinationPath, folderName = name, say = ::emit)
+                }
+            }
         }
     }
 
@@ -167,10 +188,13 @@ class TransfersStore(
         when (val res = transfers.enqueueUploads(plan, policy)) {
             is DomainResult.Failure -> emit(res.error.toUiMessage())
             is DomainResult.Success -> {
-                if (res.value > 0) emit(UiMessage.UploadsQueued(res.value, plan.destinationDir.value))
                 val skipped = if (policy == ConflictPolicy.SKIP) plan.conflicts.size else 0
-                if (skipped > 0) emit(UiMessage.UploadsSkipped(skipped))
-                if (res.value == 0 && skipped == 0) emit(UiMessage.NothingSelectedToUpload)
+                when {
+                    // The skipped ones are told with those that arrive.
+                    res.value.isNotEmpty() -> batches.followUploads(res.value, plan.destinationDir.value, skipped = skipped, say = ::emit)
+                    skipped > 0 -> emit(UiMessage.UploadsSkipped(skipped))
+                    else -> emit(UiMessage.NothingSelectedToUpload)
+                }
             }
         }
     }
@@ -179,7 +203,7 @@ class TransfersStore(
         val items = tasks.map { it.toUi() }
         val active = tasks.filter { it.isActive }
         val running = active.mapNotNull { it.state as? TransferState.Running }
-        val measured = active.filter { it.bytesTotal > 0L }
+        val measured = active.filter { it.hasKnownTotal }
         val done = measured.sumOf { it.bytesDone }
         val total = measured.sumOf { it.bytesTotal }
         val speed = running.sumOf { it.bytesPerSecond }
@@ -209,7 +233,13 @@ class TransfersStore(
                     else -> "Descargando"
                 }
                 val retrying = (single.state as? TransferState.Retrying)?.let { " · reintentando" } ?: ""
-                "$verb ${single.fileName}$pctText$speedText$retrying"
+                val ff = single.folderFiles
+                if (single.isFolderUpload && ff != null) {
+                    val countPart = if (ff.found > 0) " · ${ff.done}/${ff.found}${if (ff.listed) "" else "+"}" else ""
+                    "$verb ${single.fileName}/$countPart$pctText$speedText$retrying"
+                } else {
+                    "$verb ${single.fileName}$pctText$speedText$retrying"
+                }
             }
             else -> {
                 val uploads = active.count { it.purpose == TransferPurpose.UPLOAD }
@@ -265,17 +295,18 @@ class TransfersStore(
         if (focus.isEmpty()) {
             return TransferTelemetry(null, null, null, null, null)
         }
-        val focusMeasured = focus.filter { it.bytesTotal > 0L }
+        val focusMeasured = focus.filter { it.hasKnownTotal }
         val focusDone = if (active.isNotEmpty()) done else focusMeasured.sumOf { it.bytesDone }
         val focusTotal = if (active.isNotEmpty()) total else focusMeasured.sumOf { it.bytesTotal }
+        val unmeasuredDone = if (focusTotal <= 0L) focus.sumOf { it.bytesDone } else 0L
         return TransferTelemetry(
             heroTitle = buildHeroTitle(focus, active.isEmpty(), waitingForNetwork),
             speedLabel = if (speed > 0L) formatSpeed(speed) else null,
-            etaLabel = formatEtaClock(focusTotal - focusDone, speed),
-            transferredLabel = if (focusTotal > 0L) {
-                "${ByteSizeFormatter.format(focusDone)} / ${ByteSizeFormatter.format(focusTotal)}"
-            } else {
-                null
+            etaLabel = if (focusTotal > 0L) formatEtaClock(focusTotal - focusDone, speed) else null,
+            transferredLabel = when {
+                focusTotal > 0L -> "${ByteSizeFormatter.format(focusDone)} / ${ByteSizeFormatter.format(focusTotal)}"
+                unmeasuredDone > 0L -> ByteSizeFormatter.format(unmeasuredDone)
+                else -> null
             },
             destinationLabel = buildDestinationLabel(focus),
         )
@@ -333,35 +364,39 @@ class TransfersStore(
             TransferPurpose.OPEN_PREVIEW -> "$hostName · caché temporal"
             TransferPurpose.UPLOAD -> "→ $hostName:${remotePath.parent().value}"
         }
-        val detail = when (val s = state) {
-            TransferState.Queued -> "En cola…"
-            is TransferState.Preparing -> preparingText(s)
-            is TransferState.Running -> progressText(s.bytesTransferred, s.totalBytes, s.bytesPerSecond)
-            is TransferState.Retrying -> {
-                val reason = when (s.reason) {
-                    RetryReason.WAITING_FOR_NETWORK -> "Sin red · se reanudará al volver la conexión"
-                    RetryReason.SERVER_UNREACHABLE -> "Servidor inaccesible · reintento ${s.attempt}/${s.maxAttempts}"
-                    RetryReason.CONNECTION_LOST -> "Conexión perdida · reintento ${s.attempt}/${s.maxAttempts}"
+        val detail = if (isFolderUpload) {
+            folderUploadDetailText(state, folderFiles ?: FolderFiles())
+        } else {
+            when (val s = state) {
+                TransferState.Queued -> "En cola…"
+                is TransferState.Preparing -> preparingText(s)
+                is TransferState.Running -> progressText(s.bytesTransferred, s.totalBytes, s.bytesPerSecond)
+                is TransferState.Retrying -> {
+                    val reason = when (s.reason) {
+                        RetryReason.WAITING_FOR_NETWORK -> "Sin red · se reanudará al volver la conexión"
+                        RetryReason.SERVER_UNREACHABLE -> "Servidor inaccesible · reintento ${s.attempt}/${s.maxAttempts}"
+                        RetryReason.CONNECTION_LOST -> "Conexión perdida · reintento ${s.attempt}/${s.maxAttempts}"
+                    }
+                    if (s.totalBytes > 0L) "$reason · ${percentOf(s.bytesTransferred, s.totalBytes)}%" else reason
                 }
-                if (s.totalBytes > 0L) "$reason · ${percentOf(s.bytesTransferred, s.totalBytes)}%" else reason
-            }
-            is TransferState.Paused -> if (s.totalBytes > 0L) {
-                "En pausa · ${ByteSizeFormatter.format(s.bytesTransferred)} / ${ByteSizeFormatter.format(s.totalBytes)}"
-            } else {
-                "En pausa"
-            }
-            is TransferState.Completed -> when (val outcome = s.outcome) {
-                is TransferOutcome.SavedLocally -> {
-                    val size = ByteSizeFormatter.format(outcome.localFile.sizeBytes)
-                    if (purpose == TransferPurpose.OPEN_PREVIEW) "Caché temporal · $size" else "Guardado · $size"
+                is TransferState.Paused -> if (s.totalBytes > 0L) {
+                    "En pausa · ${ByteSizeFormatter.format(s.bytesTransferred)} / ${ByteSizeFormatter.format(s.totalBytes)}"
+                } else {
+                    "En pausa"
                 }
-                is TransferOutcome.Uploaded -> {
-                    val renamed = if (outcome.remotePath.name != fileName) " como ${outcome.remotePath.name}" else ""
-                    "Subido$renamed · ${ByteSizeFormatter.format(outcome.sizeBytes)}"
+                is TransferState.Completed -> when (val outcome = s.outcome) {
+                    is TransferOutcome.SavedLocally -> {
+                        val size = ByteSizeFormatter.format(outcome.localFile.sizeBytes)
+                        if (purpose == TransferPurpose.OPEN_PREVIEW) "Caché temporal · $size" else "Guardado · $size"
+                    }
+                    is TransferOutcome.Uploaded -> {
+                        val renamed = if (outcome.remotePath.name != fileName) " como ${outcome.remotePath.name}" else ""
+                        "Subido$renamed · ${ByteSizeFormatter.format(outcome.sizeBytes)}"
+                    }
                 }
+                is TransferState.Failed -> s.error.toShortSpanish()
+                TransferState.Cancelled -> "Cancelado"
             }
-            is TransferState.Failed -> s.error.toShortSpanish()
-            TransferState.Cancelled -> "Cancelado"
         }
         val activeOrPaused = status == TransferStatusUi.QUEUED || status == TransferStatusUi.PREPARING ||
             status == TransferStatusUi.RUNNING || status == TransferStatusUi.RETRYING || status == TransferStatusUi.PAUSED
@@ -375,12 +410,59 @@ class TransfersStore(
             progressFraction = progressFraction,
             detailText = detail,
             skippedNote = skippedNote(),
+            isFolder = isFolderUpload,
             canPause = purpose != TransferPurpose.OPEN_PREVIEW &&
                 (status == TransferStatusUi.QUEUED || status == TransferStatusUi.RUNNING || status == TransferStatusUi.RETRYING),
             canResume = status == TransferStatusUi.PAUSED,
             canRetry = status == TransferStatusUi.FAILED || status == TransferStatusUi.CANCELLED,
             canCancel = activeOrPaused,
         )
+    }
+
+    private fun folderUploadDetailText(state: TransferState, ff: FolderFiles): String = when (state) {
+        TransferState.Queued -> "En cola…"
+        is TransferState.Preparing -> "Buscando archivos…"
+        is TransferState.Running -> {
+            val filesPart = when {
+                ff.found == 0 && !ff.listed -> "Buscando archivos…"
+                ff.listed -> "${ff.done} de ${countLabel(ff.found, "archivo", "archivos")}"
+                else -> "${ff.done} de ${ff.found}+ archivos"
+            }
+            val sizePart = when {
+                ff.listed && state.totalBytes > 0L ->
+                    " · ${ByteSizeFormatter.format(state.bytesTransferred)} / ${ByteSizeFormatter.format(state.totalBytes)}"
+                state.bytesTransferred > 0L -> " · ${ByteSizeFormatter.format(state.bytesTransferred)}"
+                else -> ""
+            }
+            "$filesPart$sizePart"
+        }
+        is TransferState.Retrying -> {
+            val reason = when (state.reason) {
+                RetryReason.WAITING_FOR_NETWORK -> "Sin red · se reanudará al volver la conexión"
+                RetryReason.SERVER_UNREACHABLE -> "Servidor inaccesible · reintento ${state.attempt}/${state.maxAttempts}"
+                RetryReason.CONNECTION_LOST -> "Conexión perdida · reintento ${state.attempt}/${state.maxAttempts}"
+            }
+            if (ff.found > 0) "$reason · ${ff.done}/${ff.found}${if (ff.listed) "" else "+"}" else reason
+        }
+        is TransferState.Paused -> when {
+            ff.listed && ff.found > 0 -> "En pausa · ${ff.done} de ${countLabel(ff.found, "archivo", "archivos")}"
+            ff.done > 0 -> "En pausa · ${countLabel(ff.done, "archivo", "archivos")}"
+            else -> "En pausa"
+        }
+        is TransferState.Completed -> {
+            val size = (state.outcome as? TransferOutcome.Uploaded)?.sizeBytes ?: 0L
+            if (ff.done == 0) {
+                "Carpeta vacía creada"
+            } else {
+                "${countLabel(ff.done, "archivo", "archivos")} · ${ByteSizeFormatter.format(size)}"
+            }
+        }
+        is TransferState.Failed -> if (ff.failed > 0 && ff.done > 0) {
+            "${ff.done} de ${ff.found} archivos · ${countLabel(ff.failed, "falló", "fallaron")} · ${state.error.toShortSpanish()}"
+        } else {
+            state.error.toShortSpanish()
+        }
+        TransferState.Cancelled -> if (ff.done > 0) "Cancelado · ${countLabel(ff.done, "archivo subido", "archivos subidos")}" else "Cancelado"
     }
 
     /** Under a finished archive that had to leave unreadable files or folders out. */

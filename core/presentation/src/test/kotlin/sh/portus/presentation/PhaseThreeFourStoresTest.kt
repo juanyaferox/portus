@@ -19,6 +19,7 @@ import sh.portus.domain.contract.FakeBookmarkRepository
 import sh.portus.domain.contract.FakeClock
 import sh.portus.domain.contract.FakeHostRepository
 import sh.portus.domain.contract.FakeKnownHostRepository
+import sh.portus.domain.contract.FakeLastSessionStore
 import sh.portus.domain.contract.FakeLocalFileGateway
 import sh.portus.domain.contract.FakeLocalSourceGateway
 import sh.portus.domain.contract.FakePreferencesRepository
@@ -56,6 +57,7 @@ import sh.portus.presentation.common.AccentVariant
 import sh.portus.presentation.common.DensityVariant
 import sh.portus.presentation.common.ThemeVariant
 import sh.portus.presentation.common.ThumbnailPolicy
+import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.lock.LockIntent
 import sh.portus.presentation.lock.LockStore
@@ -95,7 +97,7 @@ class PhaseThreeFourStoresTest {
             expectedPassword = "pw",
             sessionFactory = { FakeSftpSession(homePath = RemotePath.of("/srv"), fs = fs) },
         )
-        val coordinator = SessionCoordinator(engine, hosts, knownHosts, vault, clock, TestDispatcherProvider(dispatcher))
+        val coordinator = SessionCoordinator(engine, hosts, knownHosts, vault, clock, TestDispatcherProvider(dispatcher), FakeLastSessionStore())
         val manageHosts = ManageHostsService(hosts, bookmarks, vault, coordinator, SequentialIdGenerator())
         val manageSessions = ManageSessionsService(coordinator)
         val transfers = TransferRemoteFileService(
@@ -119,7 +121,7 @@ class PhaseThreeFourStoresTest {
             scope = scope,
         )
         val browser = BrowserStore(
-            manageSessions, manageHosts, BrowseRemoteService(coordinator), MutateRemoteNodeService(coordinator),
+            manageSessions, manageHosts, BrowseRemoteService(coordinator), MutateRemoteNodeService(coordinator, hosts),
             transfers, managePrefs, scope, thumbnails,
         )
         val transfersStore = TransfersStore(transfers, managePrefs, scope)
@@ -130,6 +132,9 @@ class PhaseThreeFourStoresTest {
         val browserEffects = mutableListOf<BrowserEffect>()
         val transferEffects = mutableListOf<TransfersEffect>()
         val viewerEffects = mutableListOf<ViewerEffect>()
+
+        fun transferMessages() = transferEffects.mapNotNull { (it as? TransfersEffect.ShowMessage)?.message }
+        fun browserMessages() = browserEffects.mapNotNull { (it as? BrowserEffect.ShowMessage)?.message }
 
         init {
             fs.nodes[RemotePath.of("/srv/conf.d")] = FakeSftpSession.dirNode(RemotePath.of("/srv/conf.d"))
@@ -200,6 +205,30 @@ class PhaseThreeFourStoresTest {
 
             h.viewer.dispatch(ViewerIntent.Close)
             assertNull(h.viewer.state.value.content)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `downloading from the viewer says so once the file is in Downloads`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.fs.putFile(RemotePath.of("/srv/notes.txt"), "hola".toByteArray())
+            h.viewer.dispatch(ViewerIntent.OpenText(hostId, "/srv/notes.txt", "notes.txt", 4))
+            h.scope.advanceUntilIdle()
+            h.viewerEffects.clear()
+
+            h.viewer.dispatch(ViewerIntent.Download)
+            h.scope.advanceUntilIdle()
+
+            assertEquals(
+                listOf<UiMessage>(
+                    UiMessage.TransfersFinished(isUpload = false, done = 1, failed = 0, destination = h.transfers.downloadsDisplayLabel, name = "notes.txt"),
+                ),
+                h.viewerEffects.mapNotNull { (it as? ViewerEffect.ShowMessage)?.message },
+            )
         } finally {
             h.close()
         }
@@ -294,15 +323,98 @@ class PhaseThreeFourStoresTest {
             assertEquals(2, conflict.totalCount)
             assertTrue(h.fs.contents[RemotePath.of("/srv/new.txt")] == null, "nothing is uploaded before the user decides")
 
+            // Held half way: nothing is said while they go up.
+            val gate = Channel<Unit>(Channel.UNLIMITED)
+            var held = true
+            h.fs.chunkGate = { path, _ ->
+                if (held && path.name.startsWith(".new.txt")) {
+                    gate.receive()
+                    held = false
+                }
+            }
             h.transfersStore.dispatch(TransfersIntent.ResolveConflicts(ConflictChoice.REPLACE))
             h.scope.advanceUntilIdle()
+            assertEquals(emptyList<UiMessage>(), h.transferMessages(), "nothing said when they are queued")
 
+            gate.send(Unit)
+            h.scope.advanceUntilIdle()
             assertNull(h.transfersStore.state.value.uploadConflict)
             assertArrayEquals("server { listen 443; }".toByteArray(), h.fs.contents[RemotePath.of("/srv/nginx.conf")])
             assertArrayEquals("hello".toByteArray(), h.fs.contents[RemotePath.of("/srv/new.txt")])
             assertTrue(h.browser.state.value.items.any { it.fullName == "new.txt" }, "listing refreshes after uploads")
-            assertTrue(h.transferEffects.any { (it as? TransfersEffect.ShowMessage)?.message == UiMessage.UploadsQueued(2, "/srv") })
+            assertEquals(
+                listOf<UiMessage>(UiMessage.TransfersFinished(isUpload = true, done = 2, failed = 0, destination = "/srv")),
+                h.transferMessages(),
+                "one notice, once both arrived",
+            )
             assertEquals(2, h.transfersStore.state.value.items.count { it.status == TransferStatusUi.COMPLETED && it.isUpload })
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a phone folder is uploaded whole into the open folder and the explorer shows it`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.sources.addFolder("tree:fotos", "fotos", mapOf("a.jpg" to ByteArray(30) { 1 }, "2026/b.jpg" to ByteArray(40) { 2 }))
+
+            h.transfersStore.dispatch(TransfersIntent.UploadFolder(hostId, "/srv", "tree:fotos"))
+            assertTrue(h.transfersStore.state.value.isPlanningUpload, "walking the folder shows as preparing")
+            h.scope.advanceUntilIdle()
+
+            assertFalse(h.transfersStore.state.value.isPlanningUpload)
+            assertEquals(
+                listOf<UiMessage>(
+                    UiMessage.TransfersFinished(isUpload = true, done = 2, failed = 0, destination = "/srv", name = "fotos", isFolder = true),
+                ),
+                h.transferMessages(),
+                "one notice for the whole folder, when it is up",
+            )
+            assertArrayEquals(ByteArray(40) { 2 }, h.fs.contents[RemotePath.of("/srv/fotos/2026/b.jpg")])
+            val uploaded = h.transfersStore.state.value.items.single()
+            assertEquals(TransferStatusUi.COMPLETED, uploaded.status)
+            assertTrue(uploaded.isUpload && uploaded.isFolder)
+            assertEquals("fotos", uploaded.fileName)
+            assertTrue(uploaded.detailText.contains("2 archivos"), uploaded.detailText)
+            assertTrue(h.browser.state.value.items.any { it.fullName == "fotos" && it.isDirectory }, "listing refreshes")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `an empty phone folder is just made, and says so`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.sources.addFolder("tree:vacia", "vacia", emptyMap(), emptyFolders = listOf("dentro"))
+
+            h.transfersStore.dispatch(TransfersIntent.UploadFolder(hostId, "/srv", "tree:vacia"))
+            h.scope.advanceUntilIdle()
+
+            assertTrue(h.transferEffects.any { (it as? TransfersEffect.ShowMessage)?.message == UiMessage.FolderCreated("vacia") }, "${h.transferEffects}")
+            assertTrue(h.fs.nodes.containsKey(RemotePath.of("/srv/vacia/dentro")))
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a phone folder that can not be read says so and uploads nothing`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+
+            h.transfersStore.dispatch(TransfersIntent.UploadFolder(hostId, "/srv", "tree:gone"))
+            h.scope.advanceUntilIdle()
+
+            assertTrue(
+                h.transferEffects.any { (it as? TransfersEffect.ShowMessage)?.message == UiMessage.ConnectionError(ErrorKind.LOCAL_FILE_UNREADABLE) },
+                "${h.transferEffects}",
+            )
+            assertTrue(h.transfersStore.state.value.items.isEmpty())
         } finally {
             h.close()
         }
@@ -391,6 +503,7 @@ class PhaseThreeFourStoresTest {
 
             h.browser.dispatch(BrowserIntent.DownloadPaths(listOf("/srv/conf.d")))
             h.scope.advanceUntilIdle()
+            assertEquals(emptyList<UiMessage>(), h.browserMessages(), "a light folder says nothing while it is zipped")
             val preparing = h.transfersStore.state.value.items.single()
             assertEquals("conf.d.zip", preparing.fileName)
             assertEquals(TransferStatusUi.PREPARING, preparing.status)
@@ -406,6 +519,12 @@ class PhaseThreeFourStoresTest {
             val zip = java.util.zip.ZipInputStream(h.localFiles.downloadedFiles.getValue("conf.d.zip").inputStream())
             val names = generateSequence { zip.nextEntry }.map { it.name }.toList()
             assertEquals(listOf("conf.d/", "conf.d/a.conf", "conf.d/sites/", "conf.d/sites/b.conf"), names)
+            assertEquals(
+                listOf<UiMessage>(
+                    UiMessage.TransfersFinished(isUpload = false, done = 1, failed = 0, destination = h.transfers.downloadsDisplayLabel, name = "conf.d.zip"),
+                ),
+                h.browserMessages(),
+            )
         } finally {
             h.close()
         }

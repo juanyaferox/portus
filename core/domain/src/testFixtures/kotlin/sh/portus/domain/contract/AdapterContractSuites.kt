@@ -15,8 +15,11 @@ import sh.portus.domain.model.HostId
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.HostProfile
 import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.LastSession
+import sh.portus.domain.model.LastSessionState
 import sh.portus.domain.model.LockGracePeriod
 import sh.portus.domain.model.PosixPermissions
+import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.ResolvedCredentials
 import sh.portus.domain.model.SftpError
@@ -31,6 +34,7 @@ import sh.portus.domain.port.outbound.HostKeyVerificationResult
 import sh.portus.domain.port.outbound.HostKeyVerifier
 import sh.portus.domain.port.outbound.HostRepository
 import sh.portus.domain.port.outbound.KnownHostRepository
+import sh.portus.domain.port.outbound.LastSessionStore
 import sh.portus.domain.port.outbound.PreferencesRepository
 import sh.portus.domain.port.outbound.SecretVault
 import sh.portus.domain.port.outbound.SftpEngine
@@ -120,6 +124,18 @@ object SftpEngineContractSuite {
                 "Expected permissions ${chmodTarget.toOctalString()}, got ${st.value.permissions.toOctalString()}"
             }
 
+            val emptyFile = writableRoot.resolve("tck-empty.txt")
+            contractCheck(session.createFile(emptyFile).isSuccess) { "createFile($emptyFile) failed" }
+            val made = session.stat(emptyFile)
+            contractCheck(made is DomainResult.Success && made.value is RemoteNode.File && made.value.sizeBytes == 0L) {
+                "createFile must leave an empty file, got $made"
+            }
+            val again = session.createFile(emptyFile)
+            contractCheck(again is DomainResult.Failure && again.error is SftpError.AlreadyExists) {
+                "createFile over an existing name must fail with AlreadyExists and leave it, got $again"
+            }
+            contractCheck(session.delete(emptyFile, recursive = false).isSuccess) { "delete($emptyFile) failed" }
+
             val copiedDir = writableRoot.resolve("tck-copy")
             contractCheck(session.copy(renamedDir, copiedDir).isSuccess) { "copy failed" }
             contractCheck(session.stat(copiedDir).isSuccess) { "Copied dir not found" }
@@ -163,6 +179,9 @@ object HostRepositoryContractSuite {
         contractCheck(hostRepository.getById(id)?.lastConnectedAtEpochMillis == 999_000L) {
             "updateLastConnected did not persist"
         }
+
+        hostRepository.upsert(hostRepository.getById(id)!!.copy(copyOnServer = true))
+        contractCheck(hostRepository.getById(id)?.copyOnServer == true) { "copyOnServer did not persist" }
 
         bookmarkRepository.delete("bm-1")
         hostRepository.delete(id)
@@ -239,6 +258,31 @@ object PreferencesRepositoryContractSuite {
         contractCheck(repo.observePreferences().first().thumbnailKinds.isEmpty()) {
             "Turning every kind of thumbnail off must persist as none, not fall back to the default"
         }
+    }
+}
+
+object LastSessionStoreContractSuite {
+    suspend fun verifyAll(store: LastSessionStore) {
+        contractCheck(store.observe().first() == null) { "A fresh store must have no last session" }
+
+        val nas = LastSession(HostId("host-nas"), LastSessionState.OPEN)
+        store.update { nas }
+        contractCheck(store.observe().first() == nas) { "update did not persist $nas" }
+
+        LastSessionState.entries.forEach { state ->
+            store.update { it?.copy(state = state) }
+            val stored = store.observe().first()
+            contractCheck(stored == nas.copy(state = state)) {
+                "update must hand over the stored record and keep $state, got $stored"
+            }
+        }
+
+        val vps = LastSession(HostId("host-vps"), LastSessionState.DROPPED)
+        store.update { vps }
+        contractCheck(store.observe().first() == vps) { "a new server replaces the old one" }
+
+        store.update { null }
+        contractCheck(store.observe().first() == null) { "update to null must clear it" }
     }
 }
 

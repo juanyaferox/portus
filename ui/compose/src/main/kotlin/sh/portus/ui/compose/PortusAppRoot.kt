@@ -9,70 +9,36 @@ import sh.portus.designsystem.compose.components.PortusSheet
 import androidx.compose.animation.EnterTransition
 import sh.portus.designsystem.compose.components.PortusMotion
 import sh.portus.designsystem.compose.components.PortusOverlay
-import sh.portus.designsystem.compose.components.PortusScreenSwitch
-import sh.portus.designsystem.compose.components.PortusDockKey
-import sh.portus.designsystem.compose.components.PortusDockCapsule
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.animation.togetherWith
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.scaleIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.ui.graphics.toArgb
 import android.graphics.drawable.ColorDrawable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalView
 import sh.portus.designsystem.compose.components.portusBackdrop
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -81,9 +47,9 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
 import sh.portus.designsystem.compose.components.PortusBottomFade
-import sh.portus.designsystem.compose.icons.PortusIcons
 import sh.portus.designsystem.compose.theme.PortusTheme
 import sh.portus.designsystem.compose.theme.PortusThemeStyle
 import sh.portus.designsystem.compose.theme.PortusThemeTokens
@@ -100,6 +66,8 @@ import sh.portus.presentation.transfers.TransfersEffect
 import sh.portus.presentation.transfers.TransfersIntent
 import sh.portus.presentation.viewer.ViewerEffect
 import sh.portus.presentation.viewer.ViewerIntent
+import sh.portus.ui.compose.browser.BrowserAddBar
+import sh.portus.ui.compose.browser.BrowserPasteSheet
 import sh.portus.ui.compose.browser.BrowserScreen
 import sh.portus.ui.compose.browser.BrowserSelectionActionBar
 import sh.portus.ui.compose.common.AuthResult
@@ -126,15 +94,6 @@ import sh.portus.ui.compose.viewmodel.ViewerViewModel
 /** How often, while the app is on screen, the open sessions' links are looked at. */
 private const val CONNECTION_WATCH_MILLIS = 15_000L
 
-private enum class PortusTab(
-    val label: String,
-    val icon: ImageVector,
-) {
-    HOSTS("Servidores", PortusIcons.Server),
-    BROWSER("Explorar", PortusIcons.FolderOutline),
-    SETTINGS("Ajustes", PortusIcons.Settings),
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PortusAppRoot(
@@ -160,7 +119,11 @@ fun PortusAppRoot(
     val systemDark = isSystemInDarkTheme()
     val themeStyle = settingsState.themeVariant.toDesignStyle(systemDark)
     val accent = settingsState.accent.toDesignAccent()
-    var activeTab by rememberSaveable { mutableStateOf(PortusTab.HOSTS) }
+    // The pager is where the shown screen lives; everything else moves it through goTo.
+    val pages = rememberTabPages()
+    val activeTab = pages.tab
+    val navScope = rememberCoroutineScope()
+    val goTo: (PortusTab) -> Unit = { tab -> navScope.launch { pages.show(tab) } }
     val lifecycleOwner = LocalLifecycleOwner.current
     val viewerScrollRequests = remember { MutableSharedFlow<Int>(extraBufferCapacity = 8) }
     val latestBrowser by rememberUpdatedState(browserState)
@@ -170,7 +133,7 @@ fun PortusAppRoot(
     // Before any screen is composed, so the screens' and the viewer's own back handlers win over it.
     val exitGuard = rememberExplorerHomeBack(
         onExplorer = activeTab == PortusTab.BROWSER,
-        onGoToExplorer = { activeTab = PortusTab.BROWSER },
+        onGoToExplorer = { goTo(PortusTab.BROWSER) },
         onExitArmed = { toasts.dismiss() },
     )
 
@@ -189,23 +152,12 @@ fun PortusAppRoot(
         }
     }
 
-    // --- Upload picker (system document picker, multi-select) ---
-    var uploadTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
-    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        val target = uploadTarget
-        uploadTarget = null
-        if (target != null && uris.isNotEmpty()) {
-            transfersViewModel.dispatch(TransfersIntent.UploadFiles(target.first, target.second, uris.map { it.toString() }))
-        }
-    }
-    val launchUploadPicker: () -> Unit = {
-        val host = browserState.activeHostId
-        if (host != null) {
-            uploadTarget = host to browserState.currentPath
-            lockViewModel.dispatch(LockIntent.ExpectExternalActivity)
-            runCatching { pickFiles.launch(arrayOf("*/*")) }
-        }
-    }
+    // --- The «+» bar's system pickers: files, or a whole folder ---
+    val uploadPickers = rememberUploadPickers(
+        beforeLeaving = { lockViewModel.dispatch(LockIntent.ExpectExternalActivity) },
+        onFiles = { host, folder, refs -> transfersViewModel.dispatch(TransfersIntent.UploadFiles(host, folder, refs)) },
+        onFolder = { host, folder, ref -> transfersViewModel.dispatch(TransfersIntent.UploadFolder(host, folder, ref)) },
+    )
 
     // --- App lock lifecycle ---
     val activity = LocalContext.current.findActivity()
@@ -261,18 +213,15 @@ fun PortusAppRoot(
         onDarkThemeChanged(themeStyle != PortusThemeStyle.LIGHT)
     }
 
-    LaunchedEffect(Unit) {
-        hostsViewModel.dispatch(HostsIntent.AutoConnectOnLaunch)
-    }
-
-    // The servers may go down while nobody looks: each time the app comes back they must answer,
-    // and while it is on screen what the links already know is looked at now and then (free).
+    // Each time the app comes to the front (the launch too) the open sessions must answer their
+    // servers and the last session comes back if it was left open or dropped. While it stays on
+    // screen, what the links already know is looked at now and then (free).
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            hostsViewModel.dispatch(HostsIntent.CheckConnections(roundTrip = true))
+            hostsViewModel.dispatch(HostsIntent.AppEntered)
             while (true) {
                 delay(CONNECTION_WATCH_MILLIS)
-                hostsViewModel.dispatch(HostsIntent.CheckConnections(roundTrip = false))
+                hostsViewModel.dispatch(HostsIntent.CheckConnections)
             }
         }
     }
@@ -282,7 +231,7 @@ fun PortusAppRoot(
             if (refs.isEmpty()) return@collect
             transfersViewModel.dispatch(TransfersIntent.StageSharedFiles(refs))
             viewerViewModel.dispatch(ViewerIntent.Close)
-            activeTab = if (latestBrowser.canBrowse) PortusTab.BROWSER else PortusTab.HOSTS
+            goTo(if (latestBrowser.canBrowse) PortusTab.BROWSER else PortusTab.HOSTS)
         }
     }
 
@@ -291,7 +240,7 @@ fun PortusAppRoot(
             when (effect) {
                 is HostsEffect.NavigateToBrowser -> {
                     browserViewModel.dispatch(BrowserIntent.ActivateHost(effect.hostId))
-                    activeTab = PortusTab.BROWSER
+                    goTo(PortusTab.BROWSER)
                 }
                 is HostsEffect.ShowMessage -> showMessage(effect.message)
             }
@@ -301,7 +250,7 @@ fun PortusAppRoot(
     LaunchedEffect(Unit) {
         browserViewModel.effects.collect { effect ->
             when (effect) {
-                BrowserEffect.NavigateToHosts -> activeTab = PortusTab.HOSTS
+                BrowserEffect.NavigateToHosts -> goTo(PortusTab.HOSTS)
                 is BrowserEffect.ShowMessage -> showMessage(effect.message)
                 is BrowserEffect.OpenLocalFile -> openExternally(effect.absolutePath, effect.fileName, effect.mimeType)
                 is BrowserEffect.OpenViewer -> when (val request = effect.request) {
@@ -356,8 +305,15 @@ fun PortusAppRoot(
 
     PortusTheme(style = themeStyle, accent = accent) {
         val colors = PortusThemeTokens.colors
-        val inSelection = activeTab == PortusTab.BROWSER && browserState.selectionMode
-        val showUploadOrb = activeTab == PortusTab.BROWSER && browserState.canBrowse && !inSelection
+        val dockMode = dockModeOf(activeTab, browserState.canBrowse, browserState.selectionMode, browserState.addBarOpen)
+        val inSelection = dockMode == DockMode.SELECTION
+        val showPlusKey = activeTab == PortusTab.BROWSER && browserState.canBrowse
+        // The bar belongs to the folder on screen: it does not wait open on another page or offline.
+        LaunchedEffect(activeTab, browserState.canBrowse) {
+            if (latestBrowser.addBarOpen && (activeTab != PortusTab.BROWSER || !latestBrowser.canBrowse)) {
+                browserViewModel.dispatch(BrowserIntent.CloseAddBar)
+            }
+        }
 
         // The palette's canvas also paints the window, so a light palette opens without a dark flash.
         val view = LocalView.current
@@ -378,10 +334,9 @@ fun PortusAppRoot(
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.statusBars),
             ) {
-                PortusScreenSwitch(
-                    targetState = activeTab,
-                    direction = { from, to -> to.ordinal.compareTo(from.ordinal) },
-                    label = "tab",
+                PortusTabPager(
+                    pages = pages,
+                    swipeEnabled = !inSelection && viewerState.content == null && !lockState.isLocked,
                     modifier = Modifier.fillMaxSize(),
                 ) { tab ->
                 when (tab) {
@@ -396,8 +351,7 @@ fun PortusAppRoot(
                         transfers = transfersState,
                         onIntent = browserViewModel::dispatch,
                         onTransfersIntent = transfersViewModel::dispatch,
-                        onGoToHosts = { activeTab = PortusTab.HOSTS },
-                        onPickFilesToUpload = launchUploadPicker,
+                        onGoToHosts = { goTo(PortusTab.HOSTS) },
                     )
                     PortusTab.SETTINGS -> SettingsScreen(
                         state = settingsState,
@@ -410,17 +364,17 @@ fun PortusAppRoot(
                 }
             }
 
-            // One floating dock: navigation, or the selection actions in the same capsule.
+            // One floating dock: navigation, or the selection actions or the «+» bar in the same capsule.
             PortusOverlay(visible = viewerState.content == null, modifier = Modifier.align(Alignment.BottomCenter)) {
               Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
                 PortusBottomFade(height = DockClearance + 16.dp, modifier = Modifier.align(Alignment.BottomCenter))
                 PortusBottomDock(
                     activeTab = activeTab,
                     transferBadge = transfersState.activeCount,
-                    showUploadKey = showUploadOrb,
-                    inSelection = inSelection,
-                    onSelectTab = { activeTab = it },
-                    onUploadClick = launchUploadPicker,
+                    mode = dockMode,
+                    showPlusKey = showPlusKey,
+                    onSelectTab = goTo,
+                    onPlusClick = { browserViewModel.dispatch(BrowserIntent.OpenAddBar) },
                     selectionActions = {
                         val singleItem = browserState.selectedPaths.singleOrNull()
                             ?.let { path -> browserState.items.firstOrNull { it.path == path } }
@@ -430,6 +384,14 @@ fun PortusAppRoot(
                             singleSelectedItem = singleItem,
                             selectionThumbnails = browserState.selectionThumbnails,
                             onIntent = browserViewModel::dispatch,
+                        )
+                    },
+                    addActions = {
+                        BrowserAddBar(
+                            state = browserState,
+                            onIntent = browserViewModel::dispatch,
+                            onPickFiles = uploadPickers.pickFiles,
+                            onPickFolder = uploadPickers.pickFolder,
                         )
                     },
                     modifier = Modifier
@@ -479,6 +441,8 @@ fun PortusAppRoot(
                 }
             }
 
+            BrowserPasteSheet(state = browserState, onIntent = browserViewModel::dispatch)
+
             transfersState.uploadConflict?.let { conflict ->
                 UploadConflictDialog(
                     conflict = conflict,
@@ -504,75 +468,6 @@ fun PortusAppRoot(
                 )
             }
         }
-        }
-    }
-}
-
-/**
- * The dock never swaps components: the same capsule holds the tabs or, while selecting, widens
- * to hold the selection actions; the upload key (a sibling capsule) fades out meanwhile.
- */
-@Composable
-private fun PortusBottomDock(
-    activeTab: PortusTab,
-    transferBadge: Int,
-    showUploadKey: Boolean,
-    inSelection: Boolean,
-    onSelectTab: (PortusTab) -> Unit,
-    onUploadClick: () -> Unit,
-    selectionActions: @Composable () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val fullInnerWidth = maxWidth - 12.dp
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            PortusDockCapsule {
-                AnimatedContent(
-                    targetState = inSelection,
-                    transitionSpec = {
-                        fadeIn(tween(durationMillis = 180, delayMillis = 90)) togetherWith
-                            fadeOut(tween(durationMillis = 90)) using
-                            SizeTransform(clip = true) { _, _ -> tween(durationMillis = 260) }
-                    },
-                    label = "dock",
-                ) { selecting ->
-                    if (selecting) {
-                        Box(Modifier.width(fullInnerWidth)) { selectionActions() }
-                    } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            PortusTab.entries.forEach { tab ->
-                                PortusDockKey(
-                                    icon = tab.icon,
-                                    contentDescription = tab.label,
-                                    onClick = { onSelectTab(tab) },
-                                    selected = tab == activeTab,
-                                    role = Role.Tab,
-                                    badge = if (tab == PortusTab.BROWSER && transferBadge > 0) {
-                                        if (transferBadge > 9) "9+" else transferBadge.toString()
-                                    } else {
-                                        null
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.weight(1f))
-            AnimatedVisibility(
-                visible = showUploadKey && !inSelection,
-                enter = fadeIn(tween(180, delayMillis = 120)) + scaleIn(initialScale = 0.85f),
-                exit = fadeOut(tween(90)) + scaleOut(targetScale = 0.85f),
-            ) {
-                PortusDockCapsule {
-                    PortusDockKey(
-                        icon = PortusIcons.Upload,
-                        contentDescription = "Subir archivos aquí",
-                        onClick = onUploadClick,
-                        signal = true,
-                    )
-                }
-            }
         }
     }
 }

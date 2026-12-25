@@ -33,6 +33,7 @@ data class TransferItemUi(
     val detailText: String,
     /** Finished archive that left unreadable items out: «2 elementos omitidos: …». */
     val skippedNote: String? = null,
+    val isFolder: Boolean = false,
     val canPause: Boolean,
     val canResume: Boolean,
     val canRetry: Boolean,
@@ -113,6 +114,9 @@ sealed interface TransfersIntent {
 
     /** Files picked with the system document picker, uploaded to [destinationPath]. */
     data class UploadFiles(val hostId: String, val destinationPath: String, val refs: List<String>) : TransfersIntent
+
+    /** «Subir carpeta»: the phone folder [folderRef] (a SAF tree), whole, into [destinationPath]. */
+    data class UploadFolder(val hostId: String, val destinationPath: String, val folderRef: String) : TransfersIntent
 
     /** Files shared from another app: kept until the user chooses where to upload them. */
     data class StageSharedFiles(val refs: List<String>) : TransfersIntent

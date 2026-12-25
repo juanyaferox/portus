@@ -102,8 +102,14 @@ data class TransferTask(
     val conflictPolicy: ConflictPolicy = ConflictPolicy.KEEP_BOTH,
     /** Download of a whole folder ([remotePath]) packed as one archive named [fileName]. */
     val isArchive: Boolean = false,
+    /**
+     * «Subir carpeta»: a phone folder ([localSourceRef]) going up whole into [remotePath], as one
+     * transfer; how many of its files were found, went up and failed so far.
+     */
+    val folderFiles: FolderFiles? = null,
 ) {
     val isUpload: Boolean get() = purpose == TransferPurpose.UPLOAD
+    val isFolderUpload: Boolean get() = isUpload && folderFiles != null
 
     /** Queued, preparing, running or waiting to retry: keeps the background service alive. */
     val isActive: Boolean
@@ -132,12 +138,13 @@ data class TransferTask(
             else -> sizeHintBytes
         }
 
+    val hasKnownTotal: Boolean get() = bytesTotal > 0L && folderFiles?.listed != false
+
     val progressFraction: Float?
         get() = when (state) {
             is TransferState.Running, is TransferState.Retrying, is TransferState.Paused -> {
-                val total = bytesTotal
-                if (total > 0L) {
-                    (bytesDone.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f)
+                if (hasKnownTotal) {
+                    (bytesDone.toDouble() / bytesTotal.toDouble()).toFloat().coerceIn(0f, 1f)
                 } else {
                     null
                 }
@@ -172,4 +179,46 @@ data class UploadPlan(
     val conflicts: List<PlannedUpload> get() = items.filter { it.conflictsWithExisting }
     val hasConflicts: Boolean get() = items.any { it.conflictsWithExisting }
     val totalBytes: Long get() = items.sumOf { it.source.sizeBytes.coerceAtLeast(0L) }
+}
+
+/**
+ * What walking a folder picked on the phone hands out, as it is found: every subfolder (empty ones
+ * too) and every file, each with its path inside the picked folder, a folder before what it holds.
+ */
+sealed interface LocalFolderEntry {
+    val relativePath: String
+
+    data class Folder(override val relativePath: String) : LocalFolderEntry
+
+    data class File(val file: LocalFolderFile) : LocalFolderEntry {
+        override val relativePath: String get() = file.relativePath
+    }
+}
+
+/** A file of a picked folder: its reference, its path inside the folder («2026/foto.jpg») and size. */
+data class LocalFolderFile(
+    val ref: String,
+    val relativePath: String,
+    val sizeBytes: Long,
+    val mimeType: String? = null,
+)
+
+/** A folder upload under way: the folder made on the server, and the one [transfer] that fills it. */
+data class FolderUpload(
+    val remoteFolder: RemotePath,
+    val transfer: TransferId,
+)
+
+/**
+ * The files of a folder upload: [found] so far by the walk of the phone folder ([listed] once it is
+ * over), [done] up on the server and [failed] (left out: unreadable, refused...).
+ */
+data class FolderFiles(
+    val found: Int = 0,
+    val done: Int = 0,
+    val failed: Int = 0,
+    val listed: Boolean = false,
+) {
+    /** The walk is over and every file it found was tried. */
+    val allTried: Boolean get() = listed && done + failed >= found
 }
