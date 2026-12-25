@@ -83,6 +83,7 @@ class BrowserStore(
     private var hostsById: Map<String, HostWithBookmarks> = emptyMap()
     private var thumbnailPaths: Map<String, String> = emptyMap()
     private var loadJob: Job? = null
+    private var loadingPath: RemotePath? = null
 
     /** What the user confirmed deleting and the server is still at: already out of the listing. */
     private val deleting = HashSet<Pair<HostId, RemotePath>>()
@@ -577,11 +578,14 @@ class BrowserStore(
         if (!_state.value.canBrowse) return
         val hostId = _state.value.activeHostId ?: return
         val path = RemotePath.of(_state.value.currentPath)
+        // Another folder is opening: it replaces this one, and reloading this one would undo that.
+        if (loadJob?.isActive == true && loadingPath != path) return
         loadDirectory(HostId(hostId), path, isRefresh = isPullRefresh)
     }
 
     private fun loadDirectory(hostId: HostId, path: RemotePath, isRefresh: Boolean, cameFrom: RemotePath? = null) {
         loadJob?.cancel()
+        loadingPath = path
         loadJob = scope.launch {
             _state.update {
                 it.copy(

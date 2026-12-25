@@ -185,4 +185,28 @@ class BrowserDeleteTest {
             h.close()
         }
     }
+
+    @Test
+    fun `A folder opened while the delete runs stays open when it ends`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val deleting = CompletableDeferred<Unit>()
+            val listing = CompletableDeferred<Unit>()
+            h.fs.deleteGate = { deleting.await() }
+            h.fs.listGate = { if (it == RemotePath.of("/srv/c")) listing.await() }
+
+            h.delete("a")
+            h.browser.dispatch(BrowserIntent.ClickItem("/srv/c"))
+            h.scope.advanceUntilIdle()
+            deleting.complete(Unit)
+            h.scope.advanceUntilIdle()
+            listing.complete(Unit)
+            h.scope.advanceUntilIdle()
+
+            assertEquals("/srv/c", h.browser.state.value.currentPath)
+        } finally {
+            h.close()
+        }
+    }
 }
