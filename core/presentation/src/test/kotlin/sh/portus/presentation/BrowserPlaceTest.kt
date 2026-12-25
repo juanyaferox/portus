@@ -4,16 +4,20 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import sh.portus.domain.contract.FakeBookmarkRepository
@@ -35,11 +39,13 @@ import sh.portus.domain.model.ConnectionTarget
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.ResolvedCredentials
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.SaveHostRequest
+import sh.portus.domain.port.inbound.ThumbnailUseCase
 import sh.portus.domain.port.outbound.HostKeyVerifier
 import sh.portus.domain.port.outbound.SftpEngine
 import sh.portus.domain.service.BrowseRemoteService
@@ -101,9 +107,15 @@ class BrowserPlaceTest {
             managerScope = scope,
             localSourceGateway = sources,
         )
+        val thumbMap = MutableStateFlow<Map<String, String>>(emptyMap())
+        val thumbs = object : ThumbnailUseCase {
+            override val thumbnails: StateFlow<Map<String, String>> = thumbMap
+            override fun request(hostId: HostId, nodes: List<RemoteNode>) = Unit
+            override fun cancelPending() = Unit
+        }
         val browser = BrowserStore(
             manageSessions, manageHosts, BrowseRemoteService(coordinator), MutateRemoteNodeService(coordinator, hosts, transfers.tasks),
-            transfers, ManagePreferencesService(FakePreferencesRepository(), knownHosts), scope,
+            transfers, ManagePreferencesService(FakePreferencesRepository(), knownHosts), scope, thumbnails = thumbs,
         )
         val messages = mutableListOf<UiMessage>()
         val state get() = browser.state.value
@@ -643,5 +655,34 @@ class BrowserPlaceTest {
         assertNull(h.state.openingPath)
         silentGate.complete(Unit)
         h.scope.advanceUntilIdle()
+    }
+
+    @Test
+    fun `Selection toggles and thumbnail batches update only affected rows and keep unchanged items intact`() = browse { h ->
+        h.alfa.put("/srv/", "/srv/a.jpg", "/srv/b.jpg", "/srv/c.txt")
+        h.open(h.alfa)
+        val initial = h.state.items.associateBy { it.path }
+
+        // Toggling selection on a.jpg updates only a.jpg; b.jpg and c.txt keep the exact same instance.
+        h.send(BrowserIntent.LongPressItem("/srv/a.jpg"))
+        val afterSelect = h.state.items.associateBy { it.path }
+        assertTrue(afterSelect.getValue("/srv/a.jpg").isSelected)
+        assertSame(initial.getValue("/srv/b.jpg"), afterSelect.getValue("/srv/b.jpg"))
+        assertSame(initial.getValue("/srv/c.txt"), afterSelect.getValue("/srv/c.txt"))
+
+        // A thumbnail arriving for b.jpg patches only b.jpg.
+        val keyB = ThumbnailUseCase.keyOf(h.alfa.id, RemotePath.of("/srv/b.jpg"))
+        h.thumbMap.value = mapOf(keyB to "/cache/b.webp")
+        h.scope.advanceTimeBy(121L)
+        val afterThumb = h.state.items.associateBy { it.path }
+        assertEquals("/cache/b.webp", afterThumb.getValue("/srv/b.jpg").thumbnailPath)
+        assertSame(afterSelect.getValue("/srv/a.jpg"), afterThumb.getValue("/srv/a.jpg"))
+        assertSame(afterSelect.getValue("/srv/c.txt"), afterThumb.getValue("/srv/c.txt"))
+
+        // Hiding thumbnails on selected a.jpg + b.jpg hides b.jpg's thumbnail without touching c.txt.
+        h.send(BrowserIntent.SetThumbnailsHidden(listOf("/srv/a.jpg", "/srv/b.jpg"), hidden = true))
+        val afterHide = h.state.items.associateBy { it.path }
+        assertNull(afterHide.getValue("/srv/b.jpg").thumbnailPath)
+        assertSame(afterThumb.getValue("/srv/c.txt"), afterHide.getValue("/srv/c.txt"))
     }
 }

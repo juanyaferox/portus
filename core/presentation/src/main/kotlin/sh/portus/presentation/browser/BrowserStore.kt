@@ -27,6 +27,9 @@ import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SessionStatus
 import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.SortDirection
+import sh.portus.domain.model.SortField
+import sh.portus.domain.model.ThumbnailKind
 import sh.portus.domain.model.ThumbnailMode
 import sh.portus.domain.model.TransferId
 import sh.portus.domain.model.TransferOutcome
@@ -114,10 +117,19 @@ class BrowserStore(
 
     // Re-projection caches (main thread only, like the rest of the store's mutable state).
     private var sortedSource: List<RemoteNode>? = null
-    private var sortedPrefs: UserPreferences? = null
-    private var sortedQuery: String? = null
+    private var sortedKey: SortKey? = null
     private var sortedNodes: List<RemoteNode> = emptyList()
-    private var lastItemsByPath: Map<String, FileItemUi> = emptyMap()
+    private var projectedSource: List<RemoteNode>? = null
+    private var projectedBaseKey: BaseKey? = null
+    private var projectedThumbPolicyKey: ThumbPolicyKey? = null
+    private var projectedNodes: List<RemoteNode> = emptyList()
+    private var projectedItems: List<FileItemUi> = emptyList()
+    private var projectedIndexByPath: Map<String, Int> = emptyMap()
+    private var projectedThumbKinds: Array<ThumbnailKind?> = emptyArray()
+    private var projectedIndexByThumbKey: Map<String, Int> = emptyMap()
+    private var projectedSelected: Set<String> = emptySet()
+    private var projectedThumbnails: Map<String, String> = emptyMap()
+    private var projectedHiddenTotal: Int = 0
 
     init {
         scope.launch {
@@ -452,6 +464,7 @@ class BrowserStore(
         loadJob?.cancel()
         loadingPath = null
         rawNodes = emptyList()
+        clearProjectionCache()
         folderOpened = false
         thumbnails?.cancelPending()
         val connected = info?.status is SessionStatus.Connected
@@ -1126,13 +1139,29 @@ class BrowserStore(
         if (pasted.isNotEmpty()) refreshIfViewing(clip.hostId, destDir)
     }
 
-    /** Sorting is the expensive part of a re-projection; thumbnails and selection don't change it. */
-    private fun sortedView(query: String): List<RemoteNode> {
-        if (sortedSource !== rawNodes || sortedPrefs != currentPrefs || sortedQuery != query) {
-            sortedNodes = NodeSorter.filterAndSort(rawNodes, currentPrefs, query)
+    private fun clearProjectionCache() {
+        sortedSource = null
+        sortedKey = null
+        sortedNodes = emptyList()
+        projectedSource = null
+        projectedBaseKey = null
+        projectedThumbPolicyKey = null
+        projectedNodes = emptyList()
+        projectedItems = emptyList()
+        projectedIndexByPath = emptyMap()
+        projectedThumbKinds = emptyArray()
+        projectedIndexByThumbKey = emptyMap()
+        projectedSelected = emptySet()
+        projectedThumbnails = emptyMap()
+        projectedHiddenTotal = 0
+    }
+
+    /** Sorting is the expensive part of a re-projection; thumbnails, columns and selection don't change it. */
+    private fun sortedView(key: SortKey): List<RemoteNode> {
+        if (sortedSource !== rawNodes || sortedKey != key) {
+            sortedNodes = NodeSorter.filterAndSort(rawNodes, currentPrefs, key.query)
             sortedSource = rawNodes
-            sortedPrefs = currentPrefs
-            sortedQuery = query
+            sortedKey = key
         }
         return sortedNodes
     }
@@ -1140,71 +1169,186 @@ class BrowserStore(
     private fun reprojectState() {
         val current = _state.value
         val activeHost = current.activeHostId?.let(::HostId)
-        val leaving = deleting.filter { it.first == activeHost }.map { it.second }.toSet()
-        val sorted = sortedView(current.searchQuery).filterNot { it.path in leaving }
-        val hiddenTotal = rawNodes.count { it.isHidden && it.path !in leaving }
-        val cols = currentPrefs.columns
-        val thumbsOn = thumbnails != null && currentPrefs.thumbnailMode != ThumbnailMode.NEVER
-        // A file shows its thumbnail if its kind is on and the user hasn't removed its own.
-        fun canShowThumbnail(node: RemoteNode) =
-            PreviewClassifier.thumbnailKindOf(node)?.let(currentPrefs::showsThumbnailsOf) == true
-        fun showsThumbnail(node: RemoteNode) =
-            thumbsOn && activeHost != null && canShowThumbnail(node) && !currentPrefs.hidesThumbnailOf(activeHost, node.path)
-        val previousItems = lastItemsByPath
-        val uiItems = sorted.map { node ->
-            val symlinkTarget = (node as? RemoteNode.Symlink)?.targetPath
-            val item = FileItemUi(
-                path = node.path.value,
-                fullName = node.name,
-                displayName = NameTruncator.truncate(node.name, cols),
-                kind = FileKindClassifier.classify(node).toUi(),
-                extensionBadge = FileKindClassifier.badgeOf(node),
-                isDirectory = node.isNavigableDirectory,
-                isSymlink = node is RemoteNode.Symlink,
-                symlinkTarget = symlinkTarget,
-                isHidden = node.isHidden,
-                sizeFormatted = when {
-                    symlinkTarget != null -> "→ $symlinkTarget"
-                    node.isNavigableDirectory -> "DIR"
-                    else -> ByteSizeFormatter.format(node.sizeBytes)
-                },
-                sizeBytes = node.sizeBytes,
-                octalPermissions = node.permissions.toCompactOctal(),
-                rwxPermissions = node.permissions.toRwxString(),
-                modeBits = node.permissions.mode,
-                owner = node.owner,
-                group = node.group,
-                modifiedAtEpochMillis = node.modifiedAtEpochMillis,
-                isSelected = node.path.value in current.selectedPaths,
-                thumbnailPath = activeHost?.takeIf { showsThumbnail(node) }
-                    ?.let { host -> thumbnailPaths[ThumbnailUseCase.keyOf(host, node.path)] },
-            )
-            // Same instance for an unchanged file: Compose then skips its tile entirely.
-            previousItems[item.path]?.takeIf { it == item } ?: item
-        }
-        lastItemsByPath = uiItems.associateBy { it.path }
-        // Only items currently shown can stay selected: nothing hidden or gone can be acted on unseen.
-        val visibleSelected = if (current.selectedPaths.isEmpty()) {
+        val leaving = if (deleting.isEmpty() || activeHost == null) {
             emptySet()
         } else {
-            current.selectedPaths.filterTo(LinkedHashSet()) { it in lastItemsByPath }
+            deleting.mapNotNullTo(HashSet()) { (host, path) -> path.takeIf { host == activeHost } }
         }
-        val selectedWithThumbnails = if (thumbsOn && activeHost != null && current.selectionMode) {
-            sorted.filter { it.path.value in visibleSelected && canShowThumbnail(it) }
+        val cols = currentPrefs.columns
+        val thumbsOn = thumbnails != null && currentPrefs.thumbnailMode != ThumbnailMode.NEVER
+        val sortKey = SortKey(
+            showDotfiles = currentPrefs.showDotfiles,
+            foldersFirst = currentPrefs.foldersFirst,
+            sortField = currentPrefs.sortField,
+            sortDirection = currentPrefs.sortDirection,
+            query = current.searchQuery,
+        )
+        val baseKey = BaseKey(activeHost, leaving, sortKey, cols)
+        val thumbPolicyKey = ThumbPolicyKey(thumbsOn, currentPrefs.thumbnailKinds, currentPrefs.hiddenThumbnails)
+
+        fun showsThumbnail(idx: Int): Boolean {
+            if (!thumbsOn || activeHost == null) return false
+            val kind = projectedThumbKinds[idx] ?: return false
+            return currentPrefs.showsThumbnailsOf(kind) && !currentPrefs.hidesThumbnailOf(activeHost, projectedNodes[idx].path)
+        }
+
+        if (projectedSource !== rawNodes || projectedBaseKey != baseKey) {
+            val sorted = sortedView(sortKey)
+            val visibleNodes = if (leaving.isEmpty()) sorted else sorted.filterNot { it.path in leaving }
+            val previousByPath = if (projectedItems.isEmpty()) emptyMap() else projectedItems.associateBy { it.path }
+            val indexByPath = HashMap<String, Int>(visibleNodes.size)
+            val thumbKinds = arrayOfNulls<ThumbnailKind>(visibleNodes.size)
+            val indexByThumbKey = HashMap<String, Int>()
+            val uiItems = ArrayList<FileItemUi>(visibleNodes.size)
+            val visibleSelected = if (current.selectedPaths.isEmpty()) emptySet() else LinkedHashSet<String>()
+
+            for (idx in visibleNodes.indices) {
+                val node = visibleNodes[idx]
+                val pathStr = node.path.value
+                indexByPath[pathStr] = idx
+                val selected = pathStr in current.selectedPaths
+                if (selected && visibleSelected is MutableSet<String>) visibleSelected += pathStr
+                val thumbKind = PreviewClassifier.thumbnailKindOf(node)
+                thumbKinds[idx] = thumbKind
+                val thumbKey = if (activeHost != null && thumbKind != null) ThumbnailUseCase.keyOf(activeHost, node.path) else null
+                if (thumbKey != null) indexByThumbKey[thumbKey] = idx
+                val showThumb = thumbKey != null && thumbsOn && currentPrefs.showsThumbnailsOf(thumbKind!!) &&
+                    !currentPrefs.hidesThumbnailOf(activeHost!!, node.path)
+                val symlinkTarget = (node as? RemoteNode.Symlink)?.targetPath
+                val item = FileItemUi(
+                    path = pathStr,
+                    fullName = node.name,
+                    displayName = NameTruncator.truncate(node.name, cols),
+                    kind = FileKindClassifier.classify(node).toUi(),
+                    extensionBadge = FileKindClassifier.badgeOf(node),
+                    isDirectory = node.isNavigableDirectory,
+                    isSymlink = node is RemoteNode.Symlink,
+                    symlinkTarget = symlinkTarget,
+                    isHidden = node.isHidden,
+                    sizeFormatted = when {
+                        symlinkTarget != null -> "→ $symlinkTarget"
+                        node.isNavigableDirectory -> "DIR"
+                        else -> ByteSizeFormatter.format(node.sizeBytes)
+                    },
+                    sizeBytes = node.sizeBytes,
+                    octalPermissions = node.permissions.toCompactOctal(),
+                    rwxPermissions = node.permissions.toRwxString(),
+                    modeBits = node.permissions.mode,
+                    owner = node.owner,
+                    group = node.group,
+                    modifiedAtEpochMillis = node.modifiedAtEpochMillis,
+                    isSelected = selected,
+                    thumbnailPath = if (showThumb) thumbnailPaths[thumbKey] else null,
+                )
+                // Same instance for an unchanged file: Compose then skips its tile entirely.
+                uiItems += previousByPath[pathStr]?.takeIf { it == item } ?: item
+            }
+
+            projectedSource = rawNodes
+            projectedBaseKey = baseKey
+            projectedThumbPolicyKey = thumbPolicyKey
+            projectedNodes = visibleNodes
+            projectedItems = uiItems
+            projectedIndexByPath = indexByPath
+            projectedThumbKinds = thumbKinds
+            projectedIndexByThumbKey = indexByThumbKey
+            projectedSelected = visibleSelected
+            projectedThumbnails = thumbnailPaths
+            projectedHiddenTotal = if (currentPrefs.showDotfiles) 0 else rawNodes.count { it.isHidden && it.path !in leaving }
         } else {
-            emptyList()
+            // Fast path: base rows did not change; patch only the items whose selection or thumbnail changed.
+            val visibleSelected = if (current.selectedPaths.isEmpty()) {
+                emptySet()
+            } else {
+                current.selectedPaths.filterTo(LinkedHashSet()) { it in projectedIndexByPath }
+            }
+            var mutable: ArrayList<FileItemUi>? = null
+            fun ensureMutable(): ArrayList<FileItemUi> = mutable ?: ArrayList(projectedItems).also { mutable = it }
+
+            if (visibleSelected != projectedSelected) {
+                for (path in projectedSelected) {
+                    if (path !in visibleSelected) {
+                        val idx = projectedIndexByPath[path] ?: continue
+                        val list = ensureMutable()
+                        list[idx] = list[idx].copy(isSelected = false)
+                    }
+                }
+                for (path in visibleSelected) {
+                    if (path !in projectedSelected) {
+                        val idx = projectedIndexByPath[path] ?: continue
+                        val list = ensureMutable()
+                        list[idx] = list[idx].copy(isSelected = true)
+                    }
+                }
+                projectedSelected = visibleSelected
+            }
+
+            if (thumbPolicyKey != projectedThumbPolicyKey) {
+                for ((key, idx) in projectedIndexByThumbKey) {
+                    val nextThumb = if (showsThumbnail(idx)) thumbnailPaths[key] else null
+                    val currentItem = (mutable ?: projectedItems)[idx]
+                    if (currentItem.thumbnailPath != nextThumb) {
+                        ensureMutable()[idx] = currentItem.copy(thumbnailPath = nextThumb)
+                    }
+                }
+                projectedThumbPolicyKey = thumbPolicyKey
+                projectedThumbnails = thumbnailPaths
+            } else if (thumbnailPaths !== projectedThumbnails) {
+                val previous = projectedThumbnails
+                for ((key, value) in thumbnailPaths) {
+                    if (previous[key] != value) {
+                        val idx = projectedIndexByThumbKey[key] ?: continue
+                        val nextThumb = if (showsThumbnail(idx)) value else null
+                        val currentItem = (mutable ?: projectedItems)[idx]
+                        if (currentItem.thumbnailPath != nextThumb) {
+                            ensureMutable()[idx] = currentItem.copy(thumbnailPath = nextThumb)
+                        }
+                    }
+                }
+                if (previous.isNotEmpty()) {
+                    for ((key, _) in previous) {
+                        if (key !in thumbnailPaths) {
+                            val idx = projectedIndexByThumbKey[key] ?: continue
+                            val currentItem = (mutable ?: projectedItems)[idx]
+                            if (currentItem.thumbnailPath != null) {
+                                ensureMutable()[idx] = currentItem.copy(thumbnailPath = null)
+                            }
+                        }
+                    }
+                }
+                projectedThumbnails = thumbnailPaths
+            }
+
+            if (mutable != null) projectedItems = mutable
         }
-        val selectionThumbnails = when {
-            selectedWithThumbnails.any { showsThumbnail(it) } -> SelectionThumbnails.REMOVE
-            selectedWithThumbnails.isNotEmpty() -> SelectionThumbnails.RESTORE
-            else -> null
+
+        val selectionThumbnails = if (thumbsOn && activeHost != null && current.selectionMode && projectedSelected.isNotEmpty()) {
+            var anyWithThumb = false
+            var anyShown = false
+            for (path in projectedSelected) {
+                val idx = projectedIndexByPath[path] ?: continue
+                val kind = projectedThumbKinds[idx] ?: continue
+                if (!currentPrefs.showsThumbnailsOf(kind)) continue
+                anyWithThumb = true
+                if (!currentPrefs.hidesThumbnailOf(activeHost, projectedNodes[idx].path)) {
+                    anyShown = true
+                    break
+                }
+            }
+            when {
+                anyShown -> SelectionThumbnails.REMOVE
+                anyWithThumb -> SelectionThumbnails.RESTORE
+                else -> null
+            }
+        } else {
+            null
         }
         _state.update {
             it.copy(
-                items = uiItems,
-                selectedPaths = visibleSelected,
-                totalCount = uiItems.size,
-                hiddenCount = if (currentPrefs.showDotfiles) 0 else hiddenTotal,
+                items = projectedItems,
+                selectedPaths = projectedSelected,
+                totalCount = projectedItems.size,
+                hiddenCount = if (currentPrefs.showDotfiles) 0 else projectedHiddenTotal,
                 gridColumns = cols.value,
                 showDotfiles = currentPrefs.showDotfiles,
                 showSize = currentPrefs.showSize,
@@ -1218,6 +1362,27 @@ class BrowserStore(
             )
         }
     }
+
+    private data class SortKey(
+        val showDotfiles: Boolean,
+        val foldersFirst: Boolean,
+        val sortField: SortField,
+        val sortDirection: SortDirection,
+        val query: String,
+    )
+
+    private data class BaseKey(
+        val hostId: HostId?,
+        val leaving: Set<RemotePath>,
+        val sortKey: SortKey,
+        val columns: GridColumns,
+    )
+
+    private data class ThumbPolicyKey(
+        val thumbsOn: Boolean,
+        val thumbnailKinds: Set<ThumbnailKind>,
+        val hiddenThumbnails: Set<String>,
+    )
 
     private enum class LoadMode { OPEN, PULL_REFRESH, SILENT_REFRESH }
 
