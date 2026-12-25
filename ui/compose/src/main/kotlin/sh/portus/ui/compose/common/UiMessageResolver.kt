@@ -134,6 +134,7 @@ fun ValidationReason.toSpanishText(): String = when (this) {
     ValidationReason.MISSING_PASSWORD -> "Introduce la contraseña del usuario Linux"
     ValidationReason.MISSING_SSH_KEY -> "Pega una clave privada SSH válida"
     ValidationReason.INVALID_NAME -> "Nombre no válido"
+    ValidationReason.NAME_TAKEN -> "Ya hay un elemento con ese nombre"
 }
 
 /** How one action's transfers went, once the last of them ended. */
@@ -218,6 +219,11 @@ fun UiMessage.toSpanishText(): String = when (this) {
         "1 archivo omitido: ya existía"
     } else {
         "$count archivos omitidos: ya existían"
+    }
+    is UiMessage.PasteSkipped -> if (count == 1) {
+        "1 elemento omitido: ya existía"
+    } else {
+        "$count elementos omitidos: ya existían"
     }
     is UiMessage.SharedFilesReady -> if (count == 1) {
         "1 archivo listo: abre la carpeta destino y pulsa «Subir aquí»"

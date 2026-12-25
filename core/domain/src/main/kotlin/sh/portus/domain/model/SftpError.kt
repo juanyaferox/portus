@@ -98,6 +98,15 @@ enum class FailureReason {
     /** The SFTP engine cannot do this operation. */
     NOT_SUPPORTED,
 
+    /** A pipe, a socket or a device: it holds nothing to copy, and opening it could wait forever. */
+    SPECIAL_FILE,
+
+    /** A move to another disk of the server, which it cannot do by renaming. */
+    OTHER_DISK,
+
+    /** A folder can not be copied or moved into itself or a folder inside it. */
+    INTO_ITSELF,
+
     /** The server profile is no longer saved. */
     HOST_MISSING,
 

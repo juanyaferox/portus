@@ -58,12 +58,12 @@ import sh.portus.designsystem.compose.theme.InstrumentSansFamily
 import sh.portus.designsystem.compose.theme.PortusThemeTokens
 import sh.portus.presentation.common.countLabel
 import sh.portus.presentation.transfers.ConflictChoice
+import sh.portus.presentation.transfers.NameConflictUi
 import sh.portus.presentation.transfers.PendingShareUi
 import sh.portus.presentation.transfers.TransferItemUi
 import sh.portus.presentation.transfers.TransferStatusUi
 import sh.portus.presentation.transfers.TransfersIntent
 import sh.portus.presentation.transfers.TransfersState
-import sh.portus.presentation.transfers.UploadConflictUi
 
 /** Live compact Instrument telemetry strip shown in Browser while transfers are active. */
 @Composable
@@ -462,9 +462,11 @@ private fun RowAction(icon: ImageVector, description: String, tint: Color, onCli
     }
 }
 
+/** What to do with the names already taken where files are being uploaded or, if not [isUpload], pasted. */
 @Composable
-fun UploadConflictDialog(
-    conflict: UploadConflictUi,
+fun NameConflictDialog(
+    conflict: NameConflictUi,
+    isUpload: Boolean,
     onChoice: (ConflictChoice) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -473,17 +475,19 @@ fun UploadConflictDialog(
     val preview = conflict.conflictingNames.take(4).joinToString("\n")
     val more = if (conflict.conflictingNames.size > 4) "\n… y ${conflict.conflictingNames.size - 4} más" else ""
     val clashes = conflict.conflictingNames.size
+    val items = if (isUpload) "archivos" else "elementos"
+    val place = if (isUpload) "el servidor" else "la carpeta"
     PortusDialog(
         onDismissRequest = onDismiss,
         eyebrow = conflict.destinationPath,
-        title = if (clashes == 1) "Ya existe en el servidor" else "$clashes ya existen en el servidor",
-        dismissLabel = "Cancelar subida",
+        title = if (clashes == 1) "Ya existe en $place" else "$clashes ya existen en $place",
+        dismissLabel = if (isUpload) "Cancelar subida" else "Cancelar",
     ) {
         PortusDialogText(
             when {
                 conflict.totalCount == 1 -> "Ya hay un elemento con ese nombre en esa carpeta:"
-                clashes == 1 -> "1 de ${conflict.totalCount} archivos tiene el mismo nombre que uno del servidor:"
-                else -> "$clashes de ${conflict.totalCount} archivos tienen el mismo nombre que otros del servidor:"
+                clashes == 1 -> "1 de ${conflict.totalCount} $items tiene el mismo nombre que otro que ya está en $place:"
+                else -> "$clashes de ${conflict.totalCount} $items tienen el mismo nombre que otros que ya están en $place:"
             },
         )
         Text(
@@ -497,13 +501,17 @@ fun UploadConflictDialog(
         )
         if (conflict.directoryConflicts > 0) {
             PortusDialogText(
-                text = "Los que coinciden con una carpeta se guardarán siempre con otro nombre.",
+                text = "Las carpetas no se reemplazan: lo nuevo se guarda con otro nombre.",
                 color = colors.textDim,
             )
         }
-        ConflictOption("Reemplazar", "Sustituye los archivos del servidor", colors.danger) { onChoice(ConflictChoice.REPLACE) }
+        if (conflict.canReplace) {
+            ConflictOption("Reemplazar", "Sustituye los archivos que ya están", colors.danger) { onChoice(ConflictChoice.REPLACE) }
+        }
         ConflictOption("Mantener ambos", "Guarda los nuevos como «nombre (1).ext»", colors.accent) { onChoice(ConflictChoice.KEEP_BOTH) }
-        ConflictOption("Omitir", "Sube solo los que no existen", colors.textPrimary) { onChoice(ConflictChoice.SKIP) }
+        ConflictOption("Omitir", "${if (isUpload) "Sube" else "Pega"} solo los que no existen", colors.textPrimary) {
+            onChoice(ConflictChoice.SKIP)
+        }
     }
 }
 

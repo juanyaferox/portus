@@ -81,8 +81,8 @@ import sh.portus.ui.compose.hosts.HostsScreen
 import sh.portus.ui.compose.hosts.TofuVerificationDialog
 import sh.portus.ui.compose.lock.LockScreen
 import sh.portus.ui.compose.settings.SettingsScreen
+import sh.portus.ui.compose.transfers.NameConflictDialog
 import sh.portus.ui.compose.transfers.TransfersSheetContent
-import sh.portus.ui.compose.transfers.UploadConflictDialog
 import sh.portus.ui.compose.viewer.ViewerScreen
 import sh.portus.ui.compose.viewmodel.BrowserViewModel
 import sh.portus.ui.compose.viewmodel.HostsViewModel
@@ -444,10 +444,20 @@ fun PortusAppRoot(
             BrowserPasteSheet(state = browserState, onIntent = browserViewModel::dispatch)
 
             transfersState.uploadConflict?.let { conflict ->
-                UploadConflictDialog(
+                NameConflictDialog(
                     conflict = conflict,
+                    isUpload = true,
                     onChoice = { transfersViewModel.dispatch(TransfersIntent.ResolveConflicts(it)) },
                     onDismiss = { transfersViewModel.dispatch(TransfersIntent.DismissConflicts) },
+                )
+            }
+
+            browserState.pasteConflict?.let { conflict ->
+                NameConflictDialog(
+                    conflict = conflict,
+                    isUpload = false,
+                    onChoice = { browserViewModel.dispatch(BrowserIntent.ResolvePasteConflict(it)) },
+                    onDismiss = { browserViewModel.dispatch(BrowserIntent.DismissPasteConflict) },
                 )
             }
 

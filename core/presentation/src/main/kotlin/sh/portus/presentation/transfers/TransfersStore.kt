@@ -156,7 +156,7 @@ class TransfersStore(
                         pendingPlan = plan
                         _state.update {
                             it.copy(
-                                uploadConflict = UploadConflictUi(
+                                uploadConflict = NameConflictUi(
                                     destinationPath = plan.destinationDir.value,
                                     conflictingNames = plan.conflicts.map { c -> c.remoteName },
                                     totalCount = plan.items.size,

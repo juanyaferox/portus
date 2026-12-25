@@ -95,6 +95,13 @@ internal fun SftpError.toUiMessage(change: BlockedChange): UiMessage {
     return UiMessage.BlockedByTransfer(change, busy.first().name, busy.size - 1, busy.map { it.isUpload }.distinct().singleOrNull())
 }
 
+/** Why the server did not take a name, as its field says it. */
+internal fun SftpError.toNameError(): UiMessage = when (this) {
+    is SftpError.AlreadyExists -> UiMessage.ValidationError(ValidationReason.NAME_TAKEN)
+    is SftpError.InvalidPath -> UiMessage.ValidationError(ValidationReason.INVALID_NAME)
+    else -> toUiMessage(BlockedChange.RENAME)
+}
+
 private fun FailureReason.toErrorKind(): ErrorKind = when (this) {
     FailureReason.LOCAL_FILE_UNREADABLE -> ErrorKind.LOCAL_FILE_UNREADABLE
     FailureReason.LOCAL_SAVE_FAILED -> ErrorKind.LOCAL_SAVE_FAILED
@@ -102,6 +109,9 @@ private fun FailureReason.toErrorKind(): ErrorKind = when (this) {
     FailureReason.REMOTE_FILE_CHANGED -> ErrorKind.REMOTE_FILE_CHANGED
     FailureReason.NOT_RESUMABLE -> ErrorKind.NOT_RESUMABLE
     FailureReason.NOT_SUPPORTED -> ErrorKind.NOT_SUPPORTED
+    FailureReason.SPECIAL_FILE -> ErrorKind.SPECIAL_FILE
+    FailureReason.OTHER_DISK -> ErrorKind.OTHER_DISK
+    FailureReason.INTO_ITSELF -> ErrorKind.INTO_ITSELF
     FailureReason.HOST_MISSING -> ErrorKind.HOST_MISSING
     FailureReason.NO_SAVED_CREDENTIALS -> ErrorKind.NO_SAVED_CREDENTIALS
     FailureReason.INCOMPLETE_HOST -> ErrorKind.INCOMPLETE_HOST

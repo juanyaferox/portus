@@ -19,13 +19,12 @@ import sh.portus.domain.contract.FakeSftpEngine
 import sh.portus.domain.contract.FakeSftpSession
 import sh.portus.domain.contract.SequentialIdGenerator
 import sh.portus.domain.contract.TestDispatcherProvider
-import sh.portus.domain.model.CopyReport
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.PasteReport
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.ServerCopyCheck
-import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.SaveHostRequest
 import sh.portus.domain.service.ManageHostsService
@@ -62,8 +61,9 @@ class ServerCopyTest {
             return id
         }
 
-        suspend fun copyBoth(id: HostId) =
-            mutate.copyAll(id, listOf(RemotePath.of("/srv/a.txt"), RemotePath.of("/srv/b.txt")), RemotePath.of("/dst"))
+        val both = listOf(RemotePath.of("/srv/a.txt"), RemotePath.of("/srv/b.txt"))
+
+        suspend fun copyBoth(id: HostId) = mutate.copyAll(id, both, RemotePath.of("/dst"))
 
         suspend fun copyOnServerOf(id: HostId): Boolean = hosts.getById(id)!!.copyOnServer
     }
@@ -74,7 +74,7 @@ class ServerCopyTest {
         val id = rig.host(copyOnServer = false)
         rig.session.shellCopyAllowed = true
 
-        assertEquals(DomainResult.ok(CopyReport(2)), rig.copyBoth(id))
+        assertEquals(PasteReport(rig.both), rig.copyBoth(id))
         assertEquals(2, rig.session.phoneCopies)
         assertEquals(0, rig.session.serverCopies)
     }
@@ -85,7 +85,7 @@ class ServerCopyTest {
         val id = rig.host(copyOnServer = true)
         rig.session.shellCopyAllowed = true
 
-        assertEquals(DomainResult.ok(CopyReport(2)), rig.copyBoth(id))
+        assertEquals(PasteReport(rig.both), rig.copyBoth(id))
         assertEquals(2, rig.session.serverCopies)
         assertEquals(0, rig.session.phoneCopies)
         assertTrue(RemotePath.of("/dst/a.txt") in rig.session.nodes && RemotePath.of("/dst/b.txt") in rig.session.nodes)
@@ -98,7 +98,7 @@ class ServerCopyTest {
         val id = rig.host(copyOnServer = true)
         rig.session.shellCopyAllowed = false
 
-        assertEquals(DomainResult.ok(CopyReport(2, serverCopyTurnedOff = true)), rig.copyBoth(id))
+        assertEquals(PasteReport(rig.both, serverCopyTurnedOff = true), rig.copyBoth(id))
         assertEquals(2, rig.session.phoneCopies, "every item still gets copied")
         assertFalse(rig.copyOnServerOf(id))
     }
@@ -109,13 +109,13 @@ class ServerCopyTest {
         val id = rig.host(copyOnServer = true)
         rig.session.shellCopyThrows = true
 
-        assertEquals(DomainResult.ok(CopyReport(2, serverCopyTurnedOff = true)), rig.copyBoth(id))
+        assertEquals(PasteReport(rig.both, serverCopyTurnedOff = true), rig.copyBoth(id))
         assertEquals(2, rig.session.phoneCopies)
         assertFalse(rig.copyOnServerOf(id))
     }
 
     @Test
-    fun `A name already in the destination is left to the phone copy, as today, and the setting stays on`() = runTest {
+    fun `A name already in the destination stays, the server's copy goes next to it and the setting stays on`() = runTest {
         val rig = Rig(StandardTestDispatcher(testScheduler))
         val id = rig.host(copyOnServer = true)
         rig.session.shellCopyAllowed = true
@@ -123,8 +123,10 @@ class ServerCopyTest {
 
         val result = rig.mutate.copyAll(id, listOf(RemotePath.of("/srv/a.txt")), RemotePath.of("/dst"))
 
-        assertEquals(DomainResult.err(SftpError.AlreadyExists(RemotePath.of("/dst/a.txt"))), result, "what the phone copy says")
-        assertEquals(0, rig.session.serverCopies)
+        assertEquals(PasteReport(listOf(RemotePath.of("/srv/a.txt"))), result)
+        assertEquals(1, rig.session.serverCopies)
+        assertEquals(1L, rig.session.nodes.getValue(RemotePath.of("/dst/a.txt")).sizeBytes)
+        assertEquals(10L, rig.session.nodes.getValue(RemotePath.of("/dst/a (1).txt")).sizeBytes)
         assertTrue(rig.copyOnServerOf(id))
     }
 
