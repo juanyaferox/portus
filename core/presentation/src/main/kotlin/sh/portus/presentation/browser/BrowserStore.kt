@@ -600,6 +600,14 @@ class BrowserStore(
         loadDirectory(HostId(hostId), path, isRefresh = isPullRefresh)
     }
 
+    /** Refreshes only while the explorer is still showing [folder] on [hostId]. */
+    private fun refreshIfViewing(hostId: HostId, folder: RemotePath) {
+        val current = _state.value
+        if (current.activeHostId == hostId.value && RemotePath.of(current.currentPath) == folder) {
+            refresh(isPullRefresh = false)
+        }
+    }
+
     private fun loadDirectory(hostId: HostId, path: RemotePath, isRefresh: Boolean, cameFrom: RemotePath? = null) {
         loadJob?.cancel()
         loadingPath = path
@@ -736,7 +744,7 @@ class BrowserStore(
             if (task.purpose != TransferPurpose.UPLOAD) continue
             if (task.hostId.value == state.activeHostId) {
                 val folder = folderInside(task.remotePath, state.currentPath)
-                if (folder != null && state.items.none { it.fullName == folder } && seenNewFolders.add("${state.currentPath}/$folder")) {
+                if (folder != null && state.items.none { it.fullName == folder } && seenNewFolders.add("${state.activeHostId}:${state.currentPath}/$folder")) {
                     refreshNeeded = true
                 }
             }
@@ -850,6 +858,7 @@ class BrowserStore(
     private fun applyChmod() {
         val hostId = _state.value.activeHostId ?: return
         val insp = _state.value.inspector ?: return
+        val originFolder = RemotePath.of(_state.value.currentPath)
         val perms = PosixPermissions(insp.modeBits)
         _state.update { it.copy(inspector = insp.copy(isApplying = true)) }
         scope.launch {
@@ -864,7 +873,7 @@ class BrowserStore(
                         )
                     }
                     _effects.emit(BrowserEffect.ShowMessage(UiMessage.ChmodApplied(res.value, perms.toCompactOctal())))
-                    refresh(isPullRefresh = false)
+                    refreshIfViewing(HostId(hostId), originFolder)
                 }
                 is DomainResult.Failure -> {
                     _state.update { it.copy(inspector = insp.copy(isApplying = false)) }
@@ -935,6 +944,8 @@ class BrowserStore(
         send: suspend () -> DomainResult<RemotePath, SftpError>,
     ) {
         if (dialog.isSending) return
+        val originHost = _state.value.activeHostId?.let(::HostId) ?: return
+        val originFolder = RemotePath.of(_state.value.currentPath)
         nameBeingSent = dialog
         _state.update { it.copy(dialog = dialog.with(isSending = true, error = null)) }
         scope.launch {
@@ -944,7 +955,7 @@ class BrowserStore(
             if (open != null) _state.update { it.copy(dialog = refusal?.let { why -> open.with(isSending = false, error = why) }) }
             if (result is DomainResult.Success) {
                 _effects.emit(BrowserEffect.ShowMessage(done(result.value.name)))
-                refresh(isPullRefresh = false)
+                refreshIfViewing(originHost, originFolder)
             } else if (open == null && refusal != null) {
                 _effects.emit(BrowserEffect.ShowMessage(refusal))
             }
@@ -953,6 +964,7 @@ class BrowserStore(
 
     /** The rows leave the listing at once; whatever the server then does not delete comes back. */
     private fun delete(hostId: HostId, targets: List<RemotePath>) {
+        val originFolder = RemotePath.of(_state.value.currentPath)
         scope.launch {
             val before = _state.value
             val leaving = targets.mapTo(HashSet()) { hostId to it }
@@ -970,7 +982,7 @@ class BrowserStore(
             reprojectState()
             val message = report.error?.toUiMessage(BlockedChange.DELETE) ?: UiMessage.Deleted(report.deleted.size)
             _effects.emit(BrowserEffect.ShowMessage(message))
-            if (!refused) refresh(isPullRefresh = false)
+            if (!refused) refreshIfViewing(hostId, originFolder)
         }
     }
 
@@ -1064,7 +1076,7 @@ class BrowserStore(
             else -> UiMessage.Copied(pasted.size)
         }
         _effects.emit(BrowserEffect.ShowMessage(message))
-        if (pasted.isNotEmpty()) refresh(isPullRefresh = false)
+        if (pasted.isNotEmpty()) refreshIfViewing(clip.hostId, destDir)
     }
 
     /** Sorting is the expensive part of a re-projection; thumbnails and selection don't change it. */

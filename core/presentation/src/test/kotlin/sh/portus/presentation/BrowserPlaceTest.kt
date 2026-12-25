@@ -22,6 +22,7 @@ import sh.portus.domain.contract.FakeHostRepository
 import sh.portus.domain.contract.FakeKnownHostRepository
 import sh.portus.domain.contract.FakeLastSessionStore
 import sh.portus.domain.contract.FakeLocalFileGateway
+import sh.portus.domain.contract.FakeLocalSourceGateway
 import sh.portus.domain.contract.FakePreferencesRepository
 import sh.portus.domain.contract.FakeRemoteFileSystem
 import sh.portus.domain.contract.FakeSecretVault
@@ -29,6 +30,7 @@ import sh.portus.domain.contract.FakeSftpEngine
 import sh.portus.domain.contract.FakeSftpSession
 import sh.portus.domain.contract.SequentialIdGenerator
 import sh.portus.domain.contract.TestDispatcherProvider
+import sh.portus.domain.model.ConflictPolicy
 import sh.portus.domain.model.ConnectionTarget
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostId
@@ -82,6 +84,7 @@ class BrowserPlaceTest {
         val hosts = FakeHostRepository(bookmarks)
         val knownHosts = FakeKnownHostRepository()
         val vault = FakeSecretVault()
+        val sources = FakeLocalSourceGateway()
         val engine = object : SftpEngine {
             override suspend fun connect(target: ConnectionTarget, credentials: ResolvedCredentials, hostKeyVerifier: HostKeyVerifier) =
                 listOf(alfa, beta).first { it.address == target.address.host }.engine.connect(target, credentials, hostKeyVerifier)
@@ -96,6 +99,7 @@ class BrowserPlaceTest {
             idGenerator = SequentialIdGenerator("tx"),
             dispatchers = dispatchers,
             managerScope = scope,
+            localSourceGateway = sources,
         )
         val browser = BrowserStore(
             manageSessions, manageHosts, BrowseRemoteService(coordinator), MutateRemoteNodeService(coordinator, hosts, transfers.tasks),
@@ -424,5 +428,61 @@ class BrowserPlaceTest {
         assertFalse(h.state.selectionMode)
         assertEquals(emptySet<String>(), h.state.selectedPaths)
         assertTrue(h.state.items.none { it.isSelected }, "rows must not look selected after navigateTo failed")
+    }
+
+    @Test
+    fun `Finishing uploads in the current folder never cancel a navigation out of it`() = browse { h ->
+        h.alfa.put("/srv/", "/srv/www/", "/srv/www/index.html")
+        h.open(h.alfa)
+        h.sources.add("content://u1", "u1.txt", "one".toByteArray())
+        h.sources.add("content://u2", "u2.txt", "two".toByteArray())
+        val uploadGate = CompletableDeferred<Unit>()
+        h.alfa.fs.chunkGate = { _, _ -> uploadGate.await() }
+        val plan = (h.transfers.planUpload(h.alfa.id, RemotePath.of("/srv"), listOf("content://u1", "content://u2")) as DomainResult.Success).value
+        h.transfers.enqueueUploads(plan, ConflictPolicy.KEEP_BOTH)
+        h.scope.advanceUntilIdle()
+
+        val navGate = CompletableDeferred<Unit>()
+        h.alfa.fs.listGate = { path -> if (path == RemotePath.of("/srv/www")) navGate.await() }
+        h.send(BrowserIntent.ClickItem("/srv/www"))
+
+        // Uploads finish while /srv/www is still opening: they must not cancel or undo the navigation.
+        uploadGate.complete(Unit)
+        h.scope.advanceUntilIdle()
+
+        navGate.complete(Unit)
+        h.scope.advanceUntilIdle()
+        assertEquals("alfa:/srv/www [index.html]", h.state.place())
+    }
+
+    @Test
+    fun `A mutation finishing after moving to another folder or tab does not refresh the new place`() = browse { h ->
+        h.openBoth()
+        val delGate = CompletableDeferred<Unit>()
+        h.alfa.fs.deleteGate = { delGate.await() }
+
+        h.send(
+            BrowserIntent.OpenDeleteConfirm(listOf("/srv/a.txt")),
+            BrowserIntent.ConfirmDialog,
+        )
+
+        // Move to beta:/srv, which has the same path name as alfa's /srv, and hold beta's listing.
+        var betaLists = 0
+        val betaGate = CompletableDeferred<Unit>()
+        h.beta.fs.listGate = {
+            betaLists++
+            betaGate.await()
+        }
+        h.send(BrowserIntent.ActivateHost(h.beta.id.value))
+        assertEquals(1, betaLists)
+
+        // alfa's delete finishes while beta:/srv is loading: it must not cancel/restart beta's listing.
+        delGate.complete(Unit)
+        h.scope.advanceUntilIdle()
+        assertEquals(1, betaLists, "a finished mutation on alfa must not refresh beta")
+
+        betaGate.complete(Unit)
+        h.scope.advanceUntilIdle()
+        assertEquals("beta:/srv [a.txt, b.txt]", h.state.place())
     }
 }
