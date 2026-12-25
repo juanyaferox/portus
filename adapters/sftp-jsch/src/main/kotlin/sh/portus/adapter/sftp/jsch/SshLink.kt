@@ -11,6 +11,8 @@ internal data class LinkPatience(
     val stuckWriteMillis: Long = 45_000L,
     /** For a browse/file-management operation to show any progress before being cut off. */
     val browseIdleMillis: Long = 30_000L,
+    /** How long unused parallel transfer connections stay open before being closed. */
+    val idleTransferMillis: Long = 60_000L,
 )
 
 /**

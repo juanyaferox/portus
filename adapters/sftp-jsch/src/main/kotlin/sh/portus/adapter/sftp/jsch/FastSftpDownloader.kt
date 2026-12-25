@@ -5,7 +5,9 @@ import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.SocketFactory
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -15,6 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.portus.domain.model.ByteRangeSet
 import sh.portus.domain.model.ByteSpan
@@ -42,6 +45,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -129,50 +133,125 @@ internal class PortusSocketFactory(
 /**
  * Bounded pool of warm, host-key-pinned SSH sessions dedicated to bulk SFTP transfers.
  * Keeps directory browsing responsive and eliminates repeated SSH handshakes across downloads.
+ *
+ * - Limits simultaneous SSH handshakes ([maxConcurrentOpens]) so `MaxStartups` / `ufw limit`
+ *   servers do not drop a burst of connections.
+ * - Remembers the highest working count for the session when the server rejects extra connections.
+ * - Closes idle pooled connections after [idleTimeoutMillis] of inactivity.
  */
 internal class TransferSessionPool(
     private val maxPooled: Int = DEFAULT_MAX_POOLED,
+    private val maxConcurrentOpens: Int = DEFAULT_MAX_CONCURRENT_OPENS,
+    private val idleTimeoutMillis: Long = DEFAULT_IDLE_TIMEOUT_MILLIS,
+    private val scope: CoroutineScope? = null,
+    private val nowNanos: () -> Long = System::nanoTime,
     private val opener: () -> SshLink,
 ) {
+    private class IdleEntry(val link: SshLink, val idleSinceNanos: Long)
+
     private val lock = Any()
-    private val idle = ArrayDeque<SshLink>()
+    private val idle = ArrayDeque<IdleEntry>()
     private val inUse = LinkedHashSet<SshLink>()
+    private val openPermits = Semaphore(maxConcurrentOpens.coerceAtLeast(1), true)
+    private var inFlightOpens = 0
+    private var cap = maxPooled.coerceAtLeast(1)
+    private var sweeper: Job? = null
 
     @Volatile
     private var closed = false
 
     fun acquireOrNull(): SshLink? {
         if (closed) return null
+        val stale = ArrayList<SshLink>()
+        val fastHit: SshLink?
+        var atCap = false
         synchronized(lock) {
-            while (idle.isNotEmpty()) {
-                val candidate = idle.removeFirst()
-                if (candidate.isConnected) {
-                    inUse.add(candidate)
-                    return candidate
-                } else {
-                    candidate.cut()
-                }
+            if (closed) return null
+            fastHit = popValidIdleLocked(stale)
+            if (fastHit == null && inUse.size + idle.size + inFlightOpens >= cap) {
+                atCap = true
             }
         }
-        val opened = runCatching { opener() }.getOrNull() ?: return null
-        synchronized(lock) {
-            if (closed) {
+        stale.forEach { it.cut() }
+        if (fastHit != null) return fastHit
+        if (atCap) return null
+
+        try {
+            openPermits.acquire()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return null
+        }
+
+        var reserved = false
+        try {
+            val staleAfterWait = ArrayList<SshLink>()
+            var reused: SshLink? = null
+            var skipOpen = false
+            synchronized(lock) {
+                if (closed) {
+                    skipOpen = true
+                } else {
+                    reused = popValidIdleLocked(staleAfterWait)
+                    if (reused == null) {
+                        if (inUse.size + idle.size + inFlightOpens >= cap) {
+                            skipOpen = true
+                        } else {
+                            inFlightOpens++
+                            reserved = true
+                        }
+                    }
+                }
+            }
+            staleAfterWait.forEach { it.cut() }
+            if (reused != null) return reused
+            if (skipOpen) return null
+
+            val opened = runCatching { opener() }.getOrNull()
+            if (opened == null) {
+                synchronized(lock) {
+                    inFlightOpens--
+                    reserved = false
+                    val active = inUse.size + idle.size
+                    if (active > 0) {
+                        cap = minOf(cap, active)
+                    }
+                }
+                return null
+            }
+            var shouldCut = false
+            synchronized(lock) {
+                inFlightOpens--
+                reserved = false
+                if (closed) {
+                    shouldCut = true
+                } else {
+                    inUse.add(opened)
+                    cap = maxOf(cap, minOf(maxPooled, inUse.size + idle.size))
+                }
+            }
+            if (shouldCut) {
                 opened.cut()
                 return null
             }
-            inUse.add(opened)
+            return opened
+        } finally {
+            if (reserved) {
+                synchronized(lock) { inFlightOpens-- }
+            }
+            openPermits.release()
         }
-        return opened
     }
 
     fun release(link: SshLink) {
         var shouldDisconnect = false
         synchronized(lock) {
             inUse.remove(link)
-            if (closed || !link.isConnected || idle.size >= maxPooled) {
+            if (closed || !link.isConnected || idle.size >= minOf(maxPooled, cap) || idleTimeoutMillis <= 0L) {
                 shouldDisconnect = true
             } else {
-                idle.addLast(link)
+                idle.addLast(IdleEntry(link, nowNanos()))
+                ensureSweeperLocked()
             }
         }
         if (shouldDisconnect) {
@@ -189,19 +268,81 @@ internal class TransferSessionPool(
 
     fun close() {
         val toClose = ArrayList<SshLink>()
+        val jobToCancel: Job?
         synchronized(lock) {
             if (closed) return
             closed = true
-            toClose.addAll(idle)
+            jobToCancel = sweeper
+            sweeper = null
+            idle.forEach { toClose.add(it.link) }
             toClose.addAll(inUse)
             idle.clear()
             inUse.clear()
         }
+        jobToCancel?.cancel()
         toClose.forEach { it.cut() }
+    }
+
+    private fun popValidIdleLocked(staleOut: MutableList<SshLink>): SshLink? {
+        val now = nowNanos()
+        while (idle.isNotEmpty()) {
+            val entry = idle.removeFirst()
+            val expired = idleTimeoutMillis > 0L && (now - entry.idleSinceNanos) >= idleTimeoutMillis * 1_000_000L
+            if (!expired && entry.link.isConnected) {
+                inUse.add(entry.link)
+                return entry.link
+            }
+            staleOut.add(entry.link)
+        }
+        return null
+    }
+
+    private fun ensureSweeperLocked() {
+        val sweepScope = scope ?: return
+        if (closed || idleTimeoutMillis <= 0L || sweeper?.isActive == true) return
+        sweeper = sweepScope.launch {
+            while (true) {
+                val waitMs = synchronized(lock) {
+                    if (closed || idle.isEmpty()) {
+                        sweeper = null
+                        return@launch
+                    }
+                    val elapsedMs = (nowNanos() - idle.first().idleSinceNanos) / 1_000_000L
+                    (idleTimeoutMillis - elapsedMs).coerceAtLeast(1L)
+                }
+                delay(waitMs)
+                val expired = ArrayList<SshLink>()
+                var done = false
+                synchronized(lock) {
+                    if (closed) {
+                        sweeper = null
+                        return@launch
+                    }
+                    val now = nowNanos()
+                    while (idle.isNotEmpty()) {
+                        val head = idle.first()
+                        val elapsedMs = (now - head.idleSinceNanos) / 1_000_000L
+                        if (elapsedMs >= idleTimeoutMillis || !head.link.isConnected) {
+                            expired.add(idle.removeFirst().link)
+                        } else {
+                            break
+                        }
+                    }
+                    if (idle.isEmpty()) {
+                        sweeper = null
+                        done = true
+                    }
+                }
+                expired.forEach { it.cut() }
+                if (done) return@launch
+            }
+        }
     }
 
     companion object {
         const val DEFAULT_MAX_POOLED = 6
+        const val DEFAULT_MAX_CONCURRENT_OPENS = 2
+        const val DEFAULT_IDLE_TIMEOUT_MILLIS = 60_000L
     }
 }
 

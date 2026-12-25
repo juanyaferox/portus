@@ -115,6 +115,8 @@ class JschSftpEngine internal constructor(
             val pinnedFingerprint = verifiedFingerprint
             val transferPool = TransferSessionPool(
                 maxPooled = TransferSessionPool.DEFAULT_MAX_POOLED,
+                idleTimeoutMillis = patience.idleTransferMillis,
+                scope = scope,
                 opener = {
                     openPinnedTransferSession(
                         target = target,
