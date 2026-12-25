@@ -320,14 +320,17 @@ class FakeRemoteFileSystem(
     var bytesDownloaded: Long = 0L
     var bytesUploaded: Long = 0L
 
-    /** Mimics servers with posix-rename@openssh.com (rename replaces an existing target). */
-    var posixRename: Boolean = false
+    /** Mimics servers with posix-rename@openssh.com, as OpenSSH: a rename told to can replace a file. */
+    var posixRename: Boolean = true
 
     /** Files whose reads fail with the given error (e.g. PermissionDenied for a root-owned file). */
     val unreadable = LinkedHashMap<RemotePath, SftpError>()
 
     /** Called before every folder listing; tests suspend here to catch a long listing half way. */
     var listGate: (suspend (path: RemotePath) -> Unit)? = null
+
+    /** Called before every rename; tests change the folder here just before it, as another client would. */
+    var renameGate: (suspend (from: RemotePath, to: RemotePath) -> Unit)? = null
 
     /** Called before every deletion; tests suspend here to catch a long one half way. */
     var deleteGate: (suspend (path: RemotePath) -> Unit)? = null
@@ -618,12 +621,13 @@ class FakeSftpSession(
         return DomainResult.ok(Unit)
     }
 
-    override suspend fun rename(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> {
+    override suspend fun rename(from: RemotePath, to: RemotePath, replace: Boolean): DomainResult<Unit, SftpError> {
+        fs.renameGate?.invoke(from, to)
         checkFailure()?.let { return DomainResult.err(it) }
         val existing = nodes[from] ?: return DomainResult.err(SftpError.NotFound(from))
         val target = nodes[to]
         if (target != null) {
-            val canReplace = fs.posixRename && !target.isNavigableDirectory && !existing.isNavigableDirectory
+            val canReplace = replace && fs.posixRename && !target.isNavigableDirectory && !existing.isNavigableDirectory
             if (!canReplace) return DomainResult.err(SftpError.AlreadyExists(to))
             nodes.remove(to)
             fileContents.remove(to)

@@ -38,6 +38,7 @@ import sh.portus.domain.port.outbound.UploadSource
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.lang.reflect.Field
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.SocketException
@@ -582,23 +583,19 @@ internal class JschSftpSession(
     }
 
     override suspend fun mkdir(path: RemotePath): DomainResult<Unit, SftpError> = execute(path) {
-        channel.mkdir(path.value)
+        refusingTaken(path) { channel.mkdir(path.value) }
     }
 
     override suspend fun createFile(path: RemotePath): DomainResult<Unit, SftpError> = execute(path) {
         // SFTP v3 through JSch has no exclusive create: look first, and never write over a name.
-        val taken = try {
-            channel.lstat(path.value)
-            true
-        } catch (e: SftpException) {
-            if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) false else throw e
-        }
-        if (taken) throw ExpectedFailure(SftpError.AlreadyExists(path))
+        if (isTaken(path)) throw ExpectedFailure(SftpError.AlreadyExists(path))
         channel.put(ByteArrayInputStream(ByteArray(0)), path.value, ChannelSftp.OVERWRITE)
     }
 
-    override suspend fun rename(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> = execute(to) {
-        channel.rename(from.value, to.value)
+    override suspend fun rename(from: RemotePath, to: RemotePath, replace: Boolean): DomainResult<Unit, SftpError> = execute(to) {
+        val replaces = replace && channel.getExtension(POSIX_RENAME) == "1"
+        usesPosixRename.setBoolean(channel, replaces)
+        if (replaces) channel.rename(from.value, to.value) else refusingTaken(to) { channel.rename(from.value, to.value) }
     }
 
     override suspend fun delete(path: RemotePath, recursive: Boolean): DomainResult<Unit, SftpError> = execute(path) {
@@ -612,7 +609,8 @@ internal class JschSftpSession(
         channel.chmod(permissions.mode, path.value)
     }
 
-    override suspend fun copy(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> = execute(to) {
+    override suspend fun copy(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> = execute(from) {
+        if (isTaken(to)) throw ExpectedFailure(SftpError.AlreadyExists(to))
         copyRecursive(from, to)
     }
 
@@ -623,6 +621,23 @@ internal class JschSftpSession(
                 runCatching { channel.disconnect() }
                 runCatching { session.disconnect() }
             }
+        }
+    }
+
+    private fun isTaken(path: RemotePath): Boolean = try {
+        channel.lstat(path.value)
+        true
+    } catch (e: SftpException) {
+        if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) false else throw e
+    }
+
+    /** [change], telling apart the refusal because [path] is taken: OpenSSH only says «Failure». */
+    private inline fun refusingTaken(path: RemotePath, change: () -> Unit) {
+        try {
+            change()
+        } catch (e: SftpException) {
+            if (e.id != ChannelSftp.SSH_FX_NO_SUCH_FILE && isTaken(path)) throw ExpectedFailure(SftpError.AlreadyExists(path))
+            throw e
         }
     }
 
@@ -739,5 +754,15 @@ internal class JschSftpSession(
         if (longname.isNullOrBlank()) return uid.toString() to gid.toString()
         val parts = longname.trim().split(Regex("\\s+"))
         return if (parts.size >= 4) parts[2] to parts[3] else uid.toString() to gid.toString()
+    }
+
+    private companion object {
+        const val POSIX_RENAME = "posix-rename@openssh.com"
+
+        /**
+         * JSch turns every rename into [POSIX_RENAME], which replaces the target, on the servers that offer
+         * it, with no setting to ask for SFTP's own rename, which refuses a taken name.
+         */
+        val usesPosixRename: Field = ChannelSftp::class.java.getDeclaredField("extension_posix_rename").apply { isAccessible = true }
     }
 }

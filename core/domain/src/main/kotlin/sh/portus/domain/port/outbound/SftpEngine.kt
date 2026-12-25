@@ -52,9 +52,20 @@ interface SftpBrowserOps {
 
     /** Creates an empty file at [path]; fails with [SftpError.AlreadyExists] and leaves it if one is there. */
     suspend fun createFile(path: RemotePath): DomainResult<Unit, SftpError>
-    suspend fun rename(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError>
+
+    /**
+     * Renames or moves [from] to [to]; fails with [SftpError.AlreadyExists] and leaves both if [to] is
+     * taken. With [replace] a file at [to] is replaced in one step, on the servers that can do it; the
+     * others still fail.
+     */
+    suspend fun rename(from: RemotePath, to: RemotePath, replace: Boolean = false): DomainResult<Unit, SftpError>
     suspend fun delete(path: RemotePath, recursive: Boolean = true): DomainResult<Unit, SftpError>
     suspend fun chmod(path: RemotePath, permissions: PosixPermissions): DomainResult<Unit, SftpError>
+
+    /**
+     * Copies [from], a folder whole, to [to]; fails with [SftpError.AlreadyExists] and leaves [to] if it
+     * is there.
+     */
     suspend fun copy(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError>
 }
 
