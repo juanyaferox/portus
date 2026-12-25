@@ -11,6 +11,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -46,6 +47,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.ui.text.input.ImeAction
@@ -80,6 +83,7 @@ import sh.portus.designsystem.compose.theme.PortusThemeTokens
 import sh.portus.presentation.common.TofuPromptUi
 import sh.portus.presentation.common.ValidationReason
 import sh.portus.presentation.hosts.BookmarkChipUi
+import sh.portus.presentation.hosts.HostAccess
 import sh.portus.presentation.hosts.HostCardStatus
 import sh.portus.presentation.hosts.HostCardUi
 import sh.portus.presentation.hosts.HostEditorFormUi
@@ -493,7 +497,11 @@ private fun HostModuleWidget(
         ) {
             HostTelemetryCell(
                 label = "acceso",
-                value = if (host.usesSshKey) "Clave SSH" else "Contraseña",
+                value = when (host.access) {
+                    HostAccess.PASSWORD -> "Contraseña"
+                    HostAccess.SSH_KEY -> "Clave SSH"
+                    HostAccess.NONE -> "Por la red"
+                },
                 modifier = Modifier.weight(1f),
             )
             PortusVerticalDottedDivider(color = colors.border, modifier = Modifier.padding(vertical = 10.dp))
@@ -706,12 +714,14 @@ internal fun HostEditorSheetContent(
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
             )
 
-            if (!form.useSshKey) {
-                PortusTextField(
+            AccessPicker(selected = form.access, onSelect = { onIntent(HostsIntent.SetAccess(it)) })
+
+            when (form.access) {
+                HostAccess.PASSWORD -> PortusTextField(
                     value = form.password,
                     onValueChange = { onIntent(HostsIntent.UpdatePassword(it)) },
                     label = "Contraseña Linux",
-                    placeholder = if (form.isEditing && !form.asksPasswordAgain) "Vacío = mantener la guardada" else null,
+                    placeholder = if (form.hasSavedPassword && !form.asksPasswordAgain) KEEPS_SAVED else null,
                     error = errorFor(EditorField.PASSWORD),
                     secure = true,
                     revealed = showPassword,
@@ -723,25 +733,27 @@ internal fun HostEditorSheetContent(
                         )
                     },
                 )
-            } else {
-                PortusTextField(
-                    value = form.sshPrivateKey,
-                    onValueChange = { onIntent(HostsIntent.UpdateSshKey(it)) },
-                    label = "Clave privada OpenSSH / PEM",
-                    placeholder = "-----BEGIN OPENSSH PRIVATE KEY-----",
-                    error = errorFor(EditorField.KEY),
-                    lines = 5,
-                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
-                )
-                PortusTextField(
-                    value = form.sshPassphrase,
-                    onValueChange = { onIntent(HostsIntent.UpdateSshPassphrase(it)) },
-                    label = "Passphrase",
-                    placeholder = if (form.asksPassphraseAgain) null else "Opcional",
-                    error = errorFor(EditorField.PASSPHRASE),
-                    secure = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
-                )
+                HostAccess.SSH_KEY -> {
+                    PortusTextField(
+                        value = form.sshPrivateKey,
+                        onValueChange = { onIntent(HostsIntent.UpdateSshKey(it)) },
+                        label = "Clave privada OpenSSH / PEM",
+                        placeholder = if (form.hasSavedKey) KEEPS_SAVED else "-----BEGIN OPENSSH PRIVATE KEY-----",
+                        error = errorFor(EditorField.KEY),
+                        lines = 5,
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                    )
+                    PortusTextField(
+                        value = form.sshPassphrase,
+                        onValueChange = { onIntent(HostsIntent.UpdateSshPassphrase(it)) },
+                        label = "Passphrase",
+                        placeholder = if (form.asksPassphraseAgain) null else "Opcional",
+                        error = errorFor(EditorField.PASSPHRASE),
+                        secure = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
+                    )
+                }
+                HostAccess.NONE -> PortusDialogText("El servidor te reconoce por la red, como con Tailscale SSH.")
             }
 
             PortusTextField(
@@ -757,13 +769,6 @@ internal fun HostEditorSheetContent(
             )
 
             LedPicker(selected = form.accentKey, onSelect = { onIntent(HostsIntent.UpdateAccentKey(it)) })
-
-            EditorSwitchRow(
-                title = "Usar clave SSH",
-                subtitle = if (form.useSshKey) "Entra con una clave privada" else "Entra con la contraseña",
-                checked = form.useSshKey,
-                onCheckedChange = { onIntent(HostsIntent.ToggleAuthMode(it)) },
-            )
 
             // Turning it on checks the connected server first; it waits while that runs.
             EditorSwitchRow(
@@ -870,11 +875,68 @@ private val PortDigits = InputTransformation {
     if (length > 5 || asCharSequence().any { !it.isDigit() }) revertAllChanges()
 }
 
-/** The host's LED colour: three keys, the chosen one inverted like the dock's active key. */
+private const val KEEPS_SAVED = "Vacío = mantener la guardada"
+
+/** One key of a choice in the editor; the chosen one is inverted like the dock's active key. */
+@Composable
+private fun EditorChoiceKey(label: String, active: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, swatch: Color? = null) {
+    val colors = PortusThemeTokens.colors
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .background(if (active) colors.textPrimary else colors.surface, shape)
+            .portusPressable(shape, onClick = onClick, role = Role.RadioButton)
+            .semantics { selected = active }
+            .padding(horizontal = 10.dp),
+    ) {
+        if (swatch != null) PortusSignalDot(active = active, activeColor = swatch, inactiveColor = swatch, size = 7.dp)
+        Text(
+            text = label,
+            style = PortusThemeTokens.mono.meta,
+            color = if (active) colors.canvas else colors.textMuted,
+            maxLines = 1,
+            softWrap = false,
+            // Its whole text is the least it takes, not its longest word.
+            modifier = Modifier.width(IntrinsicSize.Max),
+        )
+    }
+}
+
+/** How the server lets the user in. The keys share a row, or take more when the letters are big. */
+@Composable
+private fun AccessPicker(selected: HostAccess, onSelect: (HostAccess) -> Unit) {
+    Column {
+        PortusFieldLabel(label = "acceso")
+        Spacer(Modifier.height(8.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            listOf(
+                HostAccess.PASSWORD to "Contraseña",
+                HostAccess.SSH_KEY to "Clave SSH",
+                HostAccess.NONE to "Sin contraseña",
+            ).forEach { (access, label) ->
+                // As wide as its letters ask (the margins count as three more), so none is cut.
+                EditorChoiceKey(
+                    label = label,
+                    active = selected == access,
+                    onClick = { onSelect(access) },
+                    modifier = Modifier.weight(label.length + 3f),
+                )
+            }
+        }
+    }
+}
+
+/** The host's LED colour: three keys. */
 @Composable
 private fun LedPicker(selected: String, onSelect: (String) -> Unit) {
     val colors = PortusThemeTokens.colors
-    val mono = PortusThemeTokens.mono
     Column {
         PortusFieldLabel(label = "led")
         Spacer(Modifier.height(8.dp))
@@ -884,26 +946,7 @@ private fun LedPicker(selected: String, onSelect: (String) -> Unit) {
                 Triple("sky", "Cian", colors.info),
                 Triple("amber", "Ámbar", colors.warn),
             ).forEach { (key, label, swatch) ->
-                val active = selected == key
-                val shape = RoundedCornerShape(16.dp)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .background(if (active) colors.textPrimary else colors.surface, shape)
-                        .portusPressable(shape, onClick = { onSelect(key) }, role = Role.RadioButton)
-                        .padding(horizontal = 10.dp),
-                ) {
-                    PortusSignalDot(active = active, activeColor = swatch, inactiveColor = swatch, size = 7.dp)
-                    Text(
-                        text = label,
-                        style = mono.meta,
-                        color = if (active) colors.canvas else colors.textMuted,
-                        maxLines = 1,
-                    )
-                }
+                EditorChoiceKey(label, active = selected == key, onClick = { onSelect(key) }, modifier = Modifier.weight(1f), swatch = swatch)
             }
         }
     }

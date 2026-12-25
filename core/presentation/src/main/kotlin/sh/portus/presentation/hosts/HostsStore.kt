@@ -66,7 +66,7 @@ class HostsStore(
                         addressDisplay = "${profile.username}@${profile.address.display()}",
                         username = profile.username,
                         accentKey = profile.accentColorKey,
-                        usesSshKey = profile.authMethod is AuthMethod.SshKey,
+                        access = profile.authMethod.toAccess(),
                         status = when (session?.status) {
                             SessionStatus.Connected -> HostCardStatus.Connected
                             SessionStatus.Connecting -> HostCardStatus.Connecting
@@ -116,7 +116,7 @@ class HostsStore(
             }
             is HostsIntent.UpdateUsername -> updateEditor { copy(username = intent.value, validationError = null) }
             is HostsIntent.UpdatePassword -> updateEditor { copy(password = intent.value, validationError = null) }
-            is HostsIntent.ToggleAuthMode -> updateEditor { copy(useSshKey = intent.useSshKey, validationError = null) }
+            is HostsIntent.SetAccess -> updateEditor { copy(access = intent.access, validationError = null) }
             is HostsIntent.UpdateSshKey -> updateEditor { copy(sshPrivateKey = intent.value, validationError = null) }
             is HostsIntent.UpdateSshPassphrase -> updateEditor { copy(sshPassphrase = intent.value, validationError = null) }
             is HostsIntent.UpdateInitialPath -> updateEditor { copy(initialPath = intent.value) }
@@ -213,7 +213,7 @@ class HostsStore(
                 host = profile.address.host,
                 port = profile.address.port.toString(),
                 username = profile.username,
-                useSshKey = auth is AuthMethod.SshKey,
+                access = auth.toAccess(),
                 initialPath = profile.initialPath?.value.orEmpty(),
                 accentKey = profile.accentColorKey,
                 copyOnServer = profile.copyOnServer,
@@ -232,8 +232,10 @@ class HostsStore(
             form.host.isBlank() -> ValidationReason.EMPTY_HOST
             portNum == null || portNum !in 1..65535 -> ValidationReason.INVALID_PORT
             form.username.isBlank() -> ValidationReason.EMPTY_USERNAME
-            !form.useSshKey && !form.isEditing && form.password.isEmpty() -> ValidationReason.MISSING_PASSWORD
-            form.useSshKey && !form.isEditing && form.sshPrivateKey.isBlank() -> ValidationReason.MISSING_SSH_KEY
+            form.access == HostAccess.PASSWORD && !form.hasSavedPassword && form.password.isEmpty() ->
+                ValidationReason.MISSING_PASSWORD
+            form.access == HostAccess.SSH_KEY && !form.hasSavedKey && form.sshPrivateKey.isBlank() ->
+                ValidationReason.MISSING_SSH_KEY
             form.asksPasswordAgain && form.password.isEmpty() -> ValidationReason.RETYPE_PASSWORD
             form.asksPassphraseAgain && form.sshPassphrase.isEmpty() -> ValidationReason.RETYPE_PASSPHRASE
             else -> null
@@ -251,13 +253,13 @@ class HostsStore(
 
         updateEditor { copy(isSaving = true) }
         scope.launch {
-            val authInput = if (form.useSshKey) {
-                AuthInput.SshKey(
+            val authInput = when (form.access) {
+                HostAccess.PASSWORD -> AuthInput.Password(form.password.takeIf { it.isNotEmpty() })
+                HostAccess.SSH_KEY -> AuthInput.SshKey(
                     privateKeyPem = form.sshPrivateKey.takeIf { it.isNotBlank() },
                     passphrase = form.sshPassphrase.takeIf { it.isNotEmpty() },
                 )
-            } else {
-                AuthInput.Password(form.password.takeIf { it.isNotEmpty() })
+                HostAccess.NONE -> AuthInput.None
             }
             val result = manageHosts.saveHost(
                 SaveHostRequest(
@@ -422,6 +424,12 @@ class HostsStore(
             manageHosts.deleteHost(HostId(target.id))
             _effects.emit(HostsEffect.ShowMessage(UiMessage.HostDeleted(target.name)))
         }
+    }
+
+    private fun AuthMethod.toAccess(): HostAccess = when (this) {
+        is AuthMethod.Password -> HostAccess.PASSWORD
+        is AuthMethod.SshKey -> HostAccess.SSH_KEY
+        AuthMethod.None -> HostAccess.NONE
     }
 
     private fun computeInitials(name: String): String {

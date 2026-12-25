@@ -1,0 +1,115 @@
+package sh.portus.ui.compose
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import sh.portus.designsystem.compose.components.PortusSheetBody
+import sh.portus.designsystem.compose.components.portusBackdrop
+import sh.portus.designsystem.compose.theme.PortusAccent
+import sh.portus.designsystem.compose.theme.PortusTheme
+import sh.portus.designsystem.compose.theme.PortusThemeStyle
+import sh.portus.presentation.hosts.HostAccess
+import sh.portus.presentation.hosts.HostEditorFormUi
+import sh.portus.presentation.hosts.HostsIntent
+import sh.portus.ui.compose.hosts.HostEditorSheetContent
+
+/** The server form on the smallest phone and with big letters (captures under build/screenshots). */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w360dp-h640dp-xxhdpi")
+class ServerEditorTest {
+
+    @get:Rule
+    val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private val intents = mutableListOf<HostsIntent>()
+    private var form by mutableStateOf(HostEditorFormUi(name = "NAS", host = "192.0.2.5", username = "ana"))
+    private var fontScale by mutableFloatStateOf(1f)
+
+    private fun show(content: @Composable () -> Unit) {
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                PortusTheme(style = PortusThemeStyle.CARBON, accent = PortusAccent.EMERALD) {
+                    Box(Modifier.fillMaxSize().portusBackdrop(), contentAlignment = Alignment.BottomCenter) { content() }
+                }
+            }
+        }
+        compose.waitForIdle()
+    }
+
+    private fun showEditor() = show { PortusSheetBody { HostEditorSheetContent(form = form, onIntent = { intents += it }) } }
+
+    private fun capture(name: String) {
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        val root = compose.activity.window.decorView
+        val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+        root.draw(Canvas(bitmap))
+        val dir = File("build/screenshots").apply { mkdirs() }
+        File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    /** Not all its letters fit in the one line it has. */
+    private fun SemanticsNodeInteraction.isCut(): Boolean {
+        val layouts = mutableListOf<TextLayoutResult>()
+        performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        return layouts.single().let { it.getLineEnd(0) < it.layoutInput.text.length }
+    }
+
+    @Test
+    fun theThreeWaysInAreReadWholeAtAnyLetterSize() {
+        showEditor()
+        for (scale in (100..150 step 5).map { it / 100f }) {
+            fontScale = scale
+            compose.waitForIdle()
+            for (label in listOf("Contraseña", "Clave SSH", "Sin contraseña")) {
+                assertFalse("«$label» is cut at $scale", compose.onNodeWithText(label).isCut())
+            }
+        }
+        capture("editor-access-font15")
+    }
+
+    @Test
+    fun withoutPasswordThereIsNothingToTypeButWhyItWorks() {
+        showEditor()
+        compose.onNodeWithText("Sin contraseña").performScrollTo().performClick()
+        assertEquals(listOf<HostsIntent>(HostsIntent.SetAccess(HostAccess.NONE)), intents.toList())
+
+        form = form.copy(access = HostAccess.NONE)
+        compose.waitForIdle()
+        compose.onNodeWithText("Sin contraseña").assertIsSelected()
+        compose.onNodeWithText("CONTRASEÑA LINUX").assertDoesNotExist()
+        compose.onNodeWithText("El servidor te reconoce por la red, como con Tailscale SSH.").assertExists()
+        capture("editor-access-none")
+    }
+}

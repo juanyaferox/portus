@@ -45,6 +45,7 @@ import sh.portus.domain.service.TransferRemoteFileService
 import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.common.ValidationReason
+import sh.portus.presentation.hosts.HostAccess
 import sh.portus.presentation.hosts.HostCardStatus
 import sh.portus.presentation.hosts.HostEditorFormUi
 import sh.portus.presentation.hosts.HostsEffect
@@ -209,6 +210,39 @@ class HostEditorTest {
             HostsIntent.SaveEditor(connectAfterSave = false),
         )
         assertNull(editor, "saved without asking")
+    }
+
+    @Test
+    fun `Choosing another way in asks for what it needs`() = editorTest {
+        val nas = saved("nas", "192.0.2.5")
+        then(HostsIntent.OpenEditHost(nas))
+        then(HostsIntent.SetAccess(HostAccess.SSH_KEY), HostsIntent.SaveEditor(connectAfterSave = false))
+        assertEquals(ValidationReason.MISSING_SSH_KEY, editor!!.validationError)
+
+        val tailnet = saved("tailnet", "192.0.2.6", AuthInput.None)
+        then(HostsIntent.OpenEditHost(tailnet))
+        assertEquals(HostAccess.NONE, editor!!.access)
+        then(HostsIntent.SetAccess(HostAccess.PASSWORD), HostsIntent.SaveEditor(connectAfterSave = false))
+        assertEquals(ValidationReason.MISSING_PASSWORD, editor!!.validationError)
+    }
+
+    @Test
+    fun `A server without password asks for nothing, not even at another address`() = editorTest {
+        then(
+            HostsIntent.OpenNewHost,
+            HostsIntent.UpdateName("tailnet"),
+            HostsIntent.UpdateHost("192.0.2.5"),
+            HostsIntent.UpdateUsername("ana"),
+            HostsIntent.SetAccess(HostAccess.NONE),
+            HostsIntent.SaveEditor(connectAfterSave = false),
+        )
+        val card = store.state.value.hosts.single()
+        assertEquals(HostAccess.NONE, card.access)
+
+        then(HostsIntent.OpenEditHost(card.id))
+        then(HostsIntent.UpdateHost("192.0.2.6"), HostsIntent.SaveEditor(connectAfterSave = false))
+        assertNull(editor)
+        assertEquals("192.0.2.6", hosts.getById(HostId(card.id))!!.address.host)
     }
 
     @Test
