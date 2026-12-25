@@ -239,6 +239,11 @@ class AndroidTransferBackgroundBridge(
 
     private val completionNotificationIds = HashMap<String, Int>()
 
+    private class Finished(val task: TransferTask, val notifyAlone: () -> Unit)
+
+    /** What ended since the queue was last empty. A retried transfer counts once, as it ended last. */
+    private val finished = LinkedHashMap<TransferId, Finished>()
+
     init {
         PortusTransferService.openApp.set(openApp)
         // The queue lives in memory: what an earlier process left paused can no longer be resumed.
@@ -294,6 +299,7 @@ class AndroidTransferBackgroundBridge(
                 pausedTasks.isEmpty() -> nm?.cancel(PortusTransferService.PAUSED_NOTIFICATION_ID)
                 wasActive || newlyPaused -> showPaused()
             }
+            notifyFinished()
             return
         }
 
@@ -374,8 +380,69 @@ class AndroidTransferBackgroundBridge(
         runCatching { nm.notify(PortusTransferService.PAUSED_NOTIFICATION_ID, builder.build()) }
     }
 
+    /** One notification for all that ended, once nothing is active. With the app open the toast says it. */
+    private fun notifyFinished() {
+        val ended = finished.values.toList()
+        finished.clear()
+        if (ended.isEmpty() || appInForeground) return
+        if (ended.size == 1) ended.single().notifyAlone() else notifyBatch(ended.map { it.task })
+    }
+
+    private fun finish(task: TransferTask, notifyAlone: () -> Unit) {
+        finished[task.id] = Finished(task, notifyAlone)
+        if (activeTasks.isEmpty()) notifyFinished()
+    }
+
+    private fun notifyBatch(tasks: List<TransferTask>) {
+        val appContext = context.applicationContext
+        PortusTransferService.ensureChannels(appContext)
+        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+
+        val outcomes = tasks.mapNotNull { (it.state as? TransferState.Completed)?.outcome }
+        val failures = tasks.mapNotNull { task -> (task.state as? TransferState.Failed)?.let { reasonOf(task, it.error) } }
+        val kind = when (tasks.count { it.purpose == TransferPurpose.UPLOAD }) {
+            0 -> "descargas"
+            tasks.size -> "subidas"
+            else -> "transferencias"
+        }
+        val title = when {
+            failures.isEmpty() -> "${tasks.size} $kind completadas"
+            outcomes.isEmpty() -> "${tasks.size} $kind fallidas"
+            else -> "${outcomes.size} de ${tasks.size} $kind completadas"
+        }
+        val places = tasks.map {
+            if (it.purpose == TransferPurpose.UPLOAD) "${it.hostName}:${it.remotePath.parent().value}" else "Descargas/Portus"
+        }
+        val text = when (failures.distinct().size) {
+            0 -> places.distinct().joinToString(" · ")
+            1 -> failures.first()
+            else -> "Abre Portus para ver qué falló."
+        }
+        val skipped = outcomes.sumOf { (it as? TransferOutcome.SavedLocally)?.skippedEntries ?: 0 }
+
+        val notification = NotificationCompat.Builder(appContext, PortusTransferService.CHANNEL_DONE)
+            .setColor(ContextCompat.getColor(appContext, R.color.portus_notification_accent))
+            .setSmallIcon(if (failures.isEmpty()) R.drawable.ic_portus_notif_done else R.drawable.ic_portus_notif_error)
+            .setContentTitle(title)
+            .setContentText(text + skippedText(skipped))
+            .setAutoCancel(true)
+            .setContentIntent(PortusTransferService.openAppPendingIntent(appContext))
+            .build()
+        runCatching { nm.notify(PortusTransferService.nextCompletionId(), notification) }
+    }
+
     @Synchronized
     override fun onTransferCompleted(task: TransferTask, localFile: LocalFileRef) {
+        when (task.purpose) {
+            // Someone waits for this file: it is not kept for the end of the queue.
+            TransferPurpose.OPEN_PREVIEW -> notifyDownloaded(task, localFile)
+            TransferPurpose.DOWNLOAD -> finish(task) { notifyDownloaded(task, localFile) }
+            // Uploads never produce a local file; their completion goes through onUploadCompleted.
+            TransferPurpose.UPLOAD -> Unit
+        }
+    }
+
+    private fun notifyDownloaded(task: TransferTask, localFile: LocalFileRef) {
         val appContext = context.applicationContext
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
@@ -388,9 +455,6 @@ class AndroidTransferBackgroundBridge(
             return
         }
 
-        // Uploads never produce a local file; their completion goes through onUploadCompleted.
-        if (task.purpose == TransferPurpose.UPLOAD) return
-
         PortusTransferService.ensureChannels(appContext)
 
         val isPreview = task.purpose == TransferPurpose.OPEN_PREVIEW
@@ -398,11 +462,10 @@ class AndroidTransferBackgroundBridge(
         val sizeText = ByteSizeFormatter.format(localFile.sizeBytes)
         val skipped = ((task.state as? TransferState.Completed)?.outcome as? TransferOutcome.SavedLocally)
             ?.skippedEntries ?: 0
-        val skippedText = if (skipped > 0) " · ${countEs(skipped, "omitido", "omitidos")} sin acceso" else ""
         val subtitle = if (isPreview) {
             "${localFile.fileName} ($sizeText) · Caché temporal · Toca para abrir"
         } else {
-            "${localFile.fileName} ($sizeText) · Descargas/Portus$skippedText"
+            "${localFile.fileName} ($sizeText) · Descargas/Portus${skippedText(skipped)}"
         }
         val completedIcon = if (isPreview) R.drawable.ic_portus_notif_open else R.drawable.ic_portus_notif_done
 
@@ -437,9 +500,10 @@ class AndroidTransferBackgroundBridge(
     }
 
     @Synchronized
-    override fun onUploadCompleted(task: TransferTask, remotePath: RemotePath) {
-        // In the foreground the transfer sheet and the refreshed listing already show it.
-        if (appInForeground) return
+    override fun onUploadCompleted(task: TransferTask, remotePath: RemotePath) =
+        finish(task) { notifyUploaded(task, remotePath) }
+
+    private fun notifyUploaded(task: TransferTask, remotePath: RemotePath) {
         val appContext = context.applicationContext
         PortusTransferService.ensureChannels(appContext)
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -464,16 +528,14 @@ class AndroidTransferBackgroundBridge(
 
     @Synchronized
     override fun onTransferFailed(task: TransferTask, error: SftpError) {
+        // No toast says that a file could not be opened, so this one is told even with the app open.
+        if (task.purpose == TransferPurpose.OPEN_PREVIEW) notifyFailed(task, error) else finish(task) { notifyFailed(task, error) }
+    }
+
+    private fun notifyFailed(task: TransferTask, error: SftpError) {
         val appContext = context.applicationContext
         PortusTransferService.ensureChannels(appContext)
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-
-        val ff = task.folderFiles
-        val reason = if (task.isFolderUpload && ff != null && ff.failed > 0 && ff.done > 0) {
-            "${ff.done} de ${ff.found} archivos subidos · ${countEs(ff.failed, "falló", "fallaron")}"
-        } else {
-            failureReason(error)
-        }
 
         val verb = when (task.purpose) {
             TransferPurpose.UPLOAD -> "No se pudo subir"
@@ -484,13 +546,25 @@ class AndroidTransferBackgroundBridge(
             .setColor(ContextCompat.getColor(appContext, R.color.portus_notification_accent))
             .setSmallIcon(R.drawable.ic_portus_notif_error)
             .setContentTitle("$verb ${task.fileName}")
-            .setContentText(reason)
+            .setContentText(reasonOf(task, error))
             .setAutoCancel(true)
             .setContentIntent(PortusTransferService.openAppPendingIntent(appContext))
             .build()
 
         runCatching { nm.notify(PortusTransferService.nextCompletionId(), notification) }
     }
+
+    private fun reasonOf(task: TransferTask, error: SftpError): String {
+        val ff = task.folderFiles
+        return if (task.isFolderUpload && ff != null && ff.failed > 0 && ff.done > 0) {
+            "${ff.done} de ${ff.found} archivos subidos · ${countEs(ff.failed, "falló", "fallaron")}"
+        } else {
+            failureReason(error)
+        }
+    }
+
+    private fun skippedText(skipped: Int): String =
+        if (skipped > 0) " · ${countEs(skipped, "omitido", "omitidos")} sin acceso" else ""
 
     private fun buildSummary(activeTasks: List<TransferTask>): PortusTransferService.OngoingSummary {
         val running = activeTasks.filter { it.state is TransferState.Running }

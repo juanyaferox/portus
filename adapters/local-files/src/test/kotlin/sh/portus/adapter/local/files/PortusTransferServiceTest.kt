@@ -26,6 +26,7 @@ import org.robolectric.android.controller.ServiceController
 import org.robolectric.shadows.ShadowPowerManager
 import org.robolectric.shadows.ShadowSystemClock
 import sh.portus.domain.model.HostId
+import sh.portus.domain.model.LocalFileRef
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.RetryReason
 import sh.portus.domain.model.SftpError
@@ -291,6 +292,138 @@ class PortusTransferServiceTest {
         bridge.onActiveTransfersChanged(emptyList())
         assertNull(ongoing())
     }
+
+    @Test
+    fun aLongQueueEndsInOneNotification() {
+        val all = (1..60).map { task("f$it.txt") }
+        bridge.onActiveTransfersChanged(all)
+        all.dropLast(1).forEach { downloaded(it.fileName) }
+        bridge.onActiveTransfersChanged(all.takeLast(1))
+        assertTrue("nothing is told until the queue is empty", finishedNotifications().isEmpty())
+
+        downloaded("f60.txt")
+        bridge.onActiveTransfersChanged(emptyList())
+
+        val shown = finishedNotifications().single()
+        assertEquals("60 descargas completadas", shown.title)
+        assertEquals("Descargas/Portus", shown.text)
+        assertEquals(openApp.component, shown.tapTarget)
+    }
+
+    @Test
+    fun aQueueOfOneSaysWhichFileAndOpensIt() {
+        bridge.onActiveTransfersChanged(listOf(task("foto.jpg")))
+        downloaded("foto.jpg")
+        bridge.onActiveTransfersChanged(emptyList())
+
+        val shown = finishedNotifications().single()
+        assertEquals("Descarga completada", shown.title)
+        assertEquals("foto.jpg (1 KB) · Descargas/Portus", shown.text)
+        assertEquals(Intent.ACTION_VIEW, shadowOf(shown.contentIntent).savedIntent.action)
+    }
+
+    @Test
+    fun aQueueWithFailuresSaysHowManyMadeItAndWhyTheRestDidNot() {
+        val bridge = AndroidTransferBackgroundBridge(app, openApp, failureReason = { if (it is SftpError.Unknown) "No queda espacio." else "Sin permiso." })
+        val noAccess = SftpError.PermissionDenied(RemotePath.of("/srv"))
+        val full = SftpError.Unknown("x")
+        fun end(vararg failures: SftpError): Notification {
+            notifications.cancelAll()
+            bridge.onActiveTransfersChanged(listOf(task("a.txt")))
+            downloaded("a.txt", bridge = bridge)
+            failures.forEachIndexed { i, error -> bridge.onTransferFailed(task("b$i.txt", TransferState.Failed(error)), error) }
+            bridge.onActiveTransfersChanged(emptyList())
+            return finishedNotifications().single()
+        }
+
+        val sameReason = end(full, full)
+        assertEquals("1 de 3 descargas completadas", sameReason.title)
+        assertEquals("No queda espacio.", sameReason.text)
+
+        assertEquals("Abre Portus para ver qué falló.", end(full, noAccess).text)
+    }
+
+    @Test
+    fun aFailureThatARetryFixedBeforeTheEndIsNotCounted() {
+        bridge.onActiveTransfersChanged(listOf(task("a.txt"), task("b.txt")))
+        bridge.onTransferFailed(task("a.txt", TransferState.Failed(SftpError.Unknown("x"))), SftpError.Unknown("x"))
+        downloaded("a.txt")
+        downloaded("b.txt")
+        bridge.onActiveTransfersChanged(emptyList())
+
+        assertEquals("2 descargas completadas", finishedNotifications().single().title)
+    }
+
+    @Test
+    fun whenAllFailItIsNotCalledCompleted() {
+        bridge.onActiveTransfersChanged(listOf(task("a.txt")))
+        val error = SftpError.Unknown("x")
+        listOf("a.txt", "b.txt").forEach {
+            bridge.onTransferFailed(task(it, TransferState.Failed(error), TransferPurpose.UPLOAD), error)
+        }
+        bridge.onActiveTransfersChanged(emptyList())
+
+        assertEquals("2 subidas fallidas", finishedNotifications().single().title)
+    }
+
+    @Test
+    fun aQueueOfBothKindsNamesEveryDestinationAndWhatWasLeftOut() {
+        bridge.onActiveTransfersChanged(listOf(task("a.zip")))
+        downloaded("a.zip", skipped = 3)
+        listOf("/srv/b.txt", "/srv/c.txt").map(RemotePath::of).forEach {
+            val state = TransferState.Completed(TransferOutcome.Uploaded(it, 1L))
+            bridge.onUploadCompleted(task(it.name, state, TransferPurpose.UPLOAD), it)
+        }
+        bridge.onActiveTransfersChanged(emptyList())
+
+        val shown = finishedNotifications().single()
+        assertEquals("3 transferencias completadas", shown.title)
+        assertEquals("Descargas/Portus · nas:/srv · 3 omitidos sin acceso", shown.text)
+    }
+
+    @Test
+    fun withTheAppOpenTheToastSaysItAndNoNotificationDoes() {
+        bridge.setAppInForeground(true)
+        bridge.onActiveTransfersChanged(listOf(task("a.txt"), task("b.txt")))
+        downloaded("a.txt")
+        bridge.onTransferFailed(task("b.txt"), SftpError.Unknown("x"))
+        bridge.onActiveTransfersChanged(emptyList())
+        assertTrue(finishedNotifications().isEmpty())
+
+        // Left while it was running: the notification tells about all of it, and only about it.
+        bridge.onActiveTransfersChanged(listOf(task("c.txt"), task("d.txt")))
+        downloaded("c.txt")
+        bridge.setAppInForeground(false)
+        downloaded("d.txt")
+        bridge.onActiveTransfersChanged(emptyList())
+        assertEquals("2 descargas completadas", finishedNotifications().single().title)
+    }
+
+    @Test
+    fun aFileBeingOpenedIsToldAtOnceAndItsFailureEvenWithTheAppOpen() {
+        bridge.onActiveTransfersChanged(listOf(task("big.bin"), task("doc.pdf", purpose = TransferPurpose.OPEN_PREVIEW)))
+        downloaded("doc.pdf", purpose = TransferPurpose.OPEN_PREVIEW)
+        assertEquals("Listo para abrir", finishedNotifications().single().title)
+        notifications.cancelAll()
+
+        // No toast tells this one.
+        bridge.setAppInForeground(true)
+        bridge.onTransferFailed(task("doc.pdf", purpose = TransferPurpose.OPEN_PREVIEW), SftpError.Unknown("x"))
+        assertEquals("No se pudo abrir doc.pdf", finishedNotifications().single().title)
+    }
+
+    private fun downloaded(
+        name: String,
+        skipped: Int = 0,
+        purpose: TransferPurpose = TransferPurpose.DOWNLOAD,
+        bridge: AndroidTransferBackgroundBridge = this.bridge,
+    ) {
+        val file = LocalFileRef("content://portus/$name", name, "text/plain", 1024L)
+        bridge.onTransferCompleted(task(name, TransferState.Completed(TransferOutcome.SavedLocally(file, skipped)), purpose), file)
+    }
+
+    private fun finishedNotifications(): List<Notification> =
+        shadowOf(notifications).allNotifications.filter { it.channelId == PortusTransferService.CHANNEL_DONE }
 
     private val pressed = mutableListOf<String>()
 
