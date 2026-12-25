@@ -27,6 +27,8 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataOutputStream
 import java.io.EOFException
+import java.io.FilterInputStream
+import java.io.FilterOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -55,12 +57,24 @@ import java.util.concurrent.locks.LockSupport
  * - Disables Nagle (TCP_NODELAY) for low-latency SFTP pipelining.
  * - Wraps socket streams in large buffered streams to slash per-packet JNI recv/send syscalls.
  *   (Safe with JSch because com.jcraft.jsch.IO.put() always flushes every packet.)
+ * - Can close the socket, and tell how long a write has been stuck, from any thread (see [SshLink]).
  */
 internal class PortusSocketFactory(
     private val connectTimeoutMs: Int,
 ) : SocketFactory {
+    @Volatile
+    private var open: Socket? = null
+
+    @Volatile
+    private var lastRead = System.nanoTime()
+
+    /** When the write now waiting for the network began; 0 while none does. */
+    @Volatile
+    private var writingSince = 0L
+
     override fun createSocket(host: String, port: Int): Socket {
         return Socket().apply {
+            open = this
             tcpNoDelay = true
             runCatching { receiveBufferSize = TCP_RECV_BUFFER_BYTES }
             runCatching { sendBufferSize = TCP_SEND_BUFFER_BYTES }
@@ -69,10 +83,40 @@ internal class PortusSocketFactory(
     }
 
     override fun getInputStream(socket: Socket): InputStream =
-        BufferedInputStream(socket.getInputStream(), STREAM_RECV_BUFFER_BYTES)
+        BufferedInputStream(
+            object : FilterInputStream(socket.getInputStream()) {
+                override fun read(b: ByteArray, off: Int, len: Int): Int =
+                    super.read(b, off, len).also { if (it > 0) lastRead = System.nanoTime() }
+            },
+            STREAM_RECV_BUFFER_BYTES,
+        )
 
     override fun getOutputStream(socket: Socket): OutputStream =
-        BufferedOutputStream(socket.getOutputStream(), STREAM_SEND_BUFFER_BYTES)
+        BufferedOutputStream(
+            object : FilterOutputStream(socket.getOutputStream()) {
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    writingSince = System.nanoTime()
+                    try {
+                        out.write(b, off, len)
+                    } finally {
+                        writingSince = 0L
+                    }
+                }
+            },
+            STREAM_SEND_BUFFER_BYTES,
+        )
+
+    /** How long a write has been waiting with nothing arriving meanwhile. */
+    fun stuckMillis(): Long {
+        val since = writingSince
+        if (since == 0L) return 0L
+        val now = System.nanoTime()
+        return minOf(now - since, now - lastRead) / 1_000_000L
+    }
+
+    fun close() {
+        runCatching { open?.close() }
+    }
 
     companion object {
         private const val TCP_RECV_BUFFER_BYTES = 4 * 1024 * 1024
@@ -88,16 +132,16 @@ internal class PortusSocketFactory(
  */
 internal class TransferSessionPool(
     private val maxPooled: Int = DEFAULT_MAX_POOLED,
-    private val opener: () -> Session,
+    private val opener: () -> SshLink,
 ) {
     private val lock = Any()
-    private val idle = ArrayDeque<Session>()
-    private val inUse = LinkedHashSet<Session>()
+    private val idle = ArrayDeque<SshLink>()
+    private val inUse = LinkedHashSet<SshLink>()
 
     @Volatile
     private var closed = false
 
-    fun acquireOrNull(): Session? {
+    fun acquireOrNull(): SshLink? {
         if (closed) return null
         synchronized(lock) {
             while (idle.isNotEmpty()) {
@@ -106,14 +150,14 @@ internal class TransferSessionPool(
                     inUse.add(candidate)
                     return candidate
                 } else {
-                    runCatching { candidate.disconnect() }
+                    candidate.cut()
                 }
             }
         }
         val opened = runCatching { opener() }.getOrNull() ?: return null
         synchronized(lock) {
             if (closed) {
-                runCatching { opened.disconnect() }
+                opened.cut()
                 return null
             }
             inUse.add(opened)
@@ -121,30 +165,30 @@ internal class TransferSessionPool(
         return opened
     }
 
-    fun release(session: Session) {
+    fun release(link: SshLink) {
         var shouldDisconnect = false
         synchronized(lock) {
-            inUse.remove(session)
-            if (closed || !session.isConnected || idle.size >= maxPooled) {
+            inUse.remove(link)
+            if (closed || !link.isConnected || idle.size >= maxPooled) {
                 shouldDisconnect = true
             } else {
-                idle.addLast(session)
+                idle.addLast(link)
             }
         }
         if (shouldDisconnect) {
-            runCatching { session.disconnect() }
+            link.cut()
         }
     }
 
-    fun discard(session: Session) {
+    fun discard(link: SshLink) {
         synchronized(lock) {
-            inUse.remove(session)
+            inUse.remove(link)
         }
-        runCatching { session.disconnect() }
+        link.cut()
     }
 
     fun close() {
-        val toClose = ArrayList<Session>()
+        val toClose = ArrayList<SshLink>()
         synchronized(lock) {
             if (closed) return
             closed = true
@@ -153,7 +197,7 @@ internal class TransferSessionPool(
             idle.clear()
             inUse.clear()
         }
-        toClose.forEach { runCatching { it.disconnect() } }
+        toClose.forEach { it.cut() }
     }
 
     companion object {
@@ -203,7 +247,7 @@ internal class FastSftpDownloader(
         if (isCancelled()) return@withContext DomainResult.err(SftpError.Cancelled)
 
         val pooledSession = if (usePool) sessionPool.acquireOrNull() else null
-        val activeSession = pooledSession ?: primarySession
+        val activeSession = pooledSession?.session ?: primarySession
         val output = LocalFileOutput(destination)
         var rawChannel: DirectSftpChannel? = null
         var sessionBroken = false
@@ -422,7 +466,7 @@ internal class FastSftpDownloader(
 
         val startedNanos = System.nanoTime()
         var firstPooled = sessionPool.acquireOrNull()
-        val firstSession = firstPooled ?: primarySession
+        val firstSession = firstPooled?.session ?: primarySession
         var firstChannel: DirectSftpChannel? = null
         var firstSessionBroken = false
 
@@ -529,7 +573,7 @@ internal class FastSftpDownloader(
                                 activeWorkers.decrementAndGet()
                             }
                         } else {
-                            var extraSession: Session? = null
+                            var extraSession: SshLink? = null
                             var extraChannel: DirectSftpChannel? = null
                             var extraBroken = false
                             try {
@@ -540,7 +584,7 @@ internal class FastSftpDownloader(
                                 if (isCancelled() || totalReceived.get() >= bytesNeeded) return@async
 
                                 val workerDispatcher = WorkerDataDispatcher(isCancelled)
-                                extraChannel = DirectSftpChannel.open(extraSession, path.value, workerDispatcher.frameSink)
+                                extraChannel = DirectSftpChannel.open(extraSession.session, path.value, workerDispatcher.frameSink)
                                 connectedWorkers.incrementAndGet()
 
                                 runDirectRangeWorker(
@@ -564,7 +608,7 @@ internal class FastSftpDownloader(
                             } catch (e: SftpProtocolException) {
                                 fatalError.compareAndSet(null, e.toSftpError(path))
                             } catch (t: Throwable) {
-                                if (extraSession != null && isConnectionBreak(t, extraSession)) {
+                                if (extraSession != null && isConnectionBreak(t, extraSession.session)) {
                                     extraBroken = true
                                 }
                                 if (activeWorkers.get() <= 1 || diskWriter.writeError != null) {

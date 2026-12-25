@@ -4,7 +4,10 @@ import org.apache.sshd.common.PropertyResolverUtils
 import org.apache.sshd.common.file.virtualfs.VirtualFileSystemFactory
 import org.apache.sshd.server.SshServer
 import org.apache.sshd.server.keyprovider.SimpleGeneratorHostKeyProvider
+import org.apache.sshd.server.session.ServerSession
 import org.apache.sshd.sftp.SftpModuleProperties
+import org.apache.sshd.sftp.server.DirectoryHandle
+import org.apache.sshd.sftp.server.FileHandle
 import org.apache.sshd.sftp.server.SftpEventListener
 import org.apache.sshd.sftp.server.SftpSubsystemFactory
 import sh.portus.domain.model.ConnectionTarget
@@ -17,12 +20,13 @@ import sh.portus.domain.port.outbound.HostKeyVerificationResult
 import sh.portus.domain.port.outbound.HostKeyVerifier
 import sh.portus.domain.port.outbound.SftpSession
 import java.io.Closeable
-import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -66,6 +70,31 @@ internal suspend fun JschSftpEngine.tryConnect(port: Int): DomainResult<SftpSess
 internal suspend fun JschSftpEngine.connectTo(port: Int): SftpSession =
     (tryConnect(port) as DomainResult.Success).value
 
+/** What a stuck server does: whoever touches [name] waits until the test ends. */
+internal class StuckAt(private val name: String) : SftpEventListener, Closeable {
+    private val over = CountDownLatch(1)
+    private val reached = CountDownLatch(1)
+
+    /** Waits for the server to be stuck. */
+    fun await() = reached.await()
+
+    private fun touch(path: Path) {
+        if (path.fileName?.toString() != name) return
+        reached.countDown()
+        over.await()
+    }
+
+    override fun readingEntries(session: ServerSession, remoteHandle: String, localHandle: DirectoryHandle) = touch(localHandle.file)
+
+    override fun reading(session: ServerSession, remoteHandle: String, localHandle: FileHandle, offset: Long, data: ByteArray, dataOffset: Int, dataLen: Int) =
+        touch(localHandle.file)
+
+    override fun writing(session: ServerSession, remoteHandle: String, localHandle: FileHandle, offset: Long, data: ByteArray, dataOffset: Int, dataLen: Int) =
+        touch(localHandle.file)
+
+    override fun close() = over.countDown()
+}
+
 /** [size] bytes whose value depends on their position, so that a hole or a shifted block shows. */
 internal fun testBytes(size: Int) = ByteArray(size) { ((it * 131 + (it ushr 8) * 17 + (it ushr 16) * 7) and 0xFF).toByte() }
 
@@ -82,7 +111,11 @@ internal class FaultyLink(
     /** How long the next 8 KB from the server take. */
     private val millisPerChunk: FaultyLink.(connection: Int) -> Long = { 0L },
 ) : Closeable {
-    private val listener = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
+    private val listener = ServerSocket().apply {
+        // Small, so that a frozen link soon blocks whoever writes to it, as a real one does.
+        receiveBufferSize = 16 * 1024
+        bind(InetSocketAddress("127.0.0.1", 0))
+    }
     private val sockets = CopyOnWriteArrayList<Socket>()
     private val opened = AtomicInteger(0)
 

@@ -234,6 +234,8 @@ class SessionCoordinator(
 
         val attempt = block(live)
         if (attempt is DomainResult.Failure && attempt.error is SftpError.Disconnected) {
+            // The user disconnected meanwhile: what that cut short must not bring the session back.
+            if (hostId !in _sessions.value) return@withContext attempt
             // Only drop the shared session when it is really dead: a Disconnected error can also come
             // from an auxiliary transfer connection while browsing (and other transfers) still work.
             if (!live.isAlive) {
@@ -276,12 +278,12 @@ class SessionCoordinator(
         }
     }
 
-    suspend fun disconnect(hostId: HostId) = withContext(dispatchers.io) {
+    suspend fun disconnect(hostId: HostId): Unit = withContext(dispatchers.io) {
         _explicitDisconnects.tryEmit(hostId)
         lastSessionStore.update { it.after(hostId, LastSessionState.CLOSED_BY_USER) }
         val removed = mutex.withLock { liveSessions.remove(hostId) }
-        removed?.let { runCatching { it.close() } }
         _sessions.update { it - hostId }
+        removed?.let { runCatching { it.close() } }
     }
 
     /**

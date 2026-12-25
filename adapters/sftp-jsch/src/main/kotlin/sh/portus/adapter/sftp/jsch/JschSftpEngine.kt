@@ -10,7 +10,9 @@ import com.jcraft.jsch.SftpException
 import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.UserInfo
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -49,9 +51,14 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Base64
 
-class JschSftpEngine(
-    private val telemetry: ((String) -> Unit)? = null,
+class JschSftpEngine internal constructor(
+    private val telemetry: ((String) -> Unit)?,
+    private val patience: LinkPatience,
 ) : SftpEngine {
+    constructor(telemetry: ((String) -> Unit)? = null) : this(telemetry, LinkPatience())
+
+    /** Where each open connection is watched for as long as it lasts. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     override suspend fun connect(
         target: ConnectionTarget,
@@ -92,17 +99,14 @@ class JschSftpEngine(
             }
         }
 
-        var session: Session? = null
-        var channel: ChannelSftp? = null
+        var link: SshLink? = null
 
         try {
             addCredentialsIdentity(jsch, credentials)
             val timeoutMs = target.connectTimeoutMillis.toInt().coerceAtLeast(1000)
-            session = buildTunedSession(jsch, target, credentials, timeoutMs)
+            link = openLink(jsch, target, credentials, timeoutMs)
 
-            session.connect(timeoutMs)
-
-            channel = (session.openChannel("sftp") as ChannelSftp).apply {
+            val channel = (link.session.openChannel("sftp") as ChannelSftp).apply {
                 setLocalWindowSizeMax(FastSftpDownloader.SSH_WINDOW_SIZE_BYTES)
                 connect(timeoutMs)
             }
@@ -120,14 +124,12 @@ class JschSftpEngine(
                 },
             )
 
-            DomainResult.ok(JschSftpSession(session, channel, transferPool, telemetry))
+            DomainResult.ok(JschSftpSession(link, channel, transferPool, telemetry))
         } catch (ce: CancellationException) {
-            runCatching { channel?.disconnect() }
-            runCatching { session?.disconnect() }
+            link?.cut()
             throw ce
         } catch (t: Throwable) {
-            runCatching { channel?.disconnect() }
-            runCatching { session?.disconnect() }
+            link?.cut()
             pendingHostKeyError?.let { return@withContext DomainResult.err(it) }
             DomainResult.err(mapConnectError(t, target))
         }
@@ -138,7 +140,7 @@ class JschSftpEngine(
         credentials: ResolvedCredentials,
         pinnedFingerprint: HostKeyFingerprint?,
         timeoutMs: Int,
-    ): Session {
+    ): SshLink {
         val jsch = JSch()
         jsch.hostKeyRepository = ServerKeyCheck(pinnedFingerprint) { actual ->
             when (pinnedFingerprint) {
@@ -148,14 +150,19 @@ class JschSftpEngine(
             }
         }
         addCredentialsIdentity(jsch, credentials)
-        val workerSession = buildTunedSession(jsch, target, credentials, timeoutMs)
+        return openLink(jsch, target, credentials, timeoutMs)
+    }
+
+    private fun openLink(jsch: JSch, target: ConnectionTarget, credentials: ResolvedCredentials, timeoutMs: Int): SshLink {
+        val sockets = PortusSocketFactory(timeoutMs)
+        val session = buildTunedSession(jsch, target, credentials, sockets)
         try {
-            workerSession.connect(timeoutMs)
-            return workerSession
+            session.connect(timeoutMs)
         } catch (t: Throwable) {
-            runCatching { workerSession.disconnect() }
+            sockets.close()
             throw t
         }
+        return SshLink(session, sockets, scope, patience)
     }
 
     /**
@@ -203,13 +210,13 @@ class JschSftpEngine(
         jsch: JSch,
         target: ConnectionTarget,
         credentials: ResolvedCredentials,
-        connectTimeoutMs: Int,
+        sockets: PortusSocketFactory,
     ): Session = jsch.getSession(
         target.username,
         target.address.normalizedHost,
         target.address.port,
     ).apply {
-        setSocketFactory(PortusSocketFactory(connectTimeoutMs))
+        setSocketFactory(sockets)
         setConfig("StrictHostKeyChecking", "yes")
         setConfig("HashKnownHosts", "no")
         // Prefer AES-CTR (single Cipher.init per session, avoids JSch AESGCM per-packet JNI re-init on Android)
@@ -308,12 +315,13 @@ class JschSftpEngine(
 }
 
 internal class JschSftpSession(
-    private val session: Session,
+    private val link: SshLink,
     private val channel: ChannelSftp,
     private val transferPool: TransferSessionPool,
     private val telemetry: ((String) -> Unit)? = null,
 ) : SftpSession {
 
+    private val session: Session = link.session
     private val mutex = Mutex()
     private val fastDownloader = FastSftpDownloader(
         primarySession = session,
@@ -629,12 +637,10 @@ internal class JschSftpSession(
     }
 
     override suspend fun close() {
+        // It waits for nothing: whatever is going on fails now, instead of holding the user here.
         withContext(Dispatchers.IO) {
-            mutex.withLock {
-                runCatching { transferPool.close() }
-                runCatching { channel.disconnect() }
-                runCatching { session.disconnect() }
-            }
+            transferPool.close()
+            link.cut()
         }
     }
 

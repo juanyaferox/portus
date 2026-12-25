@@ -1,10 +1,13 @@
 package sh.portus.adapter.sftp.jsch
 
 import kotlinx.coroutines.runBlocking
+import org.apache.sshd.core.CoreModuleProperties
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.io.TempDir
+import sh.portus.domain.contract.ByteArrayUploadSource
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.RemotePath
@@ -37,6 +40,25 @@ class FastSftpUploaderResilienceTest {
                 session.transferOps!!.uploadFrom(remote, gone),
             )
             session.close()
+        }
+    }
+
+    @Test
+    fun `An upload blocked on a dead link is given up long before TCP does`(): Unit = runBlocking {
+        // A server that would take it all at once: it is the link that stops the upload.
+        TestServer(tempDir, configure = { CoreModuleProperties.WINDOW_SIZE.set(this, 32L * 1024 * 1024) }).use { server ->
+            FaultyLink(server.port).use { link ->
+                val session = JschSftpEngine(null, LinkPatience(stuckWriteMillis = 1_000L)).connectTo(link.port)
+
+                val upload = session.transferOps!!.uploadFrom(
+                    remote,
+                    ByteArrayUploadSource(testBytes(32 * 1024 * 1024)),
+                    onProgress = { done, _ -> if (done > 0L) link.frozen = true },
+                )
+
+                assertTrue(upload is DomainResult.Failure && upload.error is SftpError.Disconnected, "$upload")
+                session.close()
+            }
         }
     }
 }

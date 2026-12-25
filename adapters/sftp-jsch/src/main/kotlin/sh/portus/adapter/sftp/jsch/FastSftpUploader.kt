@@ -52,7 +52,7 @@ internal class FastSftpUploader(
         if (isCancelled()) return@withContext DomainResult.err(SftpError.Cancelled)
 
         val pooledSession = sessionPool.acquireOrNull()
-        val activeSession = pooledSession ?: primarySession
+        val activeSession = pooledSession?.session ?: primarySession
         var channel: FastSftpDownloader.DirectSftpChannel? = null
         var sessionBroken = false
         val startedNanos = System.nanoTime()
