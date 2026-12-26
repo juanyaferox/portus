@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -127,6 +128,66 @@ class ExplorerPlaceTest {
     }
 
     private fun top(name: String): Float = compose.onNodeWithText(name).fetchSemanticsNode().boundsInRoot.top
+
+    private fun assertGoingBackLandsWhereItWas(columns: Int) {
+        show(srv.copy(gridColumns = columns))
+        scrollDown()
+        scrollDown()
+        val place = top("dir30/")
+
+        goTo(sub.copy(gridColumns = columns))
+        compose.onNodeWithText("file10").assertIsDisplayed()
+        goTo(srv.copy(gridColumns = columns))
+        assertEquals(place, top("dir30/"), 1f)
+    }
+
+    @Test
+    fun goingBackToAListLandsWhereItWasAndAFolderNotSeenBeforeStartsAtTheTop() = assertGoingBackLandsWhereItWas(columns = 1)
+
+    @Test
+    fun goingBackToAGridLandsWhereItWasAndAFolderNotSeenBeforeStartsAtTheTop() = assertGoingBackLandsWhereItWas(columns = 3)
+
+    @Test
+    fun theSameFolderOnAnotherServerHasItsOwnPlace() {
+        show(srv)
+        scrollDown()
+        val place = top("dir20/")
+
+        goTo(srv.copy(activeHostId = "2"))
+        compose.onNodeWithText("dir10/").assertIsDisplayed()
+        // The first server's listing is read again: nothing to show until it is.
+        goTo(srv.copy(items = emptyList(), openingPath = "/srv", isLoading = true))
+        goTo(srv)
+        assertEquals(place, top("dir20/"), 1f)
+    }
+
+    @Test
+    fun whatChangesInTheFolderDoesNotMoveIt() {
+        show(srv)
+        scrollDown()
+        val place = top("dir20/")
+
+        val selected = srv.items.map { if (it.fullName == "dir20") it.copy(isSelected = true) else it }
+        goTo(srv.copy(items = selected, selectionMode = true, selectedPaths = setOf("/srv/dir20")))
+        assertEquals("a selection", place, top("dir20/"), 1f)
+        goTo(srv.copy(isRefreshing = true))
+        goTo(srv.copy(items = listOf(item("/srv", "aaa", dir = false)) + srv.items))
+        assertEquals("a refresh with a file more above", place, top("dir20/"), 1f)
+    }
+
+    @Test
+    fun thePlaceInAFolderLeftBehindOutlivesTheActivity() {
+        val restoration = StateRestorationTester(compose)
+        state = srv
+        restoration.setContent { Screen() }
+        scrollDown()
+        val place = top("dir20/")
+        goTo(sub)
+
+        restoration.emulateSavedInstanceStateRestore()
+        goTo(srv)
+        assertEquals(place, top("dir20/"), 1f)
+    }
 
     @Test
     fun aFolderThatTakesLongSaysItIsOpeningWhereItWasTapped() {

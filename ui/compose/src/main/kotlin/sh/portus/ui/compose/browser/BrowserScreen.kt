@@ -58,6 +58,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.SaveableStateHolder
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -143,6 +146,8 @@ fun BrowserScreen(
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
+    // Up here, to outlive a lost connection, when the folder leaves the screen.
+    val places = rememberFolderPlaces()
 
     if (!state.hasActiveSession) {
         Column(modifier = modifier.fillMaxSize()) {
@@ -214,7 +219,7 @@ fun BrowserScreen(
         }
 
         if (state.canBrowse) {
-            BrowserFolderBody(state = state, onIntent = onIntent)
+            BrowserFolderBody(state = state, places = places, onIntent = onIntent)
         } else {
             // No connection: nothing of the folder seen before, only what happened and the way back.
             SessionOfflineState(
@@ -255,7 +260,7 @@ fun BrowserScreen(
 /** The open folder: the list or grid (what is on the clipboard waits behind the «+» bar's «Pegar»). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ColumnScope.BrowserFolderBody(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
+private fun ColumnScope.BrowserFolderBody(state: BrowserState, places: FolderPlaces, onIntent: (BrowserIntent) -> Unit) {
     val pull = rememberPullToRefreshState()
     // File list (columns == 1) or grid (columns >= 2), with pinch-to-zoom between modes
     Box(
@@ -283,16 +288,18 @@ private fun ColumnScope.BrowserFolderBody(state: BrowserState, onIntent: (Browse
             // A new folder slides in from the side it was reached from; a new layout fades in place.
             PortusScreenSwitch(
                 targetState = state,
-                contentKey = { it.currentPath to (it.gridColumns <= 1) },
+                contentKey = { it.placeKey },
                 direction = { from, to -> to.currentPath.depth().compareTo(from.currentPath.depth()) },
                 label = "folder",
                 modifier = Modifier.fillMaxSize(),
             ) { shown ->
-                when {
-                    shown.items.isEmpty() && shown.openingPath == shown.currentPath -> OpeningFolder(shown)
-                    shown.items.isEmpty() -> EmptyFolder(state = shown, onIntent = onIntent)
-                    shown.gridColumns <= 1 -> InstrumentFileList(state = shown, onIntent = onIntent)
-                    else -> FileGrid(state = shown, onIntent = onIntent)
+                places.Keep(shown.placeKey) {
+                    when {
+                        shown.items.isEmpty() && shown.openingPath == shown.currentPath -> OpeningFolder(shown)
+                        shown.items.isEmpty() -> EmptyFolder(state = shown, onIntent = onIntent)
+                        shown.gridColumns <= 1 -> InstrumentFileList(state = shown, onIntent = onIntent)
+                        else -> FileGrid(state = shown, onIntent = onIntent)
+                    }
                 }
             }
         }
@@ -302,6 +309,31 @@ private fun ColumnScope.BrowserFolderBody(state: BrowserState, onIntent: (Browse
 /** Nothing is listed because nothing has been read, yet or at all: this is no empty folder. */
 private val BrowserState.isUnread: Boolean
     get() = items.isEmpty() && searchQuery.isBlank() && (errorMessage != null || openingPath == currentPath)
+
+/** What has its own scroll: each folder of each server, as a list and as a grid. */
+private val BrowserState.placeKey: String get() = "$activeHostId:$currentPath:${if (gridColumns <= 1) "list" else "grid"}"
+
+/** Where each of the last [KEPT_PLACES] folders was scrolled to, to land there when it opens again. */
+private class FolderPlaces(private val holder: SaveableStateHolder, private val recent: ArrayList<String>) {
+    @Composable
+    fun Keep(key: String, content: @Composable () -> Unit) {
+        LaunchedEffect(key) {
+            recent.remove(key)
+            recent.add(key)
+            if (recent.size > KEPT_PLACES) holder.removeState(recent.removeAt(0))
+        }
+        holder.SaveableStateProvider(key, content)
+    }
+}
+
+private const val KEPT_PLACES = 50
+
+@Composable
+private fun rememberFolderPlaces(): FolderPlaces {
+    val holder = rememberSaveableStateHolder()
+    val recent = rememberSaveable { ArrayList<String>() }
+    return remember(holder, recent) { FolderPlaces(holder, recent) }
+}
 
 /** The folder being opened, once it takes long enough to need saying; a quick one shows no sign. */
 @Composable
