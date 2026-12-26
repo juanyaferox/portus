@@ -247,6 +247,8 @@ class TransferRemoteFileService(
                     remotePath = node.path,
                     purpose = TransferPurpose.DOWNLOAD,
                     sizeHintBytes = if (isFolder) -1L else node.sizeBytes,
+                    // Only a file's own date: a link has that of the link, not of what it leads to.
+                    remoteModifiedAtEpochMillis = (node as? RemoteNode.File)?.modifiedAtEpochMillis ?: 0L,
                     isArchive = isFolder,
                 ),
             )
@@ -470,6 +472,7 @@ class TransferRemoteFileService(
         remotePath: RemotePath,
         purpose: TransferPurpose,
         sizeHintBytes: Long,
+        remoteModifiedAtEpochMillis: Long = 0L,
         localSourceRef: String? = null,
         conflictPolicy: ConflictPolicy = ConflictPolicy.KEEP_BOTH,
         isArchive: Boolean = false,
@@ -484,6 +487,7 @@ class TransferRemoteFileService(
         state = TransferState.Queued,
         createdAtEpochMillis = clock.nowEpochMillis(),
         sizeHintBytes = sizeHintBytes,
+        remoteModifiedAtEpochMillis = remoteModifiedAtEpochMillis,
         localSourceRef = localSourceRef,
         conflictPolicy = conflictPolicy,
         isArchive = isArchive,
@@ -752,7 +756,7 @@ class TransferRemoteFileService(
             }
             when (task.purpose) {
                 TransferPurpose.OPEN_PREVIEW -> localFileGateway.writeRandomAccessToCache(task.fileName, mime, writer)
-                else -> localFileGateway.writeRandomAccessToDownloads(task.fileName, mime, writer)
+                else -> localFileGateway.writeRandomAccessToDownloads(task.fileName, mime, task.remoteModifiedAtEpochMillis, writer)
             }
         } else {
             val writer: suspend (OutputStream) -> DomainResult<Long, SftpError> = { rawOut ->
@@ -779,7 +783,7 @@ class TransferRemoteFileService(
             }
             when (task.purpose) {
                 TransferPurpose.OPEN_PREVIEW -> localFileGateway.writeStreamToCache(task.fileName, mime, writer)
-                else -> localFileGateway.writeStreamToDownloads(task.fileName, mime, writer)
+                else -> localFileGateway.writeStreamToDownloads(task.fileName, mime, task.remoteModifiedAtEpochMillis, writer)
             }
         }
     }
@@ -992,7 +996,7 @@ class TransferRemoteFileService(
                     is DomainResult.Failure -> uploaded
                     is DomainResult.Success -> {
                         if (knownTotal < 0L) knownTotal = uploaded.value
-                        session.place(tempPath, finalPath, replacing = task.conflictPolicy == ConflictPolicy.OVERWRITE)
+                        session.place(tempPath, finalPath, replacing = task.conflictPolicy == ConflictPolicy.OVERWRITE, takesMode = true)
                     }
                 }
             }
@@ -1219,7 +1223,7 @@ class TransferRemoteFileService(
                             is DomainResult.Failure -> uploaded
                             is DomainResult.Success -> {
                                 val finalSize = uploaded.value.coerceAtLeast(0L)
-                                session.place(tempPath, finalPath, replacing = true).map { finalSize }
+                                session.place(tempPath, finalPath, replacing = true, takesMode = true).map { finalSize }
                             }
                         }
                     }

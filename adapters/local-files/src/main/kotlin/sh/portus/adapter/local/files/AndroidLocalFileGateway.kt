@@ -109,14 +109,15 @@ class AndroidLocalFileGateway(
     override suspend fun writeStreamToDownloads(
         fileName: String,
         mimeType: String,
+        modifiedAtEpochMillis: Long,
         writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
     ): DomainResult<LocalFileRef, SftpError> = withContext(Dispatchers.IO) {
         val safeName = sanitizeFileName(fileName)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                writeViaMediaStore(safeName, mimeType, writer)
+                writeViaMediaStore(safeName, mimeType, modifiedAtEpochMillis, writer)
             } else {
-                writeLegacyDownloads(safeName, mimeType, writer)
+                writeLegacyDownloads(safeName, mimeType, modifiedAtEpochMillis, writer)
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -173,14 +174,15 @@ class AndroidLocalFileGateway(
     override suspend fun writeRandomAccessToDownloads(
         fileName: String,
         mimeType: String,
+        modifiedAtEpochMillis: Long,
         writer: suspend (RandomAccessSink) -> DomainResult<Long, SftpError>,
     ): DomainResult<LocalFileRef, SftpError> = withContext(Dispatchers.IO) {
         val safeName = sanitizeFileName(fileName)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                writeRandomAccessViaMediaStore(safeName, mimeType, writer)
+                writeRandomAccessViaMediaStore(safeName, mimeType, modifiedAtEpochMillis, writer)
             } else {
-                writeLegacyRandomAccessDownloads(safeName, mimeType, writer)
+                writeLegacyRandomAccessDownloads(safeName, mimeType, modifiedAtEpochMillis, writer)
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -215,11 +217,12 @@ class AndroidLocalFileGateway(
     private suspend fun writeRandomAccessViaMediaStore(
         safeName: String,
         mimeType: String,
+        modifiedAtEpochMillis: Long,
         writer: suspend (RandomAccessSink) -> DomainResult<Long, SftpError>,
     ): DomainResult<LocalFileRef, SftpError> {
         val resolver = context.contentResolver
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, pendingDownload(safeName))
-            ?: return writeLegacyRandomAccessDownloads(safeName, mimeType, writer)
+            ?: return writeLegacyRandomAccessDownloads(safeName, mimeType, modifiedAtEpochMillis, writer)
 
         try {
             val pfd = runCatching { resolver.openFileDescriptor(uri, "rw") }.getOrNull()
@@ -262,6 +265,7 @@ class AndroidLocalFileGateway(
                     result
                 }
                 is DomainResult.Success -> {
+                    keepDate(uri, modifiedAtEpochMillis)
                     val done = ContentValues().apply {
                         put(MediaStore.Downloads.IS_PENDING, 0)
                     }
@@ -289,6 +293,7 @@ class AndroidLocalFileGateway(
     private suspend fun writeLegacyRandomAccessDownloads(
         safeName: String,
         mimeType: String,
+        modifiedAtEpochMillis: Long,
         writer: suspend (RandomAccessSink) -> DomainResult<Long, SftpError>,
     ): DomainResult<LocalFileRef, SftpError> {
         val publicDir = File(
@@ -306,6 +311,7 @@ class AndroidLocalFileGateway(
             val result = RandomAccessFile(outFile, "rw").use { raf ->
                 writer(FileChannelRandomAccessSink(raf.channel))
             }
+            if (result is DomainResult.Success) keepDate(outFile, modifiedAtEpochMillis)
             return when (result) {
                 is DomainResult.Failure -> {
                     runCatching { outFile.delete() }
@@ -333,11 +339,12 @@ class AndroidLocalFileGateway(
     private suspend fun writeViaMediaStore(
         safeName: String,
         mimeType: String,
+        modifiedAtEpochMillis: Long,
         writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
     ): DomainResult<LocalFileRef, SftpError> {
         val resolver = context.contentResolver
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, pendingDownload(safeName))
-            ?: return writeLegacyDownloads(safeName, mimeType, writer)
+            ?: return writeLegacyDownloads(safeName, mimeType, modifiedAtEpochMillis, writer)
 
         try {
             val rawOut = resolver.openOutputStream(uri)
@@ -351,6 +358,7 @@ class AndroidLocalFileGateway(
                     result
                 }
                 is DomainResult.Success -> {
+                    keepDate(uri, modifiedAtEpochMillis)
                     val done = ContentValues().apply {
                         put(MediaStore.Downloads.IS_PENDING, 0)
                     }
@@ -378,6 +386,7 @@ class AndroidLocalFileGateway(
     private suspend fun writeLegacyDownloads(
         safeName: String,
         mimeType: String,
+        modifiedAtEpochMillis: Long,
         writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
     ): DomainResult<LocalFileRef, SftpError> {
         val publicDir = File(
@@ -395,6 +404,7 @@ class AndroidLocalFileGateway(
             val result = BufferedOutputStream(outFile.outputStream(), STREAM_BUFFER_BYTES).use { out ->
                 writer(out).also { if (it.isSuccess) out.flush() }
             }
+            if (result is DomainResult.Success) keepDate(outFile, modifiedAtEpochMillis)
             return when (result) {
                 is DomainResult.Failure -> {
                     runCatching { outFile.delete() }
@@ -416,6 +426,23 @@ class AndroidLocalFileGateway(
             runCatching { outFile.delete() }
             throw t
         }
+    }
+
+    /**
+     * Dates a finished download while it is still pending: publishing it makes MediaStore read the date from
+     * the file, and that is the only way in, since apps can not write that column. An app may date its own
+     * files by path from Android 11 on; Android 10 refuses, and the file keeps the date of the download.
+     */
+    private fun keepDate(pending: Uri, modifiedAtEpochMillis: Long) {
+        runCatching {
+            context.contentResolver.query(pending, arrayOf(MediaStore.MediaColumns.DATA), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) keepDate(File(cursor.getString(0)), modifiedAtEpochMillis)
+            }
+        }
+    }
+
+    private fun keepDate(file: File, modifiedAtEpochMillis: Long) {
+        if (modifiedAtEpochMillis > 0L) file.setLastModified(modifiedAtEpochMillis)
     }
 
     private fun resolveUniqueFile(dir: File, safeName: String): File {

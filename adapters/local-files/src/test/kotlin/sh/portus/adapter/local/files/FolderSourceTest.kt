@@ -65,7 +65,13 @@ class FolderSourceTest {
         private fun fileOf(id: String) = File(base, id)
 
         private fun rows(files: List<File>) = MatrixCursor(
-            arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE),
+            arrayOf(
+                Document.COLUMN_DOCUMENT_ID,
+                Document.COLUMN_DISPLAY_NAME,
+                Document.COLUMN_MIME_TYPE,
+                Document.COLUMN_SIZE,
+                Document.COLUMN_LAST_MODIFIED,
+            ),
         ).apply {
             files.forEach { file ->
                 addRow(
@@ -74,6 +80,7 @@ class FolderSourceTest {
                         file.name,
                         if (file.isDirectory) Document.MIME_TYPE_DIR else "image/jpeg",
                         if (file.isDirectory) null else file.length(),
+                        file.lastModified(),
                     ),
                 )
             }
@@ -138,11 +145,13 @@ class FolderSourceTest {
             }
         }
 
+        File(temp.root, "fotos/2026/b.jpg").setLastModified(1_626_340_830_000L)
         val b = entries.filterIsInstance<LocalFolderEntry.File>().single { it.relativePath == "2026/b.jpg" }
         val opened = gateway.open(b.file.ref) as DomainResult.Success
         val read = ByteArray(70)
         assertEquals(70, opened.value.readAt(0, read, 0, 70))
         assertArrayEquals(ByteArray(70) { it.toByte() }, read)
+        assertEquals(1_626_340_830_000L, opened.value.modifiedAtEpochMillis)
         opened.value.close()
     }
 
