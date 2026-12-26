@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -54,5 +55,26 @@ class PortusDatabaseMigrationTest {
             database.close()
             context.deleteDatabase(name)
         }
+    }
+
+    /** What goes back to an older version of the app finds: it can not read them, but they are still there for the newer one. */
+    @Test
+    fun goingBackToAnOlderAppDoesNotDeleteTheServers() {
+        val name = "newer-test.db"
+        writeVersionOne(name)
+        val file = context.getDatabasePath(name)
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { it.version = 99 }
+
+        val database = PortusDatabaseFactory.create(context, name)
+        assertThrows(IllegalStateException::class.java) { database.openHelper.writableDatabase }
+        database.close()
+
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            db.rawQuery("SELECT COUNT(*) FROM hosts", null).use { count ->
+                count.moveToFirst()
+                assertEquals(1, count.getInt(0))
+            }
+        }
+        context.deleteDatabase(name)
     }
 }
