@@ -1,5 +1,6 @@
 package sh.portus.domain.service
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -102,7 +103,20 @@ class SessionCoordinator(
         restoring: Boolean = false,
     ): DomainResult<ActiveSessionInfo, SftpError> = withContext(dispatchers.io) {
         connectLocks.getOrPut(hostId) { Mutex() }.withLock {
-            connectLocked(hostId, targetPath, restoring)
+            val before = _sessions.value[hostId]
+            try {
+                connectLocked(hostId, targetPath, restoring)
+            } catch (cancelled: CancellationException) {
+                // Nobody waits for it any more: it is left as it was, not connecting for ever.
+                _sessions.update { map ->
+                    when {
+                        map[hostId]?.status !is SessionStatus.Connecting -> map
+                        before == null -> map - hostId
+                        else -> map + (hostId to before)
+                    }
+                }
+                throw cancelled
+            }
         }
     }
 

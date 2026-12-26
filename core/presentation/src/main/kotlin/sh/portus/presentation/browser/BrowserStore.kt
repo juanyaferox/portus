@@ -461,8 +461,6 @@ class BrowserStore(
 
     /** Forgets the folder on screen: the explorer is where [info]'s session is, with nothing listed there yet. */
     private fun dropListing(info: ActiveSessionInfo?) {
-        loadJob?.cancel()
-        loadingPath = null
         rawNodes = emptyList()
         clearProjectionCache()
         folderOpened = false

@@ -48,6 +48,7 @@ import sh.portus.domain.port.inbound.SaveHostRequest
 import sh.portus.domain.port.inbound.ThumbnailUseCase
 import sh.portus.domain.port.outbound.HostKeyVerifier
 import sh.portus.domain.port.outbound.SftpEngine
+import sh.portus.domain.port.outbound.SftpSession
 import sh.portus.domain.service.BrowseRemoteService
 import sh.portus.domain.service.ManageHostsService
 import sh.portus.domain.service.ManagePreferencesService
@@ -60,6 +61,7 @@ import sh.portus.presentation.browser.BrowserIntent
 import sh.portus.presentation.browser.BrowserState
 import sh.portus.presentation.browser.BrowserStore
 import sh.portus.presentation.browser.ClipboardMode
+import sh.portus.presentation.browser.SessionLinkUi
 import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.UiMessage
 
@@ -91,9 +93,13 @@ class BrowserPlaceTest {
         val knownHosts = FakeKnownHostRepository()
         val vault = FakeSecretVault()
         val sources = FakeLocalSourceGateway()
+        /** Held by a test to catch a server half way through connecting. */
+        var connectGate: CompletableDeferred<Unit>? = null
         val engine = object : SftpEngine {
-            override suspend fun connect(target: ConnectionTarget, credentials: ResolvedCredentials, hostKeyVerifier: HostKeyVerifier) =
-                listOf(alfa, beta).first { it.address == target.address.host }.engine.connect(target, credentials, hostKeyVerifier)
+            override suspend fun connect(target: ConnectionTarget, credentials: ResolvedCredentials, hostKeyVerifier: HostKeyVerifier): DomainResult<SftpSession, SftpError> {
+                connectGate?.await()
+                return listOf(alfa, beta).first { it.address == target.address.host }.engine.connect(target, credentials, hostKeyVerifier)
+            }
         }
         val coordinator = SessionCoordinator(engine, hosts, knownHosts, vault, FakeClock(), dispatchers, FakeLastSessionStore())
         val manageHosts = ManageHostsService(hosts, bookmarks, vault, coordinator, SequentialIdGenerator())
@@ -684,5 +690,38 @@ class BrowserPlaceTest {
         val afterHide = h.state.items.associateBy { it.path }
         assertNull(afterHide.getValue("/srv/b.jpg").thumbnailPath)
         assertSame(afterThumb.getValue("/srv/c.txt"), afterHide.getValue("/srv/c.txt"))
+    }
+
+    @Test
+    fun `Opening a folder when the link had dropped connects again and never stays connecting`() = browse { h ->
+        h.openBoth()
+        h.alfa.engine.lastSession!!.close()
+        val answer = CompletableDeferred<Unit>()
+        h.connectGate = answer
+
+        h.send(BrowserIntent.ClickItem("/srv/www"))
+        assertEquals(SessionLinkUi.Connecting, h.state.link)
+
+        answer.complete(Unit)
+        h.scope.advanceUntilIdle()
+        assertEquals(SessionLinkUi.Connected, h.state.link)
+        assertTrue(h.state.items.isNotEmpty())
+    }
+
+    @Test
+    fun `Leaving a server while it connects again does not leave it connecting for ever`() = browse { h ->
+        h.openBoth()
+        h.alfa.engine.lastSession!!.close()
+        val answer = CompletableDeferred<Unit>()
+        h.connectGate = answer
+
+        h.send(BrowserIntent.ClickItem("/srv/www"), BrowserIntent.ActivateHost(h.beta.id.value))
+        answer.complete(Unit)
+        h.scope.advanceUntilIdle()
+        assertEquals("beta:/srv [a.txt, b.txt]", h.state.place())
+
+        h.send(BrowserIntent.ActivateHost(h.alfa.id.value))
+        assertEquals(SessionLinkUi.Connected, h.state.link)
+        assertEquals("alfa:/srv [www, a.txt]", h.state.place())
     }
 }
