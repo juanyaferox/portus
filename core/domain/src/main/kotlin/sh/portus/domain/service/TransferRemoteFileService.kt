@@ -173,6 +173,9 @@ class TransferRemoteFileService(
     /** So that the access to a file is not let go while another upload of it is being queued. */
     private val accessLock = Mutex()
 
+    /** The hidden files being written, or deleted, right now. */
+    private val tempsInUse = ConcurrentHashMap.newKeySet<Pair<HostId, RemotePath>>()
+
     /** What a folder upload already put on the server, kept across retries so nothing goes up twice. */
     private class FolderUploadMemory(
         val doneFiles: ConcurrentHashMap<String, Long> = ConcurrentHashMap(),
@@ -1073,7 +1076,7 @@ class TransferRemoteFileService(
             is DomainResult.Success -> opened.value
         }
         val finalPath = task.remotePath
-        val tempPath = uploadTempPathFor(finalPath)
+        val tempPath = takeTemp(task.hostId, finalPath)
         val tracker = progressTrackerFor(task)
         var knownTotal = if (source.sizeBytes >= 0L) source.sizeBytes else task.sizeHintBytes
         tracker.startAttempt(0L, knownTotal)
@@ -1118,8 +1121,8 @@ class TransferRemoteFileService(
     }
 
     /**
-     * [runAttempts] for a file sent to [tempPath]. If it never gets its name, cancelled included, the
-     * hidden partial file is dropped (best effort) so it does not linger on the server.
+     * [runAttempts] for a file sent to [tempPath], given back at the end: also when its coroutine is
+     * cancelled, which is what cancelling an upload does.
      */
     private suspend fun <T> runUploadAttempts(
         task: TransferTask,
@@ -1133,15 +1136,28 @@ class TransferRemoteFileService(
         try {
             return runAttempts(task, control, lease, tracker, attempt = attempt).also { arrived = it is DomainResult.Success }
         } finally {
-            // Apart from this job, which may be the cancelled one.
-            if (!arrived) managerScope.launch(dispatchers.io) {
-                runCatching {
-                    withTimeoutOrNull(CLEANUP_TIMEOUT_MS) {
-                        coordinator.withConnectedSession(task.hostId) { session -> session.delete(tempPath, recursive = false) }
-                    }
+            giveBackTemp(task.hostId, tempPath, isHalfWritten = !arrived)
+        }
+    }
+
+    /** The hidden file that [finalPath] goes up to: one that no other upload is writing or has still to delete. */
+    private fun takeTemp(hostId: HostId, finalPath: RemotePath): RemotePath =
+        generateSequence(1) { it + 1 }.map { uploadTempPathFor(finalPath, it) }.first { tempsInUse.add(hostId to it) }
+
+    /** Another upload may use [temp] from now on or, if it [isHalfWritten], once it is deleted: it must not stay hidden on the server. */
+    private fun giveBackTemp(hostId: HostId, temp: RemotePath, isHalfWritten: Boolean) {
+        if (!isHalfWritten) {
+            tempsInUse -= hostId to temp
+            return
+        }
+        // Apart from the job of the upload, which may be the cancelled one.
+        managerScope.launch(dispatchers.io) {
+            runCatching {
+                withTimeoutOrNull(CLEANUP_TIMEOUT_MS) {
+                    coordinator.withConnectedSession(hostId) { session -> session.delete(temp, recursive = false) }
                 }
             }
-        }
+        }.invokeOnCompletion { tempsInUse -= hostId to temp }
     }
 
     /** Whether [folder], where an upload was going, is no longer on the server. */
@@ -1274,7 +1290,7 @@ class TransferRemoteFileService(
         }
 
         /** All of [file], to go to [destination], if it is as small now as its folder said. */
-        suspend fun readWhole(file: LocalFolderFile, destination: RemotePath): SmallUpload? {
+        suspend fun readWhole(file: LocalFolderFile, destination: RemotePath, temporary: RemotePath): SmallUpload? {
             val source = (localSourceGateway.open(file.ref) as? DomainResult.Success)?.value ?: return null
             try {
                 if (source.sizeBytes !in 0L..SmallFilesRoom.MAX_FILE_BYTES) return null
@@ -1285,7 +1301,7 @@ class TransferRemoteFileService(
                     if (read <= 0) return null
                     filled += read
                 }
-                return SmallUpload(destination, uploadTempPathFor(destination), contents, source.modifiedAtEpochMillis)
+                return SmallUpload(destination, temporary, contents, source.modifiedAtEpochMillis)
             } catch (_: Exception) {
                 return null
             } finally {
@@ -1311,30 +1327,39 @@ class TransferRemoteFileService(
          * retry, wait for or count as failed.
          */
         suspend fun uploadTogether(files: List<LocalFolderFile>, workerLease: PermitLease): List<LocalFolderFile> {
-            val uploads = LinkedHashMap<LocalFolderFile, SmallUpload>()
-            for (file in files) {
-                val finalPath = task.resolveInside(file.relativePath)
-                val parentRes = ensureDir(finalPath.parent(), workerLease)
-                if (parentRes is DomainResult.Failure && !parentRes.error.isFileScoped() && parentRes.error !is SftpError.Cancelled) {
-                    fatalError.compareAndSet(null, parentRes.error)
+            val temps = ArrayList<RemotePath>()
+            try {
+                val uploads = LinkedHashMap<LocalFolderFile, SmallUpload>()
+                for (file in files) {
+                    val finalPath = task.resolveInside(file.relativePath)
+                    val parentRes = ensureDir(finalPath.parent(), workerLease)
+                    if (parentRes is DomainResult.Failure && !parentRes.error.isFileScoped() && parentRes.error !is SftpError.Cancelled) {
+                        fatalError.compareAndSet(null, parentRes.error)
+                    }
+                    if (control.isCancelled || fatalError.get() != null) return files
+                    if (parentRes is DomainResult.Success) {
+                        val temp = takeTemp(task.hostId, finalPath).also(temps::add)
+                        readWhole(file, finalPath, temp)?.let { uploads[file] = it }
+                    }
                 }
-                if (control.isCancelled || fatalError.get() != null) return files
-                if (parentRes is DomainResult.Success) readWhole(file, finalPath)?.let { uploads[file] = it }
-            }
-            // Two phone names can end up as the same one on the server: those go one after the other.
-            uploads.values.groupBy { it.destination }.values.filter { it.size > 1 }.flatten().let(uploads.values::removeAll)
+                // Two phone names can end up as the same one on the server: those go one after the other.
+                uploads.values.groupBy { it.destination }.values.filter { it.size > 1 }.flatten().let(uploads.values::removeAll)
 
-            val sent = runAttempts(task, control, workerLease, tracker) {
-                val placed = coordinator.withConnectedSession(task.hostId) { session ->
-                    DomainResult.ok(session.transferOps?.writeSmallFiles(uploads.values.toList(), isCancelled = { control.isInterrupted }).orEmpty())
+                val sent = runAttempts(task, control, workerLease, tracker) {
+                    val placed = coordinator.withConnectedSession(task.hostId) { session ->
+                        DomainResult.ok(session.transferOps?.writeSmallFiles(uploads.values.toList(), isCancelled = { control.isInterrupted }).orEmpty())
+                    }
+                    // Never a failure to retry here: that is for each file by itself.
+                    DomainResult.ok((placed as? DomainResult.Success)?.value.orEmpty())
                 }
-                // Never a failure to retry here: that is for each file by itself.
-                DomainResult.ok((placed as? DomainResult.Success)?.value.orEmpty())
+                val placed = (sent as? DomainResult.Success)?.value.orEmpty()
+                val arrived = uploads.filterValues { it.destination in placed }
+                for ((file, upload) in arrived) fileArrived(file, upload.contents.size.toLong())
+                return files - arrived.keys
+            } finally {
+                // The engine has deleted those of what it did not place.
+                temps.forEach { giveBackTemp(task.hostId, it, isHalfWritten = false) }
             }
-            val placed = (sent as? DomainResult.Success)?.value.orEmpty()
-            val arrived = uploads.filterValues { it.destination in placed }
-            for ((file, upload) in arrived) fileArrived(file, upload.contents.size.toLong())
-            return files - arrived.keys
         }
 
         suspend fun uploadOneFile(file: LocalFolderFile, workerLease: PermitLease) {
@@ -1366,7 +1391,7 @@ class TransferRemoteFileService(
                 is DomainResult.Success -> opened.value
             }
 
-            val tempPath = uploadTempPathFor(finalPath)
+            val tempPath = takeTemp(task.hostId, finalPath)
             var fileTotal = if (source.sizeBytes >= 0L) source.sizeBytes else file.sizeBytes
             synchronized(stateLock) {
                 val prev = plannedSizes[file.relativePath] ?: 0L
@@ -1669,8 +1694,8 @@ class TransferRemoteFileService(
         internal const val MAX_OPEN_AHEAD = 256
 
         /** Hidden sibling the upload is written to before the atomic rename. */
-        fun uploadTempPathFor(finalPath: RemotePath): RemotePath =
-            finalPath.parent().resolve(".${finalPath.name}.portus-part")
+        fun uploadTempPathFor(finalPath: RemotePath, number: Int = 1): RemotePath =
+            finalPath.parent().resolve(if (number == 1) ".${finalPath.name}.portus-part" else ".${finalPath.name}.$number.portus-part")
 
         /** Remote file names cannot contain '/' or NUL; keep everything else (UTF-8 is fine on Linux). */
         fun sanitizeRemoteName(raw: String): String {

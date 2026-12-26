@@ -6,6 +6,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -513,6 +514,85 @@ class TransferEngineTest {
             h.service.retryTransfer(h.task("flaky.bin").id)
             h.scope.advanceUntilIdle()
             assertTrue(h.task("flaky.bin").state is TransferState.Completed)
+        } finally {
+            h.close()
+        }
+    }
+
+    private suspend fun Harness.upload(ref: String, bytes: ByteArray) {
+        sources.add(ref, "photo.jpg", bytes)
+        val plan = (service.planUpload(hostId, RemotePath.of("/srv"), listOf(ref)) as DomainResult.Success).value
+        service.enqueueUploads(plan, ConflictPolicy.KEEP_BOTH).idsOrFail()
+    }
+
+    private fun Harness.uploadedFiles() = fs.nodes.keys.filter { it.parent() == RemotePath.of("/srv") }.map { it.name }.toSet()
+
+    @Test
+    fun `two uploads with the same name at once never write to the same file`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val first = bytes(200_000, seed = 3)
+            val second = bytes(300_000, seed = 5)
+            val written = HashSet<RemotePath>()
+            h.fs.chunkGate = { path, sent -> written += path; if (sent > 0L) delay(1_000L) }
+
+            h.upload("doc:1", first)
+            h.upload("doc:2", second)
+            h.scope.advanceUntilIdle()
+
+            assertEquals(2, written.size, "each one its own: $written")
+            assertArrayEquals(first, h.fs.contents[RemotePath.of("/srv/photo.jpg")])
+            assertArrayEquals(second, h.fs.contents[RemotePath.of("/srv/photo (1).jpg")])
+            assertEquals(setOf("photo.jpg", "photo (1).jpg"), h.uploadedFiles())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a cancelled upload leaves nothing on the server`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            h.fs.chunkGate = { _, sent -> if (sent > 0L) delay(1_000L) }
+            h.upload("doc:1", bytes(200_000))
+            h.scope.advanceTimeBy(500L)
+            assertEquals(1, h.uploadedFiles().size)
+
+            h.service.cancelTransfer(h.task("photo.jpg").id)
+            h.scope.advanceUntilIdle()
+
+            assertEquals(emptySet<String>(), h.uploadedFiles())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `an upload retried while the server still deletes its half file does not lose what it sends`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val photo = bytes(200_000)
+            var writing: RemotePath? = null
+            h.fs.chunkGate = { path, sent -> writing = path; if (sent > 0L) delay(1_000L) }
+            h.fs.deleteGate = { delay(1_500L); assertFalse(it == writing, "$it was deleted while it was being written") }
+            h.fs.transferFaults += FakeRemoteFileSystem.TransferFault(
+                afterBytes = 70_000L,
+                error = SftpError.PermissionDenied(RemotePath.of("/srv")),
+                killSession = false,
+            )
+            h.upload("doc:1", photo)
+            while (h.task("photo.jpg").state !is TransferState.Failed) h.scope.advanceTimeBy(100L)
+            writing = null
+
+            h.service.retryTransfer(h.task("photo.jpg").id)
+            h.scope.advanceUntilIdle()
+
+            assertTrue(h.task("photo.jpg").state is TransferState.Completed, "${h.task("photo.jpg").state}")
+            assertArrayEquals(photo, h.fs.contents[RemotePath.of("/srv/photo.jpg")])
+            assertEquals(setOf("photo.jpg"), h.uploadedFiles())
         } finally {
             h.close()
         }
