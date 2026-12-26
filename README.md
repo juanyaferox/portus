@@ -17,7 +17,7 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
 * **Seguridad SSH TOFU:** Verificación de huella `SHA-256` en la primera conexión y alerta explícita si la clave del servidor cambia, con gestión/revocación en Ajustes.
 * **Explorador en lista o cuadrícula:**
   * **Lista** por defecto, o cuadrícula de **2 a 6** columnas (desde Ajustes, barra rápida y gesto *pinch-to-zoom*).
-  * Múltiples pestañas de sesiones activas, *breadcrumbs* interactivos, filtro rápido, toggle `.dotfiles`, carpetas primero y ordenación por nombre/tamaño/fecha/extensión.
+  * Múltiples pestañas de sesiones activas, *breadcrumbs* interactivos, filtro rápido, toggle `.dotfiles`, carpetas primero y ordenación por nombre/tamaño/fecha/extensión. El nombre ordena como una persona («foto2» antes que «foto10», «Ángel» con la A) y el filtro no distingue tildes.
 * **Navegación predecible:**
   * La app recuerda el último servidor al que te conectaste y cómo acabó su sesión:
     * Si lo dejaste conectado, o se cortó sin que lo desconectaras tú (caída de la red o del servidor), al abrir la app o volver a ella se reconecta solo, en segundo plano: no cambia de pantalla ni avisa. El explorador ya tiene la sesión cuando entras.
