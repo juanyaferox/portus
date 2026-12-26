@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -204,8 +205,6 @@ class SessionCoordinator(
                     defaultPath
                 }
                 val now = clock.nowEpochMillis()
-                hostRepository.updateLastConnected(profile.id, now)
-                lastSessionStore.update { it.after(profile.id, LastSessionState.OPEN) }
                 val info = ActiveSessionInfo(
                     hostId = profile.id,
                     hostName = profile.name,
@@ -216,13 +215,16 @@ class SessionCoordinator(
                     defaultPath = defaultPath,
                     connectedAtEpochMillis = now,
                 )
-                val replaced = mutex.withLock {
-                    val previous = liveSessions.remove(hostId)
-                    liveSessions[hostId] = session
-                    previous
+                val unneeded = mutex.withLock {
+                    // The user closed it while it was opening: it does not come back.
+                    if (hostId !in _sessions.value) return@withLock session
+                    updateSessionInfo(info)
+                    liveSessions.put(hostId, session)
                 }
-                replaced?.let { runCatching { it.close() } }
-                updateSessionInfo(info)
+                unneeded?.let { runCatching { it.close() } }
+                if (unneeded === session) return DomainResult.err(SftpError.Cancelled)
+                hostRepository.updateLastConnected(profile.id, now)
+                lastSessionStore.update { it.after(profile.id, LastSessionState.OPEN) }
                 DomainResult.ok(info)
             }
         }
@@ -312,8 +314,10 @@ class SessionCoordinator(
     suspend fun disconnect(hostId: HostId): Unit = withContext(dispatchers.io) {
         _explicitDisconnects.tryEmit(hostId)
         lastSessionStore.update { it.after(hostId, LastSessionState.CLOSED_BY_USER) }
-        val removed = mutex.withLock { liveSessions.remove(hostId) }
-        _sessions.update { it - hostId }
+        val removed = mutex.withLock {
+            _sessions.update { it - hostId }
+            liveSessions.remove(hostId)
+        }
         removed?.let { runCatching { it.close() } }
     }
 
@@ -423,7 +427,9 @@ class SessionCoordinator(
             status = if (lost) SessionStatus.Lost(error) else SessionStatus.Failed(error),
             currentPath = path,
         )
-        updateSessionInfo(info)
+        val shown = _sessions.updateAndGet { if (profile.id in it) it + (profile.id to info) else it }
+        // Closed by the user while it was opening: that it failed is no news.
+        if (profile.id !in shown) return DomainResult.err(SftpError.Cancelled)
         if (lost) lastSessionStore.update { it.after(profile.id, LastSessionState.DROPPED) }
         if (lost && !wasLost) _connectionLosses.tryEmit(info)
         return DomainResult.err(error)

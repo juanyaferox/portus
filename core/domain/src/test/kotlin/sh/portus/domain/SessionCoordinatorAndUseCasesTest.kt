@@ -295,6 +295,33 @@ class SessionCoordinatorAndUseCasesTest {
     }
 
     @Test
+    fun `A server closed while it connects stays closed, whether the connect works out or not`() = runTest {
+        for (reachable in listOf(true, false)) {
+            val rig = Rig(StandardTestDispatcher(testScheduler))
+            val losses = with(rig) { recordLosses() }
+            val id = rig.saveHost("nas", "192.0.2.5")
+            rig.manageSessions.connect(id)
+            rig.engine.lastSession!!.close()
+            val answer = CompletableDeferred<Unit>()
+            rig.engine.beforeAnswer = { answer.await() }
+            rig.engine.reachable = reachable
+            val reconnect = async { rig.manageSessions.connect(id) }
+            runCurrent()
+            assertEquals(SessionStatus.Connecting, rig.statusOf(id))
+
+            rig.manageSessions.disconnect(id)
+            answer.complete(Unit)
+
+            assertEquals(DomainResult.err(SftpError.Cancelled), reconnect.await())
+            assertNull(rig.statusOf(id))
+            assertEquals(false, rig.coordinator.isConnected(id))
+            assertEquals(false, rig.engine.lastSession!!.isAlive)
+            assertEquals(LastSessionState.CLOSED_BY_USER, rig.lastSessions.observe().first()?.state)
+            assertEquals(emptyList<ActiveSessionInfo>(), losses)
+        }
+    }
+
+    @Test
     fun `A healthy session is left alone by the check`() = runTest {
         val rig = Rig(StandardTestDispatcher(testScheduler))
         val id = rig.saveHost("nas", "10.8.0.5")
