@@ -382,6 +382,8 @@ class MutateRemoteNodeService(
             if (source in copied) return@pasteAll DomainResult.ok(temp)
             session.delete(temp, recursive = true) // What an interrupted copy left.
             if (onServer && copyOnServer(session, source, temp) != ServerCopyResult.Copied) {
+                // A link that dropped says nothing about the server's `cp`: this runs again once it is back.
+                if (!session.isAlive) return@pasteAll DomainResult.err(SftpError.Disconnected())
                 onServer = false
                 turnedOff = true
                 session.delete(temp, recursive = true)
