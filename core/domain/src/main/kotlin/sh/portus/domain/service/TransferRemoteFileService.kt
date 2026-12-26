@@ -20,7 +20,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import sh.portus.domain.model.ByteRangeSet
 import sh.portus.domain.model.ConflictPolicy
@@ -1140,8 +1139,14 @@ class TransferRemoteFileService(
 
         suspend fun ensureDir(dir: RemotePath, workerLease: PermitLease): DomainResult<Unit, SftpError> {
             if (dir in memory.createdDirs) return DomainResult.ok(Unit)
-            return dirMutex.withLock {
-                if (dir in memory.createdDirs) return@withLock DomainResult.ok(Unit)
+            // Whoever makes the folder may need its place in the queue back: nobody waits for it holding one.
+            if (!dirMutex.tryLock()) {
+                workerLease.release()
+                dirMutex.lock()
+            }
+            try {
+                workerLease.acquire()
+                if (dir in memory.createdDirs) return DomainResult.ok(Unit)
                 val ancestors = ArrayDeque<RemotePath>()
                 var cur = dir
                 while (cur != task.remotePath && cur !in memory.createdDirs && cur != RemotePath.ROOT) {
@@ -1152,10 +1157,12 @@ class TransferRemoteFileService(
                     val made = runAttempts(task, control, workerLease, tracker) {
                         coordinator.withActiveSession(task.hostId) { session -> ensureRemoteDir(session, target) }
                     }
-                    if (made is DomainResult.Failure) return@withLock made
+                    if (made is DomainResult.Failure) return made
                     memory.createdDirs.add(target)
                 }
-                DomainResult.ok(Unit)
+                return DomainResult.ok(Unit)
+            } finally {
+                dirMutex.unlock()
             }
         }
 
