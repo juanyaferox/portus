@@ -31,7 +31,7 @@ import sh.portus.domain.service.ManageHostsService
 import sh.portus.domain.service.MutateRemoteNodeService
 import sh.portus.domain.service.SessionCoordinator
 
-/** «Copiar en el servidor»: who copies (the server's `cp` or the phone), and what happens when `cp` fails. */
+/** Who copies inside a server (its `copy-data`, its `cp` with «Copiar en el servidor» on, or the phone), and what happens when one fails. */
 class ServerCopyTest {
 
     private class Rig(dispatcher: TestDispatcher) {
@@ -124,6 +124,42 @@ class ServerCopyTest {
 
         assertEquals(DomainResult.err(SftpError.AlreadyExists(RemotePath.of("/dst/a.txt"))), result, "what the phone copy says")
         assertEquals(0, rig.session.serverCopies)
+        assertTrue(rig.copyOnServerOf(id))
+    }
+
+    @Test
+    fun `A server that offers copy-data copies by itself with the setting off and cp forbidden`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.host(copyOnServer = false)
+        rig.session.offersCopyData = true
+
+        assertEquals(DomainResult.ok(CopyReport(2)), rig.copyBoth(id))
+        assertEquals(2, rig.session.serverCopies)
+        assertEquals(0, rig.session.phoneCopies)
+    }
+
+    @Test
+    fun `copy-data comes before cp, so a cp that is no longer allowed is not missed`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.host(copyOnServer = true)
+        rig.session.offersCopyData = true
+        rig.session.shellCopyAllowed = false
+
+        assertEquals(DomainResult.ok(CopyReport(2)), rig.copyBoth(id))
+        assertEquals(2, rig.session.serverCopies)
+        assertTrue(rig.copyOnServerOf(id))
+    }
+
+    @Test
+    fun `A file that can not be read is not tried again through the phone`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.host(copyOnServer = true)
+        val denied = SftpError.PermissionDenied(RemotePath.of("/srv/a.txt"))
+        rig.session.offersCopyData = true
+        rig.session.fs.unreadable[RemotePath.of("/srv/a.txt")] = denied
+
+        assertEquals(DomainResult.err(denied), rig.copyBoth(id))
+        assertEquals(0, rig.session.phoneCopies)
         assertTrue(rig.copyOnServerOf(id))
     }
 

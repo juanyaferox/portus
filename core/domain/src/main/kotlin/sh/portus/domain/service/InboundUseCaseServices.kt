@@ -327,6 +327,14 @@ class MutateRemoteNodeService(
             var count = 0
             for (src in sources) {
                 val dest = copyDestination(src, destinationDir)
+                when (val copied = session.copyData(src, dest)) {
+                    is DomainResult.Failure -> return@withActiveSession copied
+                    is DomainResult.Success -> {
+                        count++
+                        continue
+                    }
+                    null -> Unit
+                }
                 if (onServer) {
                     when (copyOnServer(session, src, dest)) {
                         ServerCopyResult.Copied -> {
