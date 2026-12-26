@@ -15,11 +15,15 @@ import kotlin.concurrent.withLock
 /** One request: its packet type, and what goes after its id. */
 internal class SftpRequest private constructor(val type: Int, val fields: ByteArray) {
     companion object {
+        fun openFile(path: RemotePath, flags: Int) = request(3) { string(path.bytes); writeInt(flags); writeInt(0) }
         fun close(handle: ByteArray) = request(4) { string(handle) }
+        fun read(handle: ByteArray, offset: Long, length: Int) = request(5) { string(handle); writeLong(offset); writeInt(length) }
+        fun write(handle: ByteArray, contents: ByteArray) = request(6) { string(handle); writeLong(0L); string(contents) }
         fun openFolder(path: RemotePath) = request(11) { string(path.bytes) }
         fun readFolder(handle: ByteArray) = request(12) { string(handle) }
         fun remove(path: RemotePath) = request(13) { string(path.bytes) }
         fun stat(path: RemotePath) = request(17) { string(path.bytes) }
+        fun rename(from: RemotePath, to: RemotePath) = request(18) { string(from.bytes); string(to.bytes) }
         fun readLink(path: RemotePath) = request(19) { string(path.bytes) }
 
         private val RemotePath.bytes get() = value.encodeToByteArray()
@@ -55,6 +59,7 @@ internal class SftpReply(private val type: Int, private val body: ByteBuffer) {
     val isEnd: Boolean get() = status == 1
 
     fun handle(): ByteArray? = if (type == HANDLE) string() else null
+    fun data(): ByteArray? = if (type == DATA) string() else null
     fun attrs(): SftpAttrs? = if (type == ATTRS) readAttrs() else null
     fun entries(): List<SftpEntry>? =
         if (type == NAME) List(body.getInt()) { SftpEntry(string().decodeToString(), string().decodeToString(), readAttrs()) } else null
@@ -76,6 +81,7 @@ internal class SftpReply(private val type: Int, private val body: ByteBuffer) {
     private companion object {
         const val STATUS = 101
         const val HANDLE = 102
+        const val DATA = 103
         const val NAME = 104
         const val ATTRS = 105
     }

@@ -39,6 +39,8 @@ import sh.portus.domain.port.outbound.PreferencesRepository
 import sh.portus.domain.port.outbound.SecretVault
 import sh.portus.domain.port.outbound.SftpEngine
 import sh.portus.domain.port.outbound.SftpSession
+import sh.portus.domain.port.outbound.SmallFile
+import sh.portus.domain.port.outbound.SmallUpload
 import sh.portus.domain.port.outbound.UploadSource
 
 private fun contractCheck(condition: Boolean, message: () -> String) {
@@ -415,6 +417,47 @@ object SftpTransferOpsContractSuite {
         contractCheck(lastDone == second.size.toLong()) { "Progress must reach the full size, got $lastDone" }
 
         contractCheck(session.delete(target, recursive = false).isSuccess) { "Cleanup failed" }
+    }
+
+    /** For the engines that move small files many at a time. */
+    suspend fun verifySmallFiles(session: SftpSession, writableRoot: RemotePath) {
+        val ops = session.transferOps!!
+        val folder = writableRoot.resolve("tck-small")
+        contractCheck(session.mkdir(folder).isSuccess) { "mkdir($folder) failed" }
+        val contents = listOf(0, 1, 4096, 32 * 1024, 100_000).associate { size ->
+            folder.resolve("$size.bin") to ByteArray(size) { ((it * 31 + (it ushr 7)) and 0xFF).toByte() }
+        }
+        fun upload(path: RemotePath, bytes: ByteArray) = SmallUpload(path, path.parent().resolve(".${path.name}.part"), bytes)
+
+        // 1. They end whole, in place and without their temporary ones
+        val nowhere = writableRoot.resolve("tck-missing").resolve("a.bin")
+        val placed = ops.writeSmallFiles(contents.map { (path, bytes) -> upload(path, bytes) } + upload(nowhere, ByteArray(3)))
+        contractCheck(placed == contents.keys) { "writeSmallFiles must place $contents and leave out $nowhere, got $placed" }
+        val listed = (session.listDirectory(folder) as DomainResult.Success).value
+        contractCheck(listed.associate { it.path to it.sizeBytes } == contents.mapValues { it.value.size.toLong() }) {
+            "writeSmallFiles must leave only the files, got $listed"
+        }
+
+        // 2. A name that is taken is left out, and what has it stays
+        val taken = folder.resolve("4096.bin")
+        contractCheck(ops.writeSmallFiles(listOf(upload(taken, ByteArray(3)))).isEmpty()) { "writeSmallFiles must not replace $taken" }
+
+        // 3. They are read whole, or left out when they are not what they said
+        val longer = SmallFile(folder.resolve("100000.bin"), 99_999)
+        val shorter = SmallFile(folder.resolve("1.bin"), 2)
+        val gone = SmallFile(folder.resolve("gone"), 5)
+        val asked = (contents - longer.path - shorter.path).map { (path, bytes) -> SmallFile(path, bytes.size) }
+        val read = ops.readSmallFiles(asked + longer + shorter + gone)
+        contractCheck(read.keys == asked.map { it.path }.toSet() && read.all { (path, bytes) -> bytes.contentEquals(contents[path]!!) }) {
+            "readSmallFiles must give ${asked.map { it.path }} and only those, got ${read.mapValues { it.value.size }}"
+        }
+
+        // 4. Cancelled, it does nothing more
+        contractCheck(ops.readSmallFiles(asked) { true }.isEmpty()) { "A cancelled readSmallFiles must give nothing" }
+        contractCheck(ops.writeSmallFiles(listOf(upload(folder.resolve("late"), ByteArray(3)))) { true }.isEmpty()) {
+            "A cancelled writeSmallFiles must place nothing"
+        }
+        contractCheck(session.delete(folder, recursive = true).isSuccess) { "Cleanup failed" }
     }
 
     private class TckRandomAccessSink(size: Int) : sh.portus.domain.port.outbound.RandomAccessSink {

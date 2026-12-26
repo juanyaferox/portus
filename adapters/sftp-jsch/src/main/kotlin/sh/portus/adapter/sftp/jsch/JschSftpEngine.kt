@@ -38,6 +38,8 @@ import sh.portus.domain.port.outbound.SftpEngine
 import sh.portus.domain.port.outbound.SftpSession
 import sh.portus.domain.port.outbound.ServerShellOps
 import sh.portus.domain.port.outbound.SftpTransferOps
+import sh.portus.domain.port.outbound.SmallFile
+import sh.portus.domain.port.outbound.SmallUpload
 import sh.portus.domain.port.outbound.UploadSource
 import java.io.ByteArrayInputStream
 import java.io.EOFException
@@ -374,6 +376,8 @@ internal class JschSftpSession(
         telemetry = telemetry,
     )
 
+    private val smallFiles = SmallFileTransfers(session, transferPool)
+
     override val isAlive: Boolean
         get() = !browseChannels.isClosed && session.isConnected
 
@@ -464,6 +468,12 @@ internal class JschSftpSession(
             onProgress = onProgress,
             isCancelled = isCancelled,
         )
+
+        override suspend fun readSmallFiles(files: List<SmallFile>, isCancelled: () -> Boolean): Map<RemotePath, ByteArray> =
+            smallFiles.read(files, isCancelled)
+
+        override suspend fun writeSmallFiles(files: List<SmallUpload>, isCancelled: () -> Boolean): Set<RemotePath> =
+            smallFiles.write(files, isCancelled)
 
         override suspend fun readRange(
             path: RemotePath,
