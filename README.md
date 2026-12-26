@@ -67,7 +67,7 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
 * **Reconexión automática:** ante un corte de red o de VPN se reintenta con *backoff* exponencial (hasta 8 intentos). Sin red, la transferencia espera a que vuelva (hasta 10 min) y **continúa donde se quedó**:
   * Descargas: se recuerdan los rangos ya escritos (`ByteRangeSet`) y solo se piden los huecos.
   * Subidas: se escriben en `.nombre.portus-part` y se reanudan desde el tamaño remoto (con margen de seguridad). Al terminar se publican con un *rename* atómico (`posix-rename@openssh.com`).
-* **Carpetas en `.zip`:** «bajar» con una carpeta seleccionada guarda `carpeta.zip` en Descargas/Portus, con sus subcarpetas, fechas y permisos. Los archivos sueltos de la misma selección se bajan tal cual.
+* **Carpetas en `.zip`:** «bajar» con una carpeta seleccionada guarda `carpeta.zip` en Descargas/Portus, con sus subcarpetas, fechas y permisos. Los archivos sueltos de la misma selección se bajan tal cual. Conservan su nombre exacto; si ya había uno igual, Android guarda `foto (1).jpg` y es el nombre que enseñan los avisos.
   * Mientras Portus la recorre, la fila de la cola y la notificación dicen cuántos archivos y bytes lleva («preparando»). Después muestran el progreso normal.
   * El `.zip` lo escribe el móvil: el servidor no necesita `zip` ni `tar`, basta SFTP. Fotos, vídeos y otros formatos ya comprimidos se guardan sin volver a comprimir. El resto va con *deflate*. Con más de 4 GB se usa ZIP64.
   * Un corte de conexión repite solo el archivo que se estaba empaquetando. Los anteriores no se vuelven a pedir.
