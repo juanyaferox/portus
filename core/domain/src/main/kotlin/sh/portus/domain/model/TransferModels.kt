@@ -97,6 +97,8 @@ data class TransferTask(
     val createdAtEpochMillis: Long,
     /** Size known when the task was created (remote listing or local source); -1 when unknown. */
     val sizeHintBytes: Long = -1L,
+    /** Download-only: the date the file has on the server, for the one saved here; zero when there is none. */
+    val remoteModifiedAtEpochMillis: Long = 0L,
     /** Upload-only: opaque reference to the local source (e.g. a `content://` URI). */
     val localSourceRef: String? = null,
     val conflictPolicy: ConflictPolicy = ConflictPolicy.KEEP_BOTH,

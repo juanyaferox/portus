@@ -179,6 +179,7 @@ class FakeLocalFileGateway(
 ) : LocalFileGateway {
     val cachedFiles = LinkedHashMap<String, ByteArray>()
     val downloadedFiles = LinkedHashMap<String, ByteArray>()
+    val downloadedDates = LinkedHashMap<String, Long>()
 
     /** Number of writes whose writer lambda returned a failure (partial file discarded). */
     var discardedWrites: Int = 0
@@ -215,8 +216,12 @@ class FakeLocalFileGateway(
     override suspend fun writeStreamToDownloads(
         fileName: String,
         mimeType: String,
+        modifiedAtEpochMillis: Long,
         writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
-    ): DomainResult<LocalFileRef, SftpError> = writeStream(downloadedFiles, "/downloads/Portus/", fileName, mimeType, writer)
+    ): DomainResult<LocalFileRef, SftpError> {
+        downloadedDates[fileName] = modifiedAtEpochMillis
+        return writeStream(downloadedFiles, "/downloads/Portus/", fileName, mimeType, writer)
+    }
 
     override suspend fun writeRandomAccessToCache(
         fileName: String,
@@ -227,8 +232,12 @@ class FakeLocalFileGateway(
     override suspend fun writeRandomAccessToDownloads(
         fileName: String,
         mimeType: String,
+        modifiedAtEpochMillis: Long,
         writer: suspend (RandomAccessSink) -> DomainResult<Long, SftpError>,
-    ): DomainResult<LocalFileRef, SftpError> = writeRandom(downloadedFiles, "/downloads/Portus/", fileName, mimeType, writer)
+    ): DomainResult<LocalFileRef, SftpError> {
+        downloadedDates[fileName] = modifiedAtEpochMillis
+        return writeRandom(downloadedFiles, "/downloads/Portus/", fileName, mimeType, writer)
+    }
 
     private suspend fun writeStream(
         target: MutableMap<String, ByteArray>,
@@ -322,6 +331,9 @@ class FakeRemoteFileSystem(
 
     /** Mimics servers with posix-rename@openssh.com (rename replaces an existing target). */
     var posixRename: Boolean = false
+
+    /** Mimics servers that do not let the user change permissions. */
+    var refuseChmod: Boolean = false
 
     /** Files whose reads fail with the given error (e.g. PermissionDenied for a root-owned file). */
     val unreadable = LinkedHashMap<RemotePath, SftpError>()
@@ -520,6 +532,9 @@ class FakeSftpSession(
                 onProgress(pos, source.sizeBytes)
             }
             persist()
+            // SFTP dates have no milliseconds.
+            val date = source.modifiedAtEpochMillis / 1000L * 1000L
+            if (date > 0L) nodes[destination] = (nodes.getValue(destination) as RemoteNode.File).copy(modifiedAtEpochMillis = date)
             return DomainResult.ok(pos)
         }
 
@@ -651,6 +666,7 @@ class FakeSftpSession(
     override suspend fun chmod(path: RemotePath, permissions: PosixPermissions): DomainResult<Unit, SftpError> {
         checkFailure()?.let { return DomainResult.err(it) }
         val existing = nodes[path] ?: return DomainResult.err(SftpError.NotFound(path))
+        if (fs.refuseChmod) return DomainResult.err(SftpError.PermissionDenied(path))
         nodes[path] = when (existing) {
             is RemoteNode.Directory -> existing.copy(permissions = permissions)
             is RemoteNode.File -> existing.copy(permissions = permissions)

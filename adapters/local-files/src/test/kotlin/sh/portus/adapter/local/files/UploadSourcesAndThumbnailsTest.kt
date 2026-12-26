@@ -45,7 +45,10 @@ class UploadSourcesAndThumbnailsTest {
     @Test
     fun fileSourcesAreDescribedAndReadPositionallyForResumableUploads() = runTest {
         val payload = ByteArray(300_000) { (it % 251).toByte() }
-        val file = File(context.cacheDir, "upload-src.bin").apply { writeBytes(payload) }
+        val file = File(context.cacheDir, "upload-src.bin").apply {
+            writeBytes(payload)
+            setLastModified(1_626_340_830_000L)
+        }
         val gateway = AndroidLocalSourceGateway(context)
         val ref = Uri.fromFile(file).toString()
 
@@ -58,6 +61,7 @@ class UploadSourcesAndThumbnailsTest {
         assertTrue(opened is DomainResult.Success)
         val source = (opened as DomainResult.Success).value
         assertEquals(payload.size.toLong(), source.sizeBytes)
+        assertEquals(1_626_340_830_000L, source.modifiedAtEpochMillis)
         assertTrue(source.isSeekable)
 
         // Read the tail first, then the head: positional reads are order independent (resume support).

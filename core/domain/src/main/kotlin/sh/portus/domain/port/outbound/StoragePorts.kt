@@ -86,9 +86,11 @@ interface LocalFileGateway {
         writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
     ): DomainResult<LocalFileRef, SftpError>
 
+    /** The file is saved with the date [modifiedAtEpochMillis], unless there is none (zero or less) or the phone refuses. */
     suspend fun writeStreamToDownloads(
         fileName: String,
         mimeType: String,
+        modifiedAtEpochMillis: Long = 0L,
         writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
     ): DomainResult<LocalFileRef, SftpError>
 
@@ -99,9 +101,11 @@ interface LocalFileGateway {
     ): DomainResult<LocalFileRef, SftpError> =
         DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
 
+    /** As [writeStreamToDownloads], written in any order. */
     suspend fun writeRandomAccessToDownloads(
         fileName: String,
         mimeType: String,
+        modifiedAtEpochMillis: Long = 0L,
         writer: suspend (RandomAccessSink) -> DomainResult<Long, SftpError>,
     ): DomainResult<LocalFileRef, SftpError> =
         DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))

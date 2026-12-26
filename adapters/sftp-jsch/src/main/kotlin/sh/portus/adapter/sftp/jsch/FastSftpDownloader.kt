@@ -1460,6 +1460,26 @@ internal class FastSftpDownloader(
         }
 
         /**
+         * Dates the open file with SSH_FXP_FSETSTAT, in seconds, and waits for the server's status. A
+         * refusal is not an error: the file is complete without its date.
+         * Must only be called once every other request has been answered.
+         */
+        fun setModified(seconds: Int) {
+            val reqId = nextReqId()
+            val latch = sink.prepareControlWait()
+            output.writeInt(1 + 4 + 4 + handle.size + 4 + 4 + 4)
+            output.writeByte(SSH_FXP_FSETSTAT)
+            output.writeInt(reqId)
+            output.writeInt(handle.size)
+            output.write(handle)
+            output.writeInt(SSH_FILEXFER_ATTR_ACMODTIME)
+            output.writeInt(seconds) // last access: v3 only takes both dates together
+            output.writeInt(seconds)
+            output.flush()
+            sink.awaitControlPacket(latch, CHANNEL_CONNECT_TIMEOUT_MS.toLong())
+        }
+
+        /**
          * Sends SSH_FXP_CLOSE and waits for the server's status (uploads: the file is complete on disk).
          * Must only be called once every other request has been answered.
          */
@@ -1621,6 +1641,7 @@ internal class FastSftpDownloader(
         private const val SSH_FXP_READ = 5
         private const val SSH_FXP_WRITE = 6
         private const val SSH_FXP_FSTAT = 8
+        private const val SSH_FXP_FSETSTAT = 10
         private const val SSH_FXP_STATUS = 101
         private const val SSH_FXP_HANDLE = 102
         private const val SSH_FXP_DATA = 103
@@ -1631,6 +1652,7 @@ internal class FastSftpDownloader(
         internal const val SSH_FXF_CREAT = 0x00000008
         internal const val SSH_FXF_TRUNC = 0x00000010
         private const val SSH_FILEXFER_ATTR_SIZE = 0x00000001
+        private const val SSH_FILEXFER_ATTR_ACMODTIME = 0x00000008
 
         internal const val SSH_FX_OK = 0
         private const val SSH_FX_EOF = 1

@@ -35,6 +35,7 @@ import sh.portus.domain.model.ConflictPolicy
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.RetryReason
 import sh.portus.domain.model.SftpError
@@ -131,6 +132,62 @@ class TransferEngineTest {
             assertEquals(payload.size.toLong(), h.fs.bytesDownloaded)
             // 1 initial session + 2 transparent reconnections.
             assertEquals(3, h.engine.connectCalls)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a download is saved with the date the file has on the server`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val photo = RemotePath.of("/srv/photo.jpg")
+            h.fs.putFile(photo, "jpeg".toByteArray())
+            for (randomAccess in listOf(true, false)) {
+                h.localFiles.randomAccess = randomAccess
+                h.localFiles.downloadedDates.clear()
+                h.service.enqueueDownloads(h.hostId, listOf(photo))
+                h.scope.advanceUntilIdle()
+                val expected = mapOf("photo.jpg" to h.fs.nodes.getValue(photo).modifiedAtEpochMillis)
+                assertEquals(expected, h.localFiles.downloadedDates, "random access: $randomAccess")
+            }
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `an upload that replaces a file keeps its permissions, when the server lets`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val key = RemotePath.of("/srv/deploy.key")
+            val private = PosixPermissions.fromOctal("600")!!
+            h.fs.putFile(key, "old".toByteArray(), mode = private)
+            h.sources.add("ref:key", "deploy.key", "new".toByteArray())
+            suspend fun replace() {
+                val plan = (h.service.planUpload(h.hostId, RemotePath.of("/srv"), listOf("ref:key")) as DomainResult.Success).value
+                h.service.enqueueUploads(plan, ConflictPolicy.OVERWRITE)
+                h.scope.advanceUntilIdle()
+                assertArrayEquals("new".toByteArray(), h.fs.contents[key])
+            }
+
+            for (atomic in listOf(true, false)) {
+                h.fs.posixRename = atomic
+                replace()
+                assertEquals(private, h.fs.nodes.getValue(key).permissions, "atomic rename: $atomic")
+            }
+
+            h.fs.refuseChmod = true
+            h.fs.putFile(key, "old".toByteArray(), mode = private)
+            replace()
+
+            // A server that does not tell the permissions (0) must not leave a file nobody can open.
+            h.fs.refuseChmod = false
+            h.fs.putFile(key, "old".toByteArray(), mode = PosixPermissions(0))
+            replace()
+            assertEquals(PosixPermissions.DEFAULT_FILE, h.fs.nodes.getValue(key).permissions)
         } finally {
             h.close()
         }
