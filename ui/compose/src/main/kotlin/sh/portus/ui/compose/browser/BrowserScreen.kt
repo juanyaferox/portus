@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -118,7 +119,9 @@ import sh.portus.designsystem.compose.components.PortusPillButton
 import sh.portus.designsystem.compose.components.PortusSessionChip
 import sh.portus.designsystem.compose.components.PortusSignalDot
 import sh.portus.designsystem.compose.components.TileDensity
+import sh.portus.designsystem.compose.components.growsToFit
 import sh.portus.designsystem.compose.components.horizontalFadingEdges
+import sh.portus.designsystem.compose.components.isLargeText
 import sh.portus.designsystem.compose.icons.PortusIcons
 import sh.portus.designsystem.compose.theme.InstrumentSansFamily
 import sh.portus.designsystem.compose.theme.PortusThemeTokens
@@ -921,7 +924,7 @@ private fun SubfolderSearchStrip(search: SubfolderSearchUi, count: Int, onStop: 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = Modifier.fillMaxWidth().height(STRIP_HEIGHT).padding(horizontal = 20.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = STRIP_HEIGHT).height(IntrinsicSize.Min).padding(horizontal = 20.dp),
     ) {
         val unreadable = search.unreadableFolders
         Text(
@@ -933,7 +936,8 @@ private fun SubfolderSearchStrip(search: SubfolderSearchUi, count: Int, onStop: 
             },
             style = mono.micro,
             color = if (search.isRunning) colors.textPrimary else colors.textMuted,
-            maxLines = 1,
+            autoSize = growsToFit(mono.micro.fontSize),
+            maxLines = if (isLargeText) 3 else 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
@@ -1457,7 +1461,14 @@ private fun MetaKvTile(
     ) {
         PortusMicroLabel(text = label, color = colors.textDim, tight = true)
         Spacer(Modifier.height(3.dp))
-        Text(value, style = mono.code.copy(fontSize = 12.sp), color = valueColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            value,
+            style = mono.code.copy(fontSize = 12.sp),
+            autoSize = growsToFit(12.sp),
+            color = valueColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         note()
     }
 }

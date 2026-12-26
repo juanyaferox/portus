@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectableGroup
@@ -475,8 +476,8 @@ private fun AccentSwatch(
             text = accent.label(),
             color = if (selected) colors.textPrimary else colors.textDim,
             tight = true,
-            // The swatch says its name.
-            modifier = Modifier.clearAndSetSemantics {},
+            // The swatch says its name. No wider than its share of the row, so all of them fit.
+            modifier = Modifier.widthIn(max = 48.dp).clearAndSetSemantics {},
         )
     }
 }

@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -65,6 +66,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import sh.portus.designsystem.compose.components.DialogTone
 import sh.portus.designsystem.compose.components.FieldText
@@ -87,6 +89,7 @@ import sh.portus.designsystem.compose.components.PortusSectionLabel
 import sh.portus.designsystem.compose.components.PortusSignalDot
 import sh.portus.designsystem.compose.components.PortusVerticalDottedDivider
 import sh.portus.designsystem.compose.components.dotMatrixBackground
+import sh.portus.designsystem.compose.components.growsToFit
 import sh.portus.designsystem.compose.icons.PortusIcons
 import sh.portus.designsystem.compose.theme.InstrumentSansFamily
 import sh.portus.designsystem.compose.theme.PortusThemeTokens
@@ -429,7 +432,8 @@ private fun HostModuleWidget(
                     fontFamily = InstrumentSansFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = nameFontSize,
-                    lineHeight = nameFontSize * 1.04f,
+                    lineHeight = 1.04.em,
+                    autoSize = growsToFit(nameFontSize),
                     letterSpacing = (-1.1).sp,
                     color = colors.textPrimary,
                     maxLines = 2,
@@ -512,6 +516,8 @@ private fun HostModuleWidget(
                         HostCardStatus.Connected -> colors.textPrimary
                         HostCardStatus.Lost, HostCardStatus.Closed, HostCardStatus.Idle -> colors.accent
                     },
+                    // No wider than the knob, or large letters would take the name's room.
+                    modifier = Modifier.widthIn(max = 92.dp),
                 )
             }
         }
@@ -571,6 +577,7 @@ private fun HostTelemetryCell(
                 fontWeight = FontWeight.Medium,
                 fontSize = 14.sp,
             ),
+            autoSize = growsToFit(if (monoValue) 13.sp else 14.sp),
             color = colors.textPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -979,6 +986,7 @@ private fun EditorChoiceKey(label: String, active: Boolean, onClick: () -> Unit,
         Text(
             text = label,
             style = PortusThemeTokens.mono.meta,
+            autoSize = growsToFit(PortusThemeTokens.mono.meta.fontSize),
             color = if (active) colors.canvas else colors.textMuted,
             maxLines = 1,
             softWrap = false,

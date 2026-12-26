@@ -218,10 +218,11 @@ fun PortusMicroLabel(
     tight: Boolean = false,
     maxLines: Int = 1,
 ) {
-    val mono = PortusThemeTokens.mono
+    val style = if (tight) PortusThemeTokens.mono.microTight else PortusThemeTokens.mono.micro
     Text(
         text = if (text.startsWith("/")) text else text.uppercase(),
-        style = if (tight) mono.microTight else mono.micro,
+        style = style,
+        autoSize = growsToFit(style.fontSize),
         color = color,
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
@@ -309,6 +310,7 @@ fun PortusPillButton(
             fontFamily = InstrumentSansFamily,
             fontWeight = FontWeight.SemiBold,
             fontSize = 15.sp,
+            autoSize = growsToFit(15.sp),
             color = contentColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

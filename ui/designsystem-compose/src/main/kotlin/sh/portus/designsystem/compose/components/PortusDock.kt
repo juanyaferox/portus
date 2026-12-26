@@ -102,7 +102,7 @@ fun PortusDockKey(
                     .background(colors.accent, CircleShape)
                     .clearAndSetSemantics {},
             ) {
-                Text(text = badge, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = colors.onAccent)
+                Text(text = badge, fontSize = 8.5.sp.fixed(), lineHeight = 22.sp.fixed(), fontWeight = FontWeight.Bold, color = colors.onAccent)
             }
         }
     }

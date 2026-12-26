@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import sh.portus.designsystem.compose.components.DialogTone
 import sh.portus.designsystem.compose.components.PortusDialog
@@ -60,6 +61,8 @@ import sh.portus.designsystem.compose.components.PortusSegmentedBar
 import sh.portus.designsystem.compose.components.PortusSignalDot
 import sh.portus.designsystem.compose.components.PortusVerticalDottedDivider
 import sh.portus.designsystem.compose.components.dotMatrixBackground
+import sh.portus.designsystem.compose.components.growsToFit
+import sh.portus.designsystem.compose.components.isLargeText
 import sh.portus.designsystem.compose.components.portusPressFeedback
 import sh.portus.designsystem.compose.components.splitFileExtension
 import sh.portus.designsystem.compose.icons.PortusIcons
@@ -112,8 +115,9 @@ fun TransferStrip(
             Text(
                 text = summary,
                 style = mono.meta,
+                autoSize = growsToFit(mono.meta.fontSize),
                 color = colors.textPrimary,
-                maxLines = 1,
+                maxLines = if (isLargeText) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
@@ -154,8 +158,9 @@ fun OperationStrip(label: String) {
             Text(
                 text = label,
                 style = mono.meta,
+                autoSize = growsToFit(mono.meta.fontSize),
                 color = colors.textPrimary,
-                maxLines = 1,
+                maxLines = if (isLargeText) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
@@ -400,6 +405,7 @@ private fun TelemetryCell(
             Text(
                 text = value,
                 style = mono.path.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
+                autoSize = growsToFit(14.5.sp),
                 color = colors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -408,16 +414,18 @@ private fun TelemetryCell(
             val parts = value.split(" ", limit = 2)
             Text(
                 text = buildAnnotatedString {
-                    withStyle(SpanStyle(fontFamily = InstrumentSansFamily, fontWeight = FontWeight.SemiBold, fontSize = 19.sp, color = colors.textPrimary)) {
+                    withStyle(SpanStyle(fontFamily = InstrumentSansFamily, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)) {
                         append(parts.first())
                     }
                     if (parts.size > 1) {
-                        withStyle(SpanStyle(fontFamily = InstrumentSansFamily, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = colors.textMuted)) {
+                        withStyle(SpanStyle(fontFamily = InstrumentSansFamily, fontWeight = FontWeight.Medium, fontSize = (12f / 19f).em, color = colors.textMuted)) {
                             append(" ")
                             append(parts[1])
                         }
                     }
                 },
+                fontSize = 19.sp,
+                autoSize = growsToFit(19.sp),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -680,6 +688,13 @@ fun PendingShareBanner(
 ) {
     val colors = PortusThemeTokens.colors
     val names = pending.fileNames.firstOrNull().orEmpty() + if (pending.count > 1) " y ${pending.count - 1} más" else ""
+    val upload = @Composable {
+        PortusMiniPill(
+            label = if (isBusy) "Comprobando…" else "Subir aquí",
+            active = true,
+            onClick = { if (!isBusy) onUploadHere?.invoke() },
+        )
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -703,21 +718,25 @@ fun PendingShareBanner(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.padding(end = 12.dp),
         ) {
-            Text(
-                text = if (onUploadHere != null) names else "Abre antes la carpeta de destino.",
-                style = PortusThemeTokens.mono.meta,
-                color = colors.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.MiddleEllipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (onUploadHere != null) {
-                PortusMiniPill(
-                    label = if (isBusy) "Comprobando…" else "Subir aquí",
-                    active = true,
-                    onClick = { if (!isBusy) onUploadHere() },
+            if (onUploadHere == null) {
+                Text("Abre antes la carpeta de destino.", style = PortusThemeTokens.mono.meta, color = colors.textMuted)
+            } else {
+                Text(
+                    text = names,
+                    style = PortusThemeTokens.mono.meta,
+                    autoSize = growsToFit(PortusThemeTokens.mono.meta.fontSize),
+                    color = colors.textMuted,
+                    maxLines = if (isLargeText) 3 else 1,
+                    overflow = if (isLargeText) TextOverflow.Ellipsis else TextOverflow.MiddleEllipsis,
+                    modifier = Modifier.weight(1f),
                 )
+                if (!isLargeText) upload()
             }
+        }
+        // Large letters leave no room for the name beside the key: its extension would go.
+        if (isLargeText && onUploadHere != null) {
+            Spacer(Modifier.height(8.dp))
+            upload()
         }
     }
 }

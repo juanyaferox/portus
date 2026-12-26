@@ -8,6 +8,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -242,9 +243,11 @@ fun PortusChmodMatrix(
             .background(containerColor, shape)
             .padding(16.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
+        // The mode goes under its title when the letters are too large for both.
+        FlowRow(
+            itemVerticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
             PortusMicroLabel(text = "Permisos POSIX (chmod)", color = colors.textMuted)
@@ -256,6 +259,8 @@ fun PortusChmodMatrix(
                 Text(
                     text = "$octalDisplay · $rwxDisplay",
                     style = mono.code,
+                    autoSize = growsToFit(mono.code.fontSize),
+                    maxLines = 1,
                     color = colors.accent,
                 )
             }
@@ -272,6 +277,8 @@ fun PortusChmodMatrix(
                 Text(
                     text = header,
                     style = mono.micro,
+                    autoSize = growsToFit(mono.micro.fontSize),
+                    maxLines = 1,
                     color = colors.textDim,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.weight(1f).then(silent),
@@ -293,6 +300,8 @@ fun PortusChmodMatrix(
                     text = rowLabel,
                     fontFamily = InstrumentSansFamily,
                     fontSize = 13.sp,
+                    autoSize = growsToFit(13.sp),
+                    maxLines = 1,
                     fontWeight = FontWeight.Medium,
                     color = colors.textMuted,
                     modifier = Modifier.width(60.dp).then(silent),
@@ -359,6 +368,7 @@ fun <T> PortusSegmentedSelector(
                 Text(
                     text = label,
                     style = mono.code.copy(fontSize = 11.5.sp),
+                    autoSize = growsToFit(11.5.sp),
                     color = if (isSelected) colors.canvas else colors.textMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -413,6 +423,7 @@ fun PortusMiniPill(
         Text(
             text = label,
             style = mono.meta.copy(fontWeight = FontWeight.SemiBold),
+            autoSize = growsToFit(mono.meta.fontSize),
             color = if (active) colors.onAccent else colors.textPrimary,
             maxLines = 1,
         )
@@ -433,7 +444,7 @@ fun PortusSectionLabel(
             .fillMaxWidth()
             .padding(horizontal = 2.dp, vertical = 4.dp),
     ) {
-        PortusMicroLabel(text = text, color = colors.textDim)
+        PortusMicroLabel(text = text, color = colors.textDim, modifier = Modifier.weight(1f, fill = false))
         if (!trailing.isNullOrBlank()) {
             PortusMicroLabel(text = trailing, color = colors.textMuted)
         }

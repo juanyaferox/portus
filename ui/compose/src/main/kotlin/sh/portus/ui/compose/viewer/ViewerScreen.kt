@@ -114,6 +114,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import sh.portus.designsystem.compose.components.isLargeText
 
 @Composable
 fun ViewerScreen(
@@ -173,7 +174,7 @@ internal fun ViewerHeader(
                 text = detail,
                 style = PortusThemeTokens.mono.meta,
                 color = detailColor,
-                maxLines = 1,
+                maxLines = if (isLargeText) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }

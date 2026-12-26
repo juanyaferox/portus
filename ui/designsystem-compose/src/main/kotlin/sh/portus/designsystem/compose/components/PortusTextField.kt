@@ -120,7 +120,7 @@ fun PortusTextField(
         ) {
             Box(Modifier.weight(1f).padding(vertical = 15.dp)) {
                 if (placeholder != null && state.text.isEmpty()) {
-                    Text(text = placeholder, style = textStyle.copy(color = colors.textDim), maxLines = lines)
+                    Text(placeholder, style = textStyle.copy(color = colors.textDim), autoSize = growsToFit(textStyle.fontSize), maxLines = lines)
                 }
                 inner()
             }

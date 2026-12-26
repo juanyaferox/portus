@@ -28,6 +28,8 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.io.File
 import kotlinx.coroutines.flow.emptyFlow
@@ -40,6 +42,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import sh.portus.designsystem.compose.components.PortusSheet
+import sh.portus.designsystem.compose.components.PrintedFileName
 import sh.portus.designsystem.compose.components.portusBackdrop
 import sh.portus.designsystem.compose.theme.PortusTheme
 import sh.portus.presentation.browser.BookmarkItemUi
@@ -113,6 +116,7 @@ import sh.portus.ui.compose.viewer.ViewerScreen
  * checks what someone who cannot see it well, or taps with difficulty, needs from it:
  * - Everything that can be tapped reacts in 48×48 dp, and no two of them share a spot.
  * - Everything that can be tapped says what it is, once, and tells its state.
+ * - No text is cut or drawn over another, and every control can be scrolled into sight.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -131,8 +135,9 @@ class AccessibilitySweepTest {
 
     @Test
     fun aFileIsOneSentenceWithItsStateAndItsLongPressAmongItsActions() {
-        val today = "hoy a las " + formatCompactDate(System.currentTimeMillis())
-        fun at(state: BrowserState) = state.copy(items = state.items.map { it.copy(modifiedAtEpochMillis = System.currentTimeMillis()) })
+        val now = System.currentTimeMillis()
+        val today = "hoy a las " + formatCompactDate(now)
+        fun at(state: BrowserState) = state.copy(items = state.items.map { it.copy(modifiedAtEpochMillis = now) })
         val intents = mutableListOf<BrowserIntent>()
         var state by mutableStateOf(at(folder()))
         compose.setContent {
@@ -211,12 +216,20 @@ class AccessibilitySweepTest {
 
     private fun problemsOf(): List<String> {
         val problems = linkedSetOf<String>()
+        val seen = mutableMapOf<Int, MutableSet<String>>()
+        val labels = mutableMapOf<Int, String>()
         fun look() {
             val controls = top(merged = true).all().filter { it.isControl }
             controls.forEach { problems += saidBy(it) }
             // The dock floats over the content, which has to scroll clear of it.
             val (dock, content) = controls.partition { it.isInDock }
             problems += touchProblems(dock) + touchProblems(content)
+            problems += textProblems()
+            val end = top(merged = true).all().firstOrNull { it.isDock }?.boundsInRoot?.top ?: Float.MAX_VALUE
+            for (it in controls) {
+                labels[it.id] = it.label
+                seen.getOrPut(it.id, ::mutableSetOf) += it.sidesInSight(if (it.isInDock) Float.MAX_VALUE else end)
+            }
         }
         look()
         // Down and across everything that scrolls, a bit less than a screenful each time.
@@ -235,6 +248,7 @@ class AccessibilitySweepTest {
                 look()
             }
         }
+        problems += seen.filterValues { it.size < 4 }.map { (id, sides) -> "no se alcanza entero: «${labels[id]}», solo $sides" }
         return problems.toList()
     }
 
@@ -252,6 +266,17 @@ class AccessibilitySweepTest {
 
     private val SemanticsNode.isWhole: Boolean
         get() = boundsInRoot.width >= size.width - 1f && boundsInRoot.height >= size.height - 1f && !boundsInRoot.isEmpty
+
+    /** A control longer than the screen is reached too when each of its ends comes into sight. */
+    private fun SemanticsNode.sidesInSight(bottomOfSight: Float): List<String> = boundsInRoot.let { seen ->
+        if (seen.isEmpty) return emptyList()
+        listOfNotNull(
+            "izquierda".takeIf { seen.left <= positionInRoot.x + 1f },
+            "arriba".takeIf { seen.top <= positionInRoot.y + 1f },
+            "derecha".takeIf { seen.right >= positionInRoot.x + size.width - 1f },
+            "abajo".takeIf { seen.bottom >= positionInRoot.y + size.height - 1f && seen.bottom <= bottomOfSight + 1f },
+        )
+    }
 
     private val SemanticsNode.isDock: Boolean get() = config.getOrNull(SemanticsProperties.TestTag) == DOCK
 
@@ -294,9 +319,61 @@ class AccessibilitySweepTest {
         }
     }
 
+    private fun CharSequence.wordAt(at: Int): String {
+        val start = (at downTo 1).firstOrNull { this[it - 1].isWhitespace() } ?: 0
+        val end = (at until length).firstOrNull { this[it].isWhitespace() } ?: length
+        return substring(start, end)
+    }
+
     private fun SemanticsNode.holds(other: SemanticsNode): Boolean = generateSequence(other.parent) { it.parent }.any { it.id == id }
 
     private fun Rect.inDp(): String = compose.density.density.let { "${(width / it).toInt()}×${(height / it).toInt()}" }
+
+    /** Every text on screen as drawn, except those a component draws and speaks for itself. */
+    private fun textProblems(): List<String> = buildList {
+        class Drawn(val text: String, val bounds: Rect, val inDock: Boolean)
+        val drawn = mutableListOf<Drawn>()
+        fun visit(node: SemanticsNode) {
+            val name = node.config.getOrNull(PrintedFileName)
+            val text = node.config.getOrNull(SemanticsProperties.Text)?.joinToString { it.text }
+            if (name != null) {
+                drawn += Drawn(text.orEmpty(), node.boundsInRoot, node.isInDock)
+                // A long name fades, but its extension, drawn last, is whole.
+                val end = node.all().last()
+                val layouts = mutableListOf<TextLayoutResult>()
+                end.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
+                if (!name.endsWith("[fade]") && layouts.any { it.getLineRight(0) > end.size.width + 1f }) add("extensión cortada: «$text»")
+                return
+            }
+            if (!text.isNullOrBlank() && node.isWhole && node.config.contains(SemanticsActions.GetTextLayoutResult)) {
+                drawn += Drawn(text, node.boundsInRoot, node.isInDock)
+                val layouts = mutableListOf<TextLayoutResult>()
+                node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
+                layouts.firstOrNull()?.let { layout ->
+                    val widest = (0 until layout.lineCount).maxOf { layout.getLineRight(it) - layout.getLineLeft(it) }
+                    val cut = (0 until layout.lineCount).any(layout::isLineEllipsized) || layout.multiParagraph.didExceedMaxLines ||
+                        widest > node.size.width + 1f || layout.lastBaseline > node.size.height + 1f
+                    // A name shortened by its middle keeps its extension.
+                    val keepsItsEnds = layout.layoutInput.overflow == TextOverflow.MiddleEllipsis
+                    if (cut && !keepsItsEnds && !text.contains(Endless)) add("texto cortado: «$text»")
+                    // A word broken in two for lack of room.
+                    val source = layout.layoutInput.text
+                    (1 until layout.lineCount).map { layout.getLineStart(it) }
+                        .filter { it in 1 until source.length && source[it - 1].isLetter() && source[it].isLetter() }
+                        .filterNot { source.wordAt(it).contains(NotAWord) }
+                        .forEach { _ -> add("palabra partida: «$text»") }
+                }
+            }
+            node.children.forEach(::visit)
+        }
+        visit(top(merged = false))
+        val visible = drawn.filter { it.bounds.width > 1f && it.bounds.height > 1f }
+        for (i in visible.indices) for (j in i + 1 until visible.size) {
+            if (visible[i].inDock != visible[j].inDock) continue
+            val shared = visible[i].bounds.intersect(visible[j].bounds)
+            if (shared.width > 1f && shared.height > 1f) add("se pisan: «${visible[i].text}» y «${visible[j].text}» ${shared.inDp()}")
+        }
+    }
 
     /** What a person would see, windows on top included, to look at by eye. */
     private fun capture(name: String) {
@@ -386,6 +463,7 @@ class AccessibilitySweepTest {
             Screen("lista-sin-numeros") { Explorer(list.copy(showItemIndex = false, showDotfiles = false, hiddenCount = 3)) },
             Screen("cuadricula-2") { Explorer(list.copy(gridColumns = 2)) },
             Screen("cuadricula-3") { Explorer(list.copy(gridColumns = 3)) },
+            Screen("cuadricula-4") { Explorer(list.copy(gridColumns = 4)) },
             Screen("cuadricula-6") { Explorer(list.copy(gridColumns = 6)) },
             Screen("seleccion") { Explorer(selecting) },
             Screen("seleccion-cuadricula") { Explorer(selecting.copy(gridColumns = 3)) },
@@ -426,11 +504,9 @@ class AccessibilitySweepTest {
             Screen("menu", open = tap("Más acciones")) { Explorer(list.copy(defaultPath = "/", freeBytes = 52_000_000_000)) },
             Screen("orden", open = { compose.onNodeWithText("NOMBRE").performClick() }) { Explorer(list) },
             Screen("trabajando") {
-                Explorer(
-                    list.copy(activeOperation = "Borrando 3 elementos…", currentPath = "/srv/www/public_html", breadcrumbs = DeepPath),
-                    Transfers.copy(pendingShare = Shared),
-                )
+                Explorer(list.copy(activeOperation = "Borrando 3 elementos…", currentPath = "/srv/www/public_html", breadcrumbs = DeepPath), Transfers)
             },
+            Screen("compartir") { Explorer(list, TransfersState(pendingShare = Shared)) },
             Screen("vacia") { Explorer(list.copy(items = emptyList(), totalCount = 0)) },
             Screen("sin-permiso") {
                 Explorer(list.copy(items = emptyList(), totalCount = 0, errorMessage = UiMessage.ConnectionError(ErrorKind.PERMISSION_DENIED, "/srv")))
@@ -605,6 +681,10 @@ class AccessibilitySweepTest {
 
         /** The words of the path go one after another in a line; a tap goes to the nearest. */
         val PathWords = setOf("/", "srv", "www")
+
+        /** What has no end to fit: a link's target, a path, an address, a fingerprint. */
+        val Endless = Regex("(^|· )(→ |/\\S|SHA256:)|\\S@\\S")
+        val NotAWord = Regex("[./:_@]")
 
         fun host(
             id: String,
