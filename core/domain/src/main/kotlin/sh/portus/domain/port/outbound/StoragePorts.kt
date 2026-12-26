@@ -59,7 +59,8 @@ interface PreferencesRepository {
 }
 
 interface SecretVault {
-    suspend fun store(secretId: String, secretValue: String)
+    /** Fails with [FailureReason.SECRET_NOT_STORED] when the phone can not encrypt it; never throws. */
+    suspend fun store(secretId: String, secretValue: String): DomainResult<Unit, SftpError>
     suspend fun retrieve(secretId: String): String?
     suspend fun delete(secretId: String)
 }

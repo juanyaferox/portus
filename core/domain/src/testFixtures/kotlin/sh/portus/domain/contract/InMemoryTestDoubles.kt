@@ -90,6 +90,11 @@ class FakeBookmarkRepository : BookmarkRepository {
     override suspend fun delete(bookmarkId: String) {
         state.update { it - bookmarkId }
     }
+
+    /** What the real database does by itself when the host goes. */
+    fun deleteForHost(hostId: HostId) {
+        state.update { map -> map.filterValues { it.hostId != hostId } }
+    }
 }
 
 class FakeHostRepository(
@@ -99,7 +104,7 @@ class FakeHostRepository(
 
     override fun observeHostsWithBookmarks(): Flow<List<HostWithBookmarks>> =
         combine(hosts, bookmarks.observeAll()) { hostMap, allBookmarks ->
-            hostMap.values.map { profile ->
+            hostMap.values.sortedWith(CARD_ORDER).map { profile ->
                 HostWithBookmarks(
                     profile = profile,
                     bookmarks = allBookmarks.filter { it.hostId == profile.id },
@@ -122,6 +127,13 @@ class FakeHostRepository(
 
     override suspend fun delete(id: HostId) {
         hosts.update { it - id }
+        bookmarks.deleteForHost(id)
+    }
+
+    private companion object {
+        /** The real database's: last connected first, then by name. */
+        val CARD_ORDER = compareByDescending<HostProfile> { it.lastConnectedAtEpochMillis ?: 0L }
+            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
     }
 }
 
@@ -160,8 +172,15 @@ class FakeLastSessionStore(initial: LastSession? = null) : LastSessionStore {
 
 class FakeSecretVault : SecretVault {
     private val secrets = mutableMapOf<String, String>()
-    override suspend fun store(secretId: String, secretValue: String) {
+
+    /** How many more secrets it takes before the phone's Keystore starts failing. */
+    var storesLeft: Int = Int.MAX_VALUE
+
+    override suspend fun store(secretId: String, secretValue: String): DomainResult<Unit, SftpError> {
+        if (storesLeft == 0) return DomainResult.err(SftpError.Failed(FailureReason.SECRET_NOT_STORED))
+        storesLeft--
         secrets[secretId] = secretValue
+        return DomainResult.ok(Unit)
     }
 
     override suspend fun retrieve(secretId: String): String? = secrets[secretId]
@@ -725,6 +744,10 @@ class FakeSftpEngine(
 ) : SftpEngine {
     var connectCalls: Int = 0
     var lastSession: FakeSftpSession? = null
+    var lastTarget: ConnectionTarget? = null
+
+    /** Runs before every connect answers; tests change the server here while its link is opening. */
+    var beforeAnswer: (suspend () -> Unit)? = null
 
     /** False while the server is down (or the VPN off): every connect fails as unreachable. */
     var reachable: Boolean = true
@@ -735,6 +758,8 @@ class FakeSftpEngine(
         hostKeyVerifier: HostKeyVerifier,
     ): DomainResult<SftpSession, SftpError> {
         connectCalls++
+        lastTarget = target
+        beforeAnswer?.invoke()
         if (!reachable) return DomainResult.err(SftpError.Unreachable(target.address.normalizedHost, target.address.port))
         when (val verify = hostKeyVerifier.verify(target.address.normalizedHost, target.address.port, serverFingerprint)) {
             HostKeyVerificationResult.Trusted -> Unit

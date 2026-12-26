@@ -48,8 +48,28 @@ data class HostEditorFormUi(
     val checkingServerCopy: Boolean = false,
     val validationError: ValidationReason? = null,
     val isSaving: Boolean = false,
+    /** This form as it was opened, for a server already saved. */
+    val saved: HostEditorFormUi? = null,
+    /** The saved SSH key has its passphrase saved too. */
+    val hasSavedPassphrase: Boolean = false,
 ) {
     val isEditing: Boolean get() = editingHostId != null
+
+    /** Another address or port is another machine. */
+    val addressChanged: Boolean
+        get() = saved != null && (host.trim() != saved.host || port != saved.port)
+
+    /** The same machine would be logged into in another way: another user, password or key. */
+    val loginChanged: Boolean
+        get() = saved != null && (
+            username.trim() != saved.username || useSshKey != saved.useSshKey ||
+                if (useSshKey) sshPrivateKey.isNotBlank() || sshPassphrase.isNotEmpty() else password.isNotEmpty()
+            )
+
+    /** What was saved for the old machine is not reused for the new one: it has to be typed again. */
+    val asksPasswordAgain: Boolean get() = addressChanged && !useSshKey
+    val asksPassphraseAgain: Boolean
+        get() = addressChanged && useSshKey && hasSavedPassphrase && sshPrivateKey.isBlank()
 }
 
 /** Disconnecting would cancel running transfers of that host. */
@@ -57,6 +77,8 @@ data class DisconnectConfirmUi(
     val hostId: String,
     val hostName: String,
     val activeTransfers: Int,
+    /** Set when it is saving the editor that disconnects; confirming then goes on with that save. */
+    val pendingSave: HostsIntent.SaveEditor? = null,
 )
 
 data class HostsState(

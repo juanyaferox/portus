@@ -112,7 +112,10 @@ class SessionCoordinator(
         restoring: Boolean,
     ): DomainResult<ActiveSessionInfo, SftpError> {
         val profile = hostRepository.getById(hostId)
-            ?: return DomainResult.err(SftpError.Failed(FailureReason.HOST_MISSING))
+        if (profile == null) {
+            _sessions.update { it - hostId }
+            return DomainResult.err(SftpError.Failed(FailureReason.HOST_MISSING))
+        }
 
         mutex.withLock {
             val existing = liveSessions[hostId]
@@ -166,7 +169,14 @@ class SessionCoordinator(
             username = profile.username,
         )
 
-        return when (val result = sftpEngine.connect(target, credentials, verifier)) {
+        val result = sftpEngine.connect(target, credentials, verifier)
+        // Edited or deleted while the link was opening: it leads to what was saved before.
+        if (hostRepository.getById(hostId)?.logsInLike(profile) != true) {
+            result.getOrNull()?.let { runCatching { it.close() } }
+            return connectLocked(hostId, targetPath, restoring)
+        }
+
+        return when (result) {
             is DomainResult.Failure -> fail(initialPath, result.error)
             is DomainResult.Success -> {
                 val session = result.value

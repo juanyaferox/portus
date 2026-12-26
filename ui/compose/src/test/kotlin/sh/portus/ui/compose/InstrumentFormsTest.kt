@@ -251,6 +251,21 @@ class InstrumentFormsTest {
     private val savedServer = HostEditorFormUi(editingHostId = "nas", name = "NAS", host = "10.8.0.4", username = "ferox")
 
     @Test
+    fun anotherAddressAsksForThePasswordAgain() {
+        val moved = savedServer.copy(host = "192.0.2.9", saved = savedServer, validationError = ValidationReason.RETYPE_PASSWORD)
+        renderEditor("sheet-host-edit-password-again", moved)
+        compose.onNodeWithText("Vacío = mantener la guardada").assertDoesNotExist()
+    }
+
+    @Test
+    fun anotherAddressAsksForThePassphraseAgain() {
+        val saved = savedServer.copy(useSshKey = true, hasSavedPassphrase = true)
+        val moved = saved.copy(host = "192.0.2.9", saved = saved, validationError = ValidationReason.RETYPE_PASSPHRASE)
+        renderEditor("sheet-host-edit-passphrase-again", moved)
+        compose.onNodeWithText("Opcional").assertDoesNotExist()
+    }
+
+    @Test
     fun turningOnCopyOnTheServerAsksForTheCheck() {
         val intents = mutableListOf<HostsIntent>()
         renderEditorWith(savedServer, intents)

@@ -93,6 +93,9 @@ enum class FailureReason {
     /** The server has no stored password or key (for instance after a restore). */
     NO_SAVED_CREDENTIALS,
 
+    /** The phone could not encrypt and keep a password or key (its Keystore fails). */
+    SECRET_NOT_STORED,
+
     /** The server form reached the domain with fields missing or an invalid port. */
     INCOMPLETE_HOST,
 }

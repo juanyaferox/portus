@@ -75,44 +75,56 @@ class ManageHostsService(
 
         val existing = request.existingId?.let { hostRepository.getById(it) }
         val hostId = existing?.id ?: HostId(idGenerator.nextId())
+        val address = HostAddress(cleanHost, request.port)
         val initialPath = request.initialPath?.trim()?.takeIf { it.isNotEmpty() }?.let { RemotePath.of(it) }
+
+        // A password or passphrase was typed for one machine: at another address it is asked for again.
+        val sameMachine = existing?.address == address
+        // Each new secret gets an id of its own: until the host is saved it keeps the ones it had.
+        val newSecrets = LinkedHashMap<String, String>()
+        fun newSecret(kind: String, value: String): String =
+            "host:${hostId.value}:$kind:${idGenerator.nextId()}".also { newSecrets[it] = value }
 
         val authMethod = when (val auth = request.auth) {
             is AuthInput.Password -> {
-                val secretId = (existing?.authMethod as? AuthMethod.Password)?.secretId
-                    ?: "host:${hostId.value}:password"
-                val rawPassword = auth.password
-                if (rawPassword != null && rawPassword.isNotEmpty()) {
-                    secretVault.store(secretId, rawPassword)
-                } else if (existing == null || existing.authMethod !is AuthMethod.Password) {
-                    return DomainResult.err(SftpError.Failed(FailureReason.INCOMPLETE_HOST))
+                val saved = existing?.authMethod as? AuthMethod.Password
+                if (!auth.password.isNullOrEmpty()) {
+                    AuthMethod.Password(newSecret("password", auth.password))
+                } else {
+                    saved?.takeIf { sameMachine } ?: return DomainResult.err(SftpError.Failed(FailureReason.INCOMPLETE_HOST))
                 }
-                AuthMethod.Password(secretId)
             }
             is AuthInput.SshKey -> {
-                val keyId = (existing?.authMethod as? AuthMethod.SshKey)?.privateKeySecretId
-                    ?: "host:${hostId.value}:ssh_key"
-                val passId = "host:${hostId.value}:ssh_passphrase"
-                val rawKey = auth.privateKeyPem?.trim()
-                if (!rawKey.isNullOrEmpty()) {
-                    secretVault.store(keyId, rawKey)
-                } else if (existing == null || existing.authMethod !is AuthMethod.SshKey) {
-                    return DomainResult.err(SftpError.Failed(FailureReason.INCOMPLETE_HOST))
-                }
-                val finalPassId = if (!auth.passphrase.isNullOrEmpty()) {
-                    secretVault.store(passId, auth.passphrase)
-                    passId
+                val saved = existing?.authMethod as? AuthMethod.SshKey
+                val newKey = auth.privateKeyPem?.trim()
+                val keyId = if (!newKey.isNullOrEmpty()) {
+                    newSecret("ssh_key", newKey)
                 } else {
-                    (existing?.authMethod as? AuthMethod.SshKey)?.passphraseSecretId
+                    saved?.privateKeySecretId ?: return DomainResult.err(SftpError.Failed(FailureReason.INCOMPLETE_HOST))
                 }
-                AuthMethod.SshKey(keyId, finalPassId)
+                val savedPassphraseId = saved?.passphraseSecretId
+                val passphraseId = when {
+                    !auth.passphrase.isNullOrEmpty() -> newSecret("ssh_passphrase", auth.passphrase)
+                    sameMachine || savedPassphraseId == null -> savedPassphraseId
+                    // A new key came along: it has no passphrase.
+                    !newKey.isNullOrEmpty() -> null
+                    else -> return DomainResult.err(SftpError.Failed(FailureReason.INCOMPLETE_HOST))
+                }
+                AuthMethod.SshKey(keyId, passphraseId)
+            }
+        }
+        for ((id, value) in newSecrets) {
+            val stored = secretVault.store(id, value)
+            if (stored is DomainResult.Failure) {
+                newSecrets.keys.forEach { secretVault.delete(it) }
+                return stored
             }
         }
 
         val profile = HostProfile(
             id = hostId,
             name = cleanName,
-            address = HostAddress(cleanHost, request.port),
+            address = address,
             username = cleanUser,
             authMethod = authMethod,
             initialPath = initialPath,
@@ -121,6 +133,16 @@ class ManageHostsService(
             copyOnServer = request.copyOnServer,
         )
         hostRepository.upsert(profile)
+        if (existing != null) {
+            // Another machine: what is open or under way belongs to the old one, so it ends like a
+            // disconnect. The same machine only has to log in again if it is connected now; without
+            // a session its waiting transfers go on with the new login.
+            val moved = existing.address != profile.address
+            if (moved || (!existing.logsInLike(profile) && sessionCoordinator.isConnected(hostId))) {
+                sessionCoordinator.disconnect(hostId)
+            }
+            (existing.authMethod.secretIds() - profile.authMethod.secretIds()).forEach { secretVault.delete(it) }
+        }
         return DomainResult.ok(profile)
     }
 
@@ -138,16 +160,13 @@ class ManageHostsService(
     override suspend fun deleteHost(hostId: HostId) {
         val existing = hostRepository.getById(hostId)
         sessionCoordinator.disconnect(hostId)
-        if (existing != null) {
-            when (val auth = existing.authMethod) {
-                is AuthMethod.Password -> secretVault.delete(auth.secretId)
-                is AuthMethod.SshKey -> {
-                    secretVault.delete(auth.privateKeySecretId)
-                    auth.passphraseSecretId?.let { secretVault.delete(it) }
-                }
-            }
-        }
+        existing?.authMethod?.secretIds()?.forEach { secretVault.delete(it) }
         hostRepository.delete(hostId)
+    }
+
+    private fun AuthMethod.secretIds(): Set<String> = when (this) {
+        is AuthMethod.Password -> setOf(secretId)
+        is AuthMethod.SshKey -> setOfNotNull(privateKeySecretId, passphraseSecretId)
     }
 
     override suspend fun addBookmark(hostId: HostId, label: String, path: RemotePath): Bookmark {
