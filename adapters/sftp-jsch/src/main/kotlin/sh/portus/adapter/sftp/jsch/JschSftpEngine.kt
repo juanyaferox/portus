@@ -293,7 +293,10 @@ class JschSftpEngine internal constructor(
                     it is NoRouteToHostException ||
                     it is SocketTimeoutException
             } -> SftpError.Unreachable(target.address.normalizedHost, target.address.port, msg)
-            msg.contains("Auth fail", ignoreCase = true) ||
+            // A server that hangs up on a wrong password must not be tried again as a dropped link: some ban for it.
+            msg.contains("Too many authentication failures", ignoreCase = true) ||
+                (error as? JSchSessionDisconnectException)?.reasonCode == SSH_DISCONNECT_NO_MORE_AUTH_METHODS ||
+                msg.contains("Auth fail", ignoreCase = true) ||
                 msg.contains("Auth cancel", ignoreCase = true) ||
                 msg.contains("USERAUTH fail", ignoreCase = true) ->
                 SftpError.AuthFailed(target.username, msg)
@@ -330,6 +333,7 @@ class JschSftpEngine internal constructor(
     }
 
     companion object {
+        private const val SSH_DISCONNECT_NO_MORE_AUTH_METHODS = 14
         private const val FAST_CIPHERS =
             "aes128-ctr,aes256-ctr,aes128-gcm@openssh.com,aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes192-ctr"
         private const val FAST_MACS =

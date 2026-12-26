@@ -4,6 +4,7 @@ import com.jcraft.jsch.JSch
 import com.jcraft.jsch.JSchException
 import kotlinx.coroutines.runBlocking
 import org.apache.sshd.common.cipher.BuiltinCiphers
+import org.apache.sshd.core.CoreModuleProperties
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -96,6 +97,17 @@ class JschErrorMappingTest {
                 DomainResult.err(SftpError.Failed(FailureReason.ENCRYPTION_MISMATCH)),
                 result,
             )
+        }
+    }
+
+    @Test
+    fun `A server that hangs up after too many passwords refuses the password, not the link`(): Unit = runBlocking {
+        TestServer(tempDir, configure = {
+            CoreModuleProperties.MAX_AUTH_REQUESTS.set(this, 1)
+            setPasswordAuthenticator { _, _, _ -> false }
+        }).use { server ->
+            val result = JschSftpEngine().tryConnect(server.port)
+            assertTrue(result is DomainResult.Failure && result.error is SftpError.AuthFailed, "$result")
         }
     }
 
