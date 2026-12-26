@@ -56,6 +56,9 @@ interface SftpBrowserOps {
     suspend fun delete(path: RemotePath, recursive: Boolean = true): DomainResult<Unit, SftpError>
     suspend fun chmod(path: RemotePath, permissions: PosixPermissions): DomainResult<Unit, SftpError>
     suspend fun copy(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError>
+
+    /** Bytes this account can still write to the disk [path] is on; null when the server does not say. */
+    suspend fun freeBytes(path: RemotePath): Long? = null
 }
 
 /**

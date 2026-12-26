@@ -38,6 +38,7 @@ import sh.portus.domain.model.ThumbnailKind
 import sh.portus.domain.model.ThumbnailMode
 import sh.portus.domain.model.TransferId
 import sh.portus.domain.model.TransferTask
+import sh.portus.domain.model.TreeSize
 import sh.portus.domain.model.UploadPlan
 import sh.portus.domain.model.UserPreferences
 import sh.portus.domain.model.thumbnailKeyOf
@@ -120,6 +121,19 @@ interface ManageSessionsUseCase {
 interface BrowseRemoteUseCase {
     suspend fun listDirectory(hostId: HostId, path: RemotePath): DomainResult<DirectoryListing, SftpError>
     suspend fun stat(hostId: HostId, path: RemotePath): DomainResult<RemoteNode, SftpError>
+
+    /**
+     * Counts what [nodes] take, going through every folder; [onProgress] tells how much so far.
+     * Cancelling it stops at the folder being listed.
+     */
+    suspend fun measure(
+        hostId: HostId,
+        nodes: List<RemoteNode>,
+        onProgress: (TreeSize) -> Unit,
+    ): DomainResult<TreeSize, SftpError>
+
+    /** Bytes left on the disk of [path], or null if the server does not say. Never reconnects. */
+    suspend fun freeBytes(hostId: HostId, path: RemotePath): Long?
 }
 
 interface MutateRemoteNodeUseCase {
