@@ -15,6 +15,7 @@ import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.FolderUpload
 import sh.portus.domain.model.GridColumns
 import sh.portus.domain.model.HostAddress
+import sh.portus.domain.model.FolderSearch
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.HostProfile
@@ -137,6 +138,18 @@ interface BrowseRemoteUseCase {
         nodes: List<RemoteNode>,
         onProgress: (TreeSize) -> Unit,
     ): DomainResult<TreeSize, SftpError>
+
+    /**
+     * Looks in [folder] and all inside it for what the filter of the listing would show for [query] with
+     * [preferences]; [onProgress] tells what there is so far. Never reconnects.
+     */
+    suspend fun find(
+        hostId: HostId,
+        folder: RemotePath,
+        query: String,
+        preferences: UserPreferences,
+        onProgress: (FolderSearch) -> Unit,
+    ): DomainResult<FolderSearch, SftpError>
 
     /** Bytes left on the disk of [path], or null if the server does not say. Never reconnects. */
     suspend fun freeBytes(hostId: HostId, path: RemotePath): Long?

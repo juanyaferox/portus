@@ -20,6 +20,7 @@ import sh.portus.domain.model.ThumbnailMode
 import sh.portus.domain.model.thumbnailKeyOf
 import sh.portus.domain.model.UserPreferences
 import sh.portus.domain.model.HostAddress
+import sh.portus.domain.model.FolderSearch
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.HostProfile
@@ -274,8 +275,31 @@ class BrowseRemoteService(
             session.walkFolders(
                 folders = nodes.filter { it.isNavigableDirectory }.map { it.path },
                 onUnreadable = { size = size.copy(unreadableFolders = size.unreadableFolders + 1) },
-                onFolder = ::count,
-            ).map { size }
+            ) {
+                count(it)
+                true
+            }.map { size }
+        }
+
+    override suspend fun find(
+        hostId: HostId,
+        folder: RemotePath,
+        query: String,
+        preferences: UserPreferences,
+        onProgress: (FolderSearch) -> Unit,
+    ): DomainResult<FolderSearch, SftpError> =
+        coordinator.withConnectedSession(hostId) { session ->
+            var search = FolderSearch()
+            session.walkFolders(
+                folders = listOf(folder),
+                hiddenToo = preferences.showDotfiles,
+                onUnreadable = { search = search.copy(unreadableFolders = search.unreadableFolders + 1) },
+            ) { nodes ->
+                val found = search.found + NodeSorter.filterAndSort(nodes, preferences, query)
+                search = search.copy(found = found.take(FolderSearch.LIMIT), isCut = found.size > FolderSearch.LIMIT)
+                onProgress(search)
+                !search.isCut
+            }.map { search }
         }
 
     override suspend fun freeBytes(hostId: HostId, path: RemotePath): Long? =

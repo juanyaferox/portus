@@ -1,5 +1,6 @@
 package sh.portus.domain
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
@@ -9,6 +10,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import sh.portus.domain.contract.FakeBookmarkRepository
 import sh.portus.domain.contract.FakeClock
@@ -22,6 +24,7 @@ import sh.portus.domain.contract.FakeSftpSession
 import sh.portus.domain.contract.SequentialIdGenerator
 import sh.portus.domain.contract.TestDispatcherProvider
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FolderSearch
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.PosixPermissions
@@ -29,14 +32,16 @@ import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.TreeSize
+import sh.portus.domain.model.UserPreferences
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.SaveHostRequest
 import sh.portus.domain.service.BrowseRemoteService
 import sh.portus.domain.service.ManageHostsService
 import sh.portus.domain.service.SessionCoordinator
 
-/** «Calcular»: what folders take, with everything inside them, and what is left on the disk. */
-class FolderSizeTest {
+/** What goes through every folder («Calcular», the search), and what is left on the disk. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class FolderWalkTest {
 
     private val fs = FakeRemoteFileSystem()
     private lateinit var engine: FakeSftpEngine
@@ -130,6 +135,43 @@ class FolderSizeTest {
         advanceUntilIdle()
         counting.cancelAndJoin()
         assertEquals(listOf("fotos", "2024"), listed)
+    }
+
+    @Test
+    fun `A search looks in the folder and all inside it, the nearest first, by the rule of the filter`() = runTest {
+        val host = connect()
+        folder("/srv/.oculta")
+        file("/srv/.oculta/jpg.txt", 1)
+        file("/srv/fotos/2024/.b.jpg", 1)
+        linkToFolder("/srv/fotos/jpg-arriba", target = "/srv")
+        val seen = mutableListOf<Int>()
+        suspend fun find(query: String, dotfiles: Boolean) =
+            browse.find(host, RemotePath.of("/srv"), query, UserPreferences(showDotfiles = dotfiles)) { seen += it.found.size }
+
+        val found = (find(" JPG ", dotfiles = false) as DomainResult.Success).value
+        assertEquals(
+            listOf("/srv/fotos/jpg-arriba", "/srv/fotos/portada.jpg", "/srv/fotos/2024/a.jpg", "/srv/fotos/2024/enero/b.jpg"),
+            found.found.map { it.path.value },
+        )
+        assertEquals(listOf(0, 2, 2, 3, 4), seen, "told as it goes")
+
+        assertEquals(6, (find("jpg", dotfiles = true) as DomainResult.Success).value.found.size)
+        fs.unreadable[RemotePath.of("/srv/fotos/2024")] = SftpError.PermissionDenied()
+        assertEquals(1, (find("jpg", dotfiles = false) as DomainResult.Success).value.unreadableFolders)
+    }
+
+    @Test
+    fun `A search stops when it has found more than fit in a list`() = runTest {
+        val host = connect()
+        repeat(FolderSearch.LIMIT + 1) { file("/srv/fotos/nota-$it.txt", 1) }
+        val listed = mutableListOf<String>()
+        fs.listGate = { listed += it.name }
+
+        val search = (browse.find(host, RemotePath.of("/srv"), "nota", UserPreferences()) {} as DomainResult.Success).value
+
+        assertEquals(FolderSearch.LIMIT, search.found.size)
+        assertTrue(search.isCut)
+        assertEquals(listOf("srv", "fotos"), listed)
     }
 
     @Test

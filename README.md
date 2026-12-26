@@ -51,6 +51,9 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
     * Si se aplica un mismo modo a archivos y carpetas a la vez, las carpetas llevan además `x` donde hay `r`, para poder seguir abriéndolas; la hoja y el aviso dicen con qué modo se quedan.
     * Solo queda seleccionado lo que se ve: lo que esconde el filtro, o ya no está al refrescar, sale de la selección.
   * **Cuánto ocupa una carpeta:** en sus propiedades (o en las de una selección), **Calcular** suma los archivos de dentro mientras va contando. Cerrar la hoja lo para; si hay carpetas que no se pueden abrir, dice cuántas quedan fuera.
+  * **Buscar también en subcarpetas**, desde el filtro: lo que aparece sale en la misma lista según se encuentra, con la carpeta donde está.
+    * Se puede parar en cualquier momento, y lo encontrado se abre, se selecciona, se mueve o se borra como siempre.
+    * No entra en los enlaces a otras carpetas, dice cuántas carpetas no ha podido abrir y se detiene en 1000 resultados.
   * **Cuánto queda libre** en el disco de la carpeta abierta: arriba en el menú «más». Si lo que vas a subir o a copiar no cabe, lo avisa antes de empezar y puedes seguir. Los servidores que no dicen su espacio libre no enseñan nada.
   * **Botón «+»** junto al dock, solo en el explorador y con el servidor conectado. Al tocarlo, el dock se convierte en la barra **Subir · Carpeta · Pegar · Más**, con una «×» donde estaba el «+». La «×» o el «atrás» la cierran; cambiar de pantalla o perder la conexión también.
     * **Subir** abre el selector del sistema; **Carpeta** pide el nombre de una carpeta nueva.

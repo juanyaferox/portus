@@ -14,22 +14,23 @@ private val KERNEL_FOLDERS = setOf(RemotePath.of("/proc"), RemotePath.of("/sys")
 /**
  * Lists [folders] and every one below them, the nearest first, and hands out what each holds. Links are
  * not followed, so none leads back up, and [KERNEL_FOLDERS] are left out. A folder that can not be listed
- * goes to [onUnreadable] and the walk goes on: only a dropped connection ends it.
+ * goes to [onUnreadable] and the walk goes on: only a dropped connection ends it, or [onFolder] saying no.
  * The session is free between one folder and the next, so the user can go on browsing.
  */
 internal suspend fun SftpSession.walkFolders(
     folders: List<RemotePath>,
+    hiddenToo: Boolean = true,
     onUnreadable: () -> Unit,
-    onFolder: suspend (List<RemoteNode>) -> Unit,
+    onFolder: (List<RemoteNode>) -> Boolean,
 ): DomainResult<Unit, SftpError> {
     val pending = ArrayDeque(folders - KERNEL_FOLDERS)
     while (pending.isNotEmpty()) {
         currentCoroutineContext().ensureActive()
         when (val listed = listDirectory(pending.removeFirst())) {
             is DomainResult.Success -> {
-                onFolder(listed.value)
+                if (!onFolder(listed.value)) return DomainResult.ok(Unit)
                 for (node in listed.value) {
-                    if (node is RemoteNode.Directory && node.path !in KERNEL_FOLDERS) pending += node.path
+                    if (node is RemoteNode.Directory && node.path !in KERNEL_FOLDERS && (hiddenToo || !node.isHidden)) pending += node.path
                 }
             }
             is DomainResult.Failure -> when (listed.error) {
