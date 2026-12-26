@@ -1100,7 +1100,7 @@ internal fun FileInspectorSheetContent(
         inspector.directoryOctalDisplay?.let { dirOctal ->
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Carpetas: $dirOctal (mantienen acceso donde hay lectura)",
+                text = "Carpetas: $dirOctal, para poder abrirlas",
                 style = mono.meta,
                 color = colors.textMuted,
             )

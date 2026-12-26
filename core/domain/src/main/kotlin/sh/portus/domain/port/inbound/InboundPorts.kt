@@ -145,6 +145,7 @@ interface MutateRemoteNodeUseCase {
      * counts as deleted.
      */
     suspend fun deleteAll(hostId: HostId, paths: List<RemotePath>): DeleteReport
+
     /**
      * Changes the permissions of [paths] one by one until the server refuses one. When [directoryPaths]
      * is non-empty (a mix of files and folders), those folders receive [directoryPermissions] instead of

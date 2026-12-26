@@ -885,7 +885,8 @@ class BrowserStore(
         val scopeEnum = PermissionScope.entries.getOrNull(scopeRow) ?: return
         val bitEnum = PermissionBit.entries.getOrNull(permCol) ?: return
         _state.update { current ->
-            val insp = current.inspector ?: return@update current
+            // While it applies, what the sheet shows is what the server is getting.
+            val insp = current.inspector?.takeUnless { it.isApplying } ?: return@update current
             val updated = PosixPermissions(insp.modeBits).toggle(scopeEnum, bitEnum)
             current.copy(
                 inspector = insp.copy(

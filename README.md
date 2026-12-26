@@ -47,6 +47,8 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
     * Al confirmar un borrado, los elementos salen de la lista al momento y la selección se cierra. Si el servidor no deja borrar alguno, vuelve solo lo que sigue ahí y un aviso dice por qué. Lo que ya no existía cuenta como borrado.
     * Lo que se está subiendo o descargando (o contiene algo que lo está, aunque esté en pausa o en espera) no se puede borrar, renombrar ni mover: no se toca nada de lo seleccionado y el aviso dice qué cancelar («fotos» se está subiendo. Cancela esa subida para poder borrar.).
     * Renombrar y crear nunca pisan lo que ya hay: si el nombre está ocupado, el diálogo sigue abierto con lo escrito y lo dice bajo el campo («Ya hay un elemento con ese nombre»). Cambiar solo mayúsculas o minúsculas funciona.
+    * Si se aplica un mismo modo a archivos y carpetas a la vez, las carpetas llevan además `x` donde hay `r`, para poder seguir abriéndolas; la hoja y el aviso dicen con qué modo se quedan.
+    * Solo queda seleccionado lo que se ve: lo que esconde el filtro, o ya no está al refrescar, sale de la selección.
   * **Botón «+»** junto al dock, solo en el explorador y con el servidor conectado. Al tocarlo, el dock se convierte en la barra **Subir · Carpeta · Pegar · Más**, con una «×» donde estaba el «+». La «×» o el «atrás» la cierran; cambiar de pantalla o perder la conexión también.
     * **Subir** abre el selector del sistema; **Carpeta** pide el nombre de una carpeta nueva.
     * **Más** ofrece **Subir carpeta** (una carpeta del móvil entera, con sus subcarpetas) y **Archivo vacío** (pide el nombre).

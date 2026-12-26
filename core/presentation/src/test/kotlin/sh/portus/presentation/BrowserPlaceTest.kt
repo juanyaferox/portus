@@ -726,6 +726,20 @@ class BrowserPlaceTest {
     }
 
     @Test
+    fun `Permissions being applied can not be changed half way`() = browse { h ->
+        h.alfa.put("/srv/", "/srv/a.txt")
+        h.open(h.alfa)
+        val gate = CompletableDeferred<Unit>()
+        h.alfa.fs.chmodGate = { gate.await() }
+
+        h.send(BrowserIntent.OpenChmodBatch(listOf("/srv/a.txt")), BrowserIntent.ApplyChmod, BrowserIntent.ToggleChmodBit(0, 2))
+        gate.complete(Unit)
+        h.scope.advanceUntilIdle()
+
+        assertNull(h.state.inspector, "applied: the sheet closes")
+    }
+
+    @Test
     fun `Selecting while another folder opens selects nothing once that folder is there`() = browse { h ->
         h.openBoth()
         val answer = CompletableDeferred<Unit>()
