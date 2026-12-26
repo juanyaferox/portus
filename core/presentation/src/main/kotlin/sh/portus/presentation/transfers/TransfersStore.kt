@@ -54,6 +54,9 @@ class TransfersStore(
 
     private var pendingPlan: UploadPlan? = null
 
+    /** Goes on with the upload [TransfersState.noRoom] asks about. */
+    private var uploadAnyway: () -> Unit = {}
+
     /** Uploads are told once, when they are up (or failed): never when they are queued. */
     private val batches = TransferBatches(transfers.tasks, scope)
 
@@ -97,6 +100,11 @@ class TransfersStore(
                 pendingPlan = null
                 _state.update { it.copy(uploadConflict = null) }
             }
+            TransfersIntent.UploadAnyway -> {
+                _state.update { it.copy(noRoom = null) }
+                uploadAnyway()
+            }
+            TransfersIntent.DismissNoRoom -> _state.update { it.copy(noRoom = null) }
         }
     }
 
@@ -150,25 +158,37 @@ class TransfersStore(
             when (planned) {
                 is DomainResult.Failure -> emit(planned.error.toUiMessage())
                 is DomainResult.Success -> {
-                    if (fromShare) _state.update { it.copy(pendingShare = null) }
                     val plan = planned.value
-                    if (plan.hasConflicts) {
-                        pendingPlan = plan
-                        _state.update {
-                            it.copy(
-                                uploadConflict = UploadConflictUi(
-                                    destinationPath = plan.destinationDir.value,
-                                    conflictingNames = plan.conflicts.map { c -> c.remoteName },
-                                    totalCount = plan.items.size,
-                                    directoryConflicts = plan.conflicts.count { c -> c.conflictsWithDirectory },
-                                ),
-                            )
-                        }
+                    if (plan.fits) {
+                        upload(plan, fromShare)
                     } else {
-                        enqueue(plan, ConflictPolicy.KEEP_BOTH)
+                        uploadAnyway = { scope.launch { upload(plan, fromShare) } }
+                        _state.update { it.copy(noRoom = plan.noRoom()) }
                     }
                 }
             }
+        }
+    }
+
+    private fun UploadPlan.noRoom() =
+        NoRoomUi(destinationDir.value, ByteSizeFormatter.format(totalBytes), ByteSizeFormatter.format(freeBytes ?: 0L))
+
+    private suspend fun upload(plan: UploadPlan, fromShare: Boolean) {
+        if (fromShare) _state.update { it.copy(pendingShare = null) }
+        if (plan.hasConflicts) {
+            pendingPlan = plan
+            _state.update {
+                it.copy(
+                    uploadConflict = UploadConflictUi(
+                        destinationPath = plan.destinationDir.value,
+                        conflictingNames = plan.conflicts.map { c -> c.remoteName },
+                        totalCount = plan.items.size,
+                        directoryConflicts = plan.conflicts.count { c -> c.conflictsWithDirectory },
+                    ),
+                )
+            }
+        } else {
+            enqueue(plan, ConflictPolicy.KEEP_BOTH)
         }
     }
 

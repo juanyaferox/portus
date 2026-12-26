@@ -44,6 +44,8 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * El explorador no enseña la carpeta de antes: dice «conexión perdida», el motivo y un botón «Reconectar» que te deja en el explorador.
   * Cada vez que vuelves a la app se reintenta solo y sin avisar; cuando el servidor responde, el explorador vuelve a la carpeta en la que estaba.
   * Selección múltiple con barra contextual inferior: **copiar, mover, renombrar, borrar y editor visual `chmod` 3×3** sincronizado con octal y `rwxr-xr-x`.
+  * **Cuánto ocupa una carpeta:** en sus propiedades (o en las de una selección), **Calcular** suma los archivos de dentro mientras va contando. Cerrar la hoja lo para; si hay carpetas que no se pueden abrir, dice cuántas quedan fuera.
+  * **Cuánto queda libre** en el disco de la carpeta abierta: arriba en el menú «más». Si lo que vas a subir o a copiar no cabe, lo avisa antes de empezar y puedes seguir. Los servidores que no dicen su espacio libre no enseñan nada.
   * **Botón «+»** junto al dock, solo en el explorador y con el servidor conectado. Al tocarlo, el dock se convierte en la barra **Subir · Carpeta · Pegar · Más**, con una «×» donde estaba el «+». La «×» o el «atrás» la cierran; cambiar de pantalla o perder la conexión también.
     * **Subir** abre el selector del sistema; **Carpeta** pide el nombre de una carpeta nueva.
     * **Más** ofrece **Subir carpeta** (una carpeta del móvil entera, con sus subcarpetas) y **Archivo vacío** (pide el nombre; si ya existe, no lo toca y lo dice).

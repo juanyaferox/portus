@@ -66,6 +66,9 @@ data class UploadConflictUi(
     val directoryConflicts: Int,
 )
 
+/** Asked before an upload that weighs [size] when its disk has only [free] left. */
+data class NoRoomUi(val destinationPath: String, val size: String, val free: String)
+
 enum class ConflictChoice {
     REPLACE,
     KEEP_BOTH,
@@ -91,6 +94,8 @@ data class TransfersState(
     val maxConcurrent: Int = 3,
     val pendingShare: PendingShareUi? = null,
     val uploadConflict: UploadConflictUi? = null,
+    /** What was picked does not fit on the server: go on or leave it. */
+    val noRoom: NoRoomUi? = null,
     val isPlanningUpload: Boolean = false,
 ) {
     val hasAnyTransfer: Boolean get() = items.isNotEmpty()
@@ -125,6 +130,10 @@ sealed interface TransfersIntent {
 
     data class ResolveConflicts(val choice: ConflictChoice) : TransfersIntent
     data object DismissConflicts : TransfersIntent
+
+    /** The answers to [TransfersState.noRoom]. */
+    data object UploadAnyway : TransfersIntent
+    data object DismissNoRoom : TransfersIntent
 }
 
 sealed interface TransfersEffect {
