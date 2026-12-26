@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
 import sh.portus.domain.model.ByteSpan
 import sh.portus.domain.model.ConnectionTarget
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemoteNode
@@ -399,14 +400,21 @@ internal class JschSftpSession(
             truncate: Boolean,
             onProgress: (bytesTransferred: Long, totalBytes: Long) -> Unit,
             isCancelled: () -> Boolean,
-        ): DomainResult<Long, SftpError> = fastUploader.upload(
-            destination = destination,
-            source = source,
-            startOffset = startOffset,
-            truncate = truncate,
-            onProgress = onProgress,
-            isCancelled = isCancelled,
-        )
+        ): DomainResult<Long, SftpError> {
+            val uploaded = fastUploader.upload(
+                destination = destination,
+                source = source,
+                startOffset = startOffset,
+                truncate = truncate,
+                onProgress = onProgress,
+                isCancelled = isCancelled,
+            )
+            // OpenSSH calls a full disk just «Failure», like anything else: how much room is left tells it.
+            if (uploaded.errorOrNull() is SftpError.Unknown && !hasRoomFor(source.sizeBytes, destination.parent())) {
+                return DomainResult.err(SftpError.Failed(FailureReason.REMOTE_STORAGE_FULL))
+            }
+            return uploaded
+        }
 
         override suspend fun readRange(
             path: RemotePath,
@@ -615,6 +623,22 @@ internal class JschSftpSession(
     override suspend fun copy(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> = execute(to) {
         copyRecursive(from, to)
     }
+
+    override suspend fun checkWritable(path: RemotePath): DomainResult<Unit, SftpError> = execute(path) {
+        channel.put(path.value, ChannelSftp.APPEND).close()
+    }
+
+    override suspend fun copyOwnership(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> = execute(to) {
+        val wanted = channel.stat(from.value)
+        val given = channel.stat(to.value)
+        // The group first: once the owner is another, it is no longer ours to change.
+        if (given.gId != wanted.gId) runCatching { channel.chgrp(wanted.gId, to.value) }
+        if (given.uId != wanted.uId) runCatching { channel.chown(wanted.uId, to.value) }
+    }
+
+    /** False only when the server says so: many do not tell. */
+    private suspend fun hasRoomFor(bytes: Long, folder: RemotePath): Boolean =
+        execute(folder) { channel.statVFS(folder.value).availForNonRoot * 1024 >= bytes }.getOrNull() ?: true
 
     override suspend fun close() {
         withContext(Dispatchers.IO) {
