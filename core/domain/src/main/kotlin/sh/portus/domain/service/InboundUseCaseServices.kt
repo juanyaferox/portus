@@ -48,6 +48,7 @@ import sh.portus.domain.model.map
 import kotlin.coroutines.cancellation.CancellationException
 import sh.portus.domain.port.outbound.IdGenerator
 import sh.portus.domain.port.outbound.KnownHostRepository
+import sh.portus.domain.port.outbound.LastSessionStore
 import sh.portus.domain.port.outbound.PreferencesRepository
 import sh.portus.domain.port.outbound.SecretVault
 
@@ -187,6 +188,8 @@ class ManageSessionsService(
     override suspend fun disconnect(hostId: HostId) = coordinator.disconnect(hostId)
 
     override fun observeLastSession(): Flow<LastSession?> = coordinator.lastSession
+
+    override suspend fun lastPathOf(hostId: HostId): RemotePath? = coordinator.lastPathOf(hostId)
 
     override suspend fun sessionToResume(): HostId? = coordinator.sessionToResume()
 

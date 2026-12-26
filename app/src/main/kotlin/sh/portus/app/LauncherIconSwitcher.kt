@@ -21,14 +21,26 @@ class LauncherIconSwitcher(private val context: Context) {
     private var shown: AccentColor? = null
 
     @Synchronized
-    fun show(accent: AccentColor) {
-        if (shown == accent) return
+    fun show(accent: AccentColor): Boolean {
+        if (shown == accent) return false
         val packageManager = context.packageManager
-        setEnabled(packageManager, aliasOf(accent), enabled = true)
+        val target = aliasOf(accent)
+        val alreadyOnlyTarget = isEnabled(packageManager, target) &&
+            AccentColor.entries.filter { it != accent }.none { isEnabled(packageManager, aliasOf(it)) }
+        setEnabled(packageManager, target, enabled = true)
         AccentColor.entries
             .filter { it != accent }
             .forEach { setEnabled(packageManager, aliasOf(it), enabled = false) }
         shown = accent
+        return !alreadyOnlyTarget
+    }
+
+    /** The launcher activity-alias currently enabled in [PackageManager], or the default one. */
+    fun enabledAlias(): ComponentName {
+        val packageManager = context.packageManager
+        val active = AccentColor.entries.firstOrNull { isEnabled(packageManager, aliasOf(it)) }
+            ?: DEFAULT_ACCENT
+        return aliasOf(active)
     }
 
     fun aliasOf(accent: AccentColor): ComponentName =

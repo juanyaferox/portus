@@ -14,11 +14,14 @@ import sh.portus.adapter.crypto.keystore.KeystoreSecretVault
 import sh.portus.adapter.database.room.RoomStorageAdapter
 import sh.portus.adapter.local.files.AndroidLocalFileGateway
 import sh.portus.adapter.local.files.AndroidLocalSourceGateway
+import sh.portus.adapter.local.files.AndroidServerShortcuts
 import sh.portus.adapter.local.files.AndroidThumbnailStore
 import sh.portus.adapter.local.files.AndroidTransferBackgroundBridge
 import sh.portus.adapter.network.android.AndroidNetworkMonitor
 import sh.portus.adapter.prefs.datastore.PortusDataStoreFactory
 import sh.portus.adapter.sftp.jsch.JschSftpEngine
+import sh.portus.app.LauncherIconSwitcher
+import sh.portus.app.MainActivity
 import sh.portus.domain.port.inbound.BrowseRemoteUseCase
 import sh.portus.domain.port.inbound.ManageHostsUseCase
 import sh.portus.domain.port.inbound.ManagePreferencesUseCase
@@ -39,6 +42,7 @@ import sh.portus.domain.port.outbound.NetworkMonitor
 import sh.portus.domain.port.outbound.LastSessionStore
 import sh.portus.domain.port.outbound.PreferencesRepository
 import sh.portus.domain.port.outbound.SecretVault
+import sh.portus.domain.port.outbound.ServerShortcuts
 import sh.portus.domain.port.outbound.SftpEngine
 import sh.portus.domain.port.outbound.ThumbnailStore
 import sh.portus.domain.port.outbound.TransferBackgroundBridge
@@ -50,6 +54,7 @@ import sh.portus.domain.service.ManagePreferencesService
 import sh.portus.domain.service.ManageSessionsService
 import sh.portus.domain.service.MutateRemoteNodeService
 import sh.portus.domain.service.PreviewRemoteFileService
+import sh.portus.domain.service.ServerShortcutsService
 import sh.portus.domain.service.SessionCoordinator
 import sh.portus.domain.service.ThumbnailService
 import sh.portus.domain.service.TransferRemoteFileService
@@ -110,6 +115,15 @@ val localFilesModule: Module = module {
     single<ThumbnailStore> { AndroidThumbnailStore(androidContext()) }
     single { AndroidTransferBackgroundBridge(androidContext(), failureReason = SftpError::failureSentence) }
     single<TransferBackgroundBridge> { get<AndroidTransferBackgroundBridge>() }
+    single { LauncherIconSwitcher(androidContext()) }
+    single<ServerShortcuts> {
+        val switcher: LauncherIconSwitcher = get()
+        AndroidServerShortcuts(
+            context = androidContext(),
+            launcherActivity = { switcher.enabledAlias() },
+            launchIntent = { hostId -> MainActivity.openHostIntent(androidContext(), hostId) },
+        )
+    }
 }
 
 val networkAndroidModule: Module = module {
@@ -146,6 +160,7 @@ val domainModule: Module = module {
             lastSessionStore = get(),
         )
     }
+    single { ServerShortcutsService(get(), get(), get(), get()) }
 
     single<ManageHostsUseCase> {
         ManageHostsService(

@@ -128,6 +128,7 @@ class HostsStore(
             }
             HostsIntent.DismissDisconnect -> _state.update { it.copy(disconnectConfirm = null) }
             HostsIntent.AppEntered -> enterApp()
+            is HostsIntent.OpenFromShortcut -> openFromShortcut(intent.hostId)
             HostsIntent.CheckConnections -> scope.launch { manageSessions.checkSessions(roundTrip = false) }
             HostsIntent.AcceptTofuAndConnect -> acceptTofuAndConnect()
             HostsIntent.DismissTofu -> _state.update { it.copy(tofuPrompt = null) }
@@ -155,6 +156,14 @@ class HostsStore(
             // A session lost while the app was open goes back to the folder it was in.
             val path = manageSessions.observeSessions().value[hostId]?.currentPath
             connectToHost(hostId.value, path?.value, resuming = true)
+        }
+    }
+
+    /** The last session may come back meanwhile, in its own tab: only this one takes the user to the explorer. */
+    private fun openFromShortcut(hostId: String) {
+        scope.launch {
+            _state.first { !it.isLoading }
+            connectToHost(hostId, targetPath = manageSessions.lastPathOf(HostId(hostId))?.value, openExplorer = true)
         }
     }
 

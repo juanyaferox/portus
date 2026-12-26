@@ -32,9 +32,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -47,6 +50,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
 import sh.portus.designsystem.compose.components.PortusBottomFade
@@ -101,6 +105,7 @@ fun PortusAppRoot(
     deviceAuthenticator: DeviceAuthenticator?,
     incomingShares: Flow<List<String>>,
     appVersion: String,
+    serverShortcuts: Flow<String> = emptyFlow(),
     onDarkThemeChanged: (Boolean) -> Unit = {},
     hostsViewModel: HostsViewModel = koinViewModel(),
     browserViewModel: BrowserViewModel = koinViewModel(),
@@ -233,6 +238,11 @@ fun PortusAppRoot(
             viewerViewModel.dispatch(ViewerIntent.Close)
             goTo(if (latestBrowser.canBrowse) PortusTab.BROWSER else PortusTab.HOSTS)
         }
+    }
+
+    ServerShortcutsEffect(serverShortcuts, canOpen = lockState.preferencesLoaded && !lockState.isLocked) { hostId ->
+        viewerViewModel.dispatch(ViewerIntent.Close)
+        hostsViewModel.dispatch(HostsIntent.OpenFromShortcut(hostId))
     }
 
     LaunchedEffect(Unit) {
@@ -476,4 +486,18 @@ private tailrec fun android.content.Context.findActivity(): android.app.Activity
     is android.app.Activity -> this
     is android.content.ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+/** Hands each server asked for from the app icon to [open], once [canOpen]: it waits behind the app lock. */
+@Composable
+internal fun ServerShortcutsEffect(requests: Flow<String>, canOpen: Boolean, open: (hostId: String) -> Unit) {
+    var waiting by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(requests) { requests.collect { waiting = it } }
+    LaunchedEffect(waiting, canOpen) {
+        val hostId = waiting
+        if (canOpen && hostId != null) {
+            waiting = null
+            open(hostId)
+        }
+    }
 }
