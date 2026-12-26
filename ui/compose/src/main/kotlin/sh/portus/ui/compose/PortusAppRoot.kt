@@ -32,9 +32,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -47,6 +50,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
 import sh.portus.designsystem.compose.components.PortusBottomFade
@@ -101,6 +105,8 @@ fun PortusAppRoot(
     deviceAuthenticator: DeviceAuthenticator?,
     incomingShares: Flow<List<String>>,
     appVersion: String,
+    initialShortcutHostId: String? = null,
+    incomingHostShortcuts: Flow<String> = emptyFlow(),
     onDarkThemeChanged: (Boolean) -> Unit = {},
     hostsViewModel: HostsViewModel = koinViewModel(),
     browserViewModel: BrowserViewModel = koinViewModel(),
@@ -213,12 +219,24 @@ fun PortusAppRoot(
         onDarkThemeChanged(themeStyle != PortusThemeStyle.LIGHT)
     }
 
-    // Each time the app comes to the front (the launch too) the open sessions must answer their
-    // servers and the last session comes back if it was left open or dropped. While it stays on
-    // screen, what the links already know is looked at now and then (free).
+    // When launched from a server shortcut, the shortcut wins over auto-resuming the last session
+    // and waits behind the app lock until unlocked.
+    val shortcutGate = rememberServerShortcutGate(
+        initialShortcutHostId = initialShortcutHostId,
+        incomingHostShortcuts = incomingHostShortcuts,
+        preferencesLoaded = lockState.preferencesLoaded,
+        isLocked = lockState.isLocked,
+        onOpenShortcut = { hostId ->
+            viewerViewModel.dispatch(ViewerIntent.Close)
+            hostsViewModel.dispatch(HostsIntent.OpenFromShortcut(hostId))
+        },
+    )
+
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            hostsViewModel.dispatch(HostsIntent.AppEntered)
+            hostsViewModel.dispatch(
+                if (shortcutGate.consumeForStart()) HostsIntent.AppEnteredForShortcut else HostsIntent.AppEntered,
+            )
             while (true) {
                 delay(CONNECTION_WATCH_MILLIS)
                 hostsViewModel.dispatch(HostsIntent.CheckConnections)
@@ -476,4 +494,50 @@ private tailrec fun android.content.Context.findActivity(): android.app.Activity
     is android.app.Activity -> this
     is android.content.ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+/**
+ * Holds a launcher-shortcut host id until preferences have loaded and the app is unlocked, and
+ * tells the foreground-entry hook whether a shortcut launch owns the current start.
+ */
+internal class ServerShortcutGate(initial: Boolean) {
+    var pendingForStart: Boolean = initial
+    var hasPendingHost: Boolean = initial
+
+    fun consumeForStart(): Boolean {
+        val value = pendingForStart || hasPendingHost
+        pendingForStart = false
+        return value
+    }
+}
+
+@Composable
+internal fun rememberServerShortcutGate(
+    initialShortcutHostId: String?,
+    incomingHostShortcuts: Flow<String>,
+    preferencesLoaded: Boolean,
+    isLocked: Boolean,
+    onOpenShortcut: (String) -> Unit,
+): ServerShortcutGate {
+    var pendingHostId by rememberSaveable { mutableStateOf(initialShortcutHostId) }
+    val gate = remember { ServerShortcutGate(initial = initialShortcutHostId != null) }
+    gate.hasPendingHost = pendingHostId != null
+
+    val latestOpen by rememberUpdatedState(onOpenShortcut)
+    LaunchedEffect(incomingHostShortcuts) {
+        incomingHostShortcuts.collect { hostId ->
+            if (hostId.isNotBlank()) {
+                gate.pendingForStart = true
+                pendingHostId = hostId
+            }
+        }
+    }
+    LaunchedEffect(pendingHostId, preferencesLoaded, isLocked) {
+        val hostId = pendingHostId ?: return@LaunchedEffect
+        if (!preferencesLoaded || isLocked) return@LaunchedEffect
+        pendingHostId = null
+        gate.hasPendingHost = false
+        latestOpen(hostId)
+    }
+    return gate
 }

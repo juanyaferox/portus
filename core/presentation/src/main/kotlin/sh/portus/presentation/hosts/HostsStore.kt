@@ -1,6 +1,7 @@
 package sh.portus.presentation.hosts
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -44,6 +45,8 @@ class HostsStore(
 
     private val _effects = MutableSharedFlow<HostsEffect>(extraBufferCapacity = 16)
     val effects: SharedFlow<HostsEffect> = _effects.asSharedFlow()
+
+    private var autoResumeJob: Job? = null
 
     init {
         scope.launch {
@@ -127,7 +130,9 @@ class HostsStore(
                 disconnectHost(pending.hostId)
             }
             HostsIntent.DismissDisconnect -> _state.update { it.copy(disconnectConfirm = null) }
-            HostsIntent.AppEntered -> enterApp()
+            HostsIntent.AppEntered -> enterApp(resumeLastSession = true)
+            HostsIntent.AppEnteredForShortcut -> enterApp(resumeLastSession = false)
+            is HostsIntent.OpenFromShortcut -> openFromShortcut(intent.hostId)
             HostsIntent.CheckConnections -> scope.launch { manageSessions.checkSessions(roundTrip = false) }
             HostsIntent.AcceptTofuAndConnect -> acceptTofuAndConnect()
             HostsIntent.DismissTofu -> _state.update { it.copy(tofuPrompt = null) }
@@ -146,15 +151,32 @@ class HostsStore(
     }
 
     /** Open sessions must answer their servers, and the last session comes back if it resumes. */
-    private fun enterApp() {
+    private fun enterApp(resumeLastSession: Boolean) {
         scope.launch { manageSessions.checkSessions(roundTrip = true) }
-        scope.launch {
+        if (!resumeLastSession) {
+            autoResumeJob?.cancel()
+            autoResumeJob = null
+            return
+        }
+        autoResumeJob?.cancel()
+        autoResumeJob = scope.launch {
             // The cards first: a trust prompt names the server.
             _state.first { !it.isLoading }
             val hostId = manageSessions.sessionToResume() ?: return@launch
             // A session lost while the app was open goes back to the folder it was in.
             val path = manageSessions.observeSessions().value[hostId]?.currentPath
             connectToHost(hostId.value, path?.value, resuming = true)
+        }
+    }
+
+    /** Launcher shortcut always wins over last-session auto-resume and opens the host's last folder. */
+    private fun openFromShortcut(hostId: String) {
+        autoResumeJob?.cancel()
+        autoResumeJob = null
+        scope.launch {
+            _state.first { !it.isLoading }
+            val lastPath = manageSessions.lastPathOf(HostId(hostId))?.value
+            connectToHost(hostId, targetPath = lastPath, openExplorer = true)
         }
     }
 

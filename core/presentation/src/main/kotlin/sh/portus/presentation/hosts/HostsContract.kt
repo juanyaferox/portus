@@ -108,6 +108,12 @@ sealed interface HostsIntent {
      */
     data object AppEntered : HostsIntent
 
+    /** The app entered via a launcher shortcut: probe open sessions without auto-resuming the old last session. */
+    data object AppEnteredForShortcut : HostsIntent
+
+    /** Connects to [hostId] from a launcher shortcut, opening its last visited folder in the explorer. */
+    data class OpenFromShortcut(val hostId: String) : HostsIntent
+
     /** The app is still on screen: look at what the open sessions' links already know (free). */
     data object CheckConnections : HostsIntent
     data object AcceptTofuAndConnect : HostsIntent

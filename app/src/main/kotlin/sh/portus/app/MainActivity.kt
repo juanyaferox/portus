@@ -21,6 +21,7 @@ import androidx.core.net.toUri
 import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
+import sh.portus.domain.model.HostId
 import sh.portus.ui.compose.PortusAppRoot
 import sh.portus.ui.compose.common.PlatformActions
 import java.io.File
@@ -40,13 +41,22 @@ class MainActivity : FragmentActivity(), PlatformActions {
     private val incomingShares = Channel<List<String>>(Channel.BUFFERED)
     private val incomingSharesFlow = incomingShares.receiveAsFlow()
 
+    /** Dynamic/pinned launcher shortcut selections delivered after launch (onNewIntent). */
+    private val incomingHostShortcuts = Channel<String>(Channel.BUFFERED)
+    private val incomingHostShortcutsFlow = incomingHostShortcuts.receiveAsFlow()
+
     private lateinit var authenticator: BiometricDeviceAuthenticator
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         authenticator = BiometricDeviceAuthenticator(this)
         requestNotificationPermissionIfNeeded()
-        if (savedInstanceState == null) handleShareIntent(intent)
+        val initialShortcutHostId = if (savedInstanceState == null) {
+            handleShareIntent(intent)
+            extractShortcutHostId(intent)
+        } else {
+            null
+        }
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -58,6 +68,8 @@ class MainActivity : FragmentActivity(), PlatformActions {
                 platform = this,
                 deviceAuthenticator = authenticator,
                 incomingShares = incomingSharesFlow,
+                initialShortcutHostId = initialShortcutHostId,
+                incomingHostShortcuts = incomingHostShortcutsFlow,
                 appVersion = version,
                 onDarkThemeChanged = { isDark ->
                     val style = if (isDark) {
@@ -75,6 +87,12 @@ class MainActivity : FragmentActivity(), PlatformActions {
         super.onNewIntent(intent)
         setIntent(intent)
         handleShareIntent(intent)
+        extractShortcutHostId(intent)?.let { incomingHostShortcuts.trySend(it) }
+    }
+
+    private fun extractShortcutHostId(intent: Intent?): String? {
+        if (intent?.action != ACTION_OPEN_HOST) return null
+        return intent.getStringExtra(EXTRA_HOST_ID)?.takeIf { it.isNotBlank() }
     }
 
     private fun handleShareIntent(intent: Intent?) {
@@ -165,5 +183,17 @@ class MainActivity : FragmentActivity(), PlatformActions {
 
     override fun exitApp() {
         finish()
+    }
+
+    companion object {
+        const val ACTION_OPEN_HOST: String = "sh.portus.action.OPEN_HOST"
+        const val EXTRA_HOST_ID: String = "sh.portus.extra.HOST_ID"
+
+        fun openHostIntent(context: android.content.Context, hostId: HostId): Intent =
+            Intent(context, MainActivity::class.java).apply {
+                action = ACTION_OPEN_HOST
+                putExtra(EXTRA_HOST_ID, hostId.value)
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
     }
 }
