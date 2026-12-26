@@ -537,6 +537,7 @@ internal class JschSftpSession(
                     owner = owner,
                     group = group,
                     modifiedAtEpochMillis = modifiedMillis,
+                    isSpecial = attrs.isSpecial,
                 )
             }
             result += node
@@ -584,6 +585,7 @@ internal class JschSftpSession(
                 owner = owner,
                 group = group,
                 modifiedAtEpochMillis = modifiedMillis,
+                isSpecial = attrs.isSpecial,
             )
         }
     }

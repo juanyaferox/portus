@@ -24,6 +24,7 @@ import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostId
+import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.ResolvedCredentials
 import sh.portus.domain.model.SftpError
@@ -147,6 +148,19 @@ class JschCopyAndRenameTest {
             val refused = session.copy(tempDir.resolve("pipe").remote(), tempDir.resolve("other").remote())
             assertEquals(DomainResult.err(SftpError.Failed(FailureReason.SPECIAL_FILE, "pipe")), refused)
             assertTrue(session.isAlive)
+        }
+    }
+
+    @Test
+    fun `a listing tells a special file from one that can be read`(@TempDir tempDir: Path) {
+        val folder = tempDir.resolve("run").createDirectories()
+        folder.resolve("app.log").writeText("log")
+        fifo(folder.resolve("app.pipe"))
+        withSession(Server.OPENSSH, tempDir) { session ->
+            val listed = (session.listDirectory(folder.remote()) as DomainResult.Success).value
+            assertEquals(mapOf("app.log" to false, "app.pipe" to true), listed.associate { it.name to (it as RemoteNode.File).isSpecial })
+            val pipe = (session.stat(folder.resolve("app.pipe").remote()) as DomainResult.Success).value
+            assertTrue((pipe as RemoteNode.File).isSpecial)
         }
     }
 
