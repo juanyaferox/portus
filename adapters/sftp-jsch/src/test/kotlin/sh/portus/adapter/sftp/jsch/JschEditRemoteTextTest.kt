@@ -25,7 +25,10 @@ class JschEditRemoteTextTest {
     /** Serves SFTP with a program of this machine, as OpenSSH does. */
     private class SftpProgram(private vararg val command: String) : SubsystemFactory {
         override fun getName(): String = "sftp"
-        override fun createSubsystem(channel: ChannelSession): Command = ProcessShellFactory("sftp-server", *command).createShell(channel)
+        override fun createSubsystem(channel: ChannelSession): Command = object : ProcessShellFactory("sftp-server", *command) {
+            // As it is: left to itself, a new version of the library runs the name above through a shell.
+            override fun resolveEffectiveCommand(channel: ChannelSession, rawCommand: String, parsedElements: List<String>) = parsedElements
+        }.createShell(channel)
     }
 
     private fun assumeOpenSsh() = assumeTrue(Files.isExecutable(Path.of(OPENSSH_SFTP)), "OpenSSH is not installed here")
