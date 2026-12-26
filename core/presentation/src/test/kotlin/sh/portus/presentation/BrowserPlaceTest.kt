@@ -740,6 +740,42 @@ class BrowserPlaceTest {
     }
 
     @Test
+    fun `What was moved leaves the folder it was in, when that is the one on screen by then`() = browse { h ->
+        h.openBoth()
+        val gate = CompletableDeferred<Unit>()
+        h.alfa.fs.renameGate = { _, _ -> gate.await() }
+
+        h.send(
+            BrowserIntent.StageClipboard(listOf("/srv/a.txt"), ClipboardMode.MOVE),
+            BrowserIntent.ClickItem("/srv/www"),
+            BrowserIntent.PasteClipboard,
+            BrowserIntent.NavigateBack,
+        )
+        assertEquals("alfa:/srv [www, a.txt]", h.state.place())
+        gate.complete(Unit)
+        h.scope.advanceUntilIdle()
+
+        assertEquals("alfa:/srv [www]", h.state.place())
+    }
+
+    @Test
+    fun `The names already taken on a server are not asked about on another`() = browse { h ->
+        h.openBoth()
+        h.alfa.put("/srv/www/a.txt")
+        h.send(BrowserIntent.StageClipboard(listOf("/srv/a.txt"), ClipboardMode.COPY), BrowserIntent.ClickItem("/srv/www"))
+        val gate = CompletableDeferred<Unit>()
+        h.alfa.fs.listGate = { gate.await() }
+
+        h.send(BrowserIntent.PasteClipboard, BrowserIntent.ActivateHost(h.beta.id.value))
+        gate.complete(Unit)
+        h.scope.advanceUntilIdle()
+
+        assertNull(h.state.pasteConflict)
+        assertFalse(h.state.isMutating)
+        assertNotNull(h.state.clipboard, "still there to paste on its server")
+    }
+
+    @Test
     fun `A rename that ends after moving on leaves alone what is selected there`() = browse { h ->
         h.openBoth()
         val gate = CompletableDeferred<Unit>()

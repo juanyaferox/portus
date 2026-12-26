@@ -1079,7 +1079,12 @@ class BrowserStore(
         scope.launch {
             val found = mutateRemote.findPasteConflicts(clip.hostId, clip.sources, destDir, moving = clip.mode == ClipboardMode.MOVE)
             when (found) {
-                is DomainResult.Success -> if (found.value.isEmpty()) paste(clip, destDir) else ask(PendingPaste(clip, destDir, found.value))
+                is DomainResult.Success -> when {
+                    found.value.isEmpty() -> paste(clip, destDir)
+                    // Asked on another server it would be taken for a question about that one. It stays copied.
+                    _state.value.activeHostId != clip.sourceHostId -> _state.update { it.copy(isMutating = false) }
+                    else -> ask(PendingPaste(clip, destDir, found.value))
+                }
                 is DomainResult.Failure -> {
                     _state.update { it.copy(isMutating = false) }
                     _effects.emit(BrowserEffect.ShowMessage(found.error.toUiMessage(BlockedChange.MOVE)))
@@ -1136,7 +1141,10 @@ class BrowserStore(
             else -> UiMessage.Copied(pasted.size)
         }
         _effects.emit(BrowserEffect.ShowMessage(message))
-        if (pasted.isNotEmpty()) refreshIfViewing(clip.hostId, destDir)
+        if (pasted.isEmpty()) return
+        refreshIfViewing(clip.hostId, destDir)
+        // Back where it was cut from, the listing still shows what has just left.
+        if (clip.mode == ClipboardMode.MOVE) refreshIfViewing(clip.hostId, clip.sources.first().parent())
     }
 
     private fun clearProjectionCache() {
