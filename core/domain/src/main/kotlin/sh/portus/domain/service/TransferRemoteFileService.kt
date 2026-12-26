@@ -218,17 +218,7 @@ class TransferRemoteFileService(
         if (paths.isEmpty()) return DomainResult.ok(emptyList())
 
         // One stat per selected item: a folder becomes one archive task, listed when it runs.
-        val found = coordinator.withActiveSession(hostId) { session ->
-            val nodes = ArrayList<RemoteNode>(paths.size)
-            for (path in paths) {
-                when (val st = session.stat(path)) {
-                    is DomainResult.Failure -> return@withActiveSession st
-                    is DomainResult.Success -> nodes += st.value
-                }
-            }
-            DomainResult.ok(nodes)
-        }
-        val targets = when (found) {
+        val targets = when (val found = statAll(hostId, paths)) {
             is DomainResult.Failure -> return found
             is DomainResult.Success -> found.value
         }
@@ -247,6 +237,18 @@ class TransferRemoteFileService(
         }
         return DomainResult.ok(queued)
     }
+
+    private suspend fun statAll(hostId: HostId, paths: List<RemotePath>): DomainResult<List<RemoteNode>, SftpError> =
+        coordinator.withActiveSession(hostId) { session ->
+            val nodes = ArrayList<RemoteNode>(paths.size)
+            for (path in paths) {
+                when (val st = session.stat(path)) {
+                    is DomainResult.Failure -> return@withActiveSession st
+                    is DomainResult.Success -> nodes += st.value
+                }
+            }
+            DomainResult.ok(nodes)
+        }
 
     override suspend fun describeLocalSources(refs: List<String>): List<LocalSourceInfo> =
         if (refs.isEmpty()) emptyList() else localSourceGateway.describe(refs)
@@ -291,14 +293,10 @@ class TransferRemoteFileService(
     ): DomainResult<FolderUpload, SftpError> {
         val unreadable = DomainResult.err(SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE))
         val folderName = localSourceGateway.folderName(folderRef) ?: return unreadable
-        val taken = when (val listing = coordinator.withActiveSession(hostId) { it.listDirectory(destinationDir) }) {
-            is DomainResult.Failure -> return listing
-            is DomainResult.Success -> listing.value.mapTo(HashSet()) { it.name }
+        val root = when (val made = makeNewFolder(hostId, destinationDir, sanitizeRemoteName(folderName))) {
+            is DomainResult.Failure -> return made
+            is DomainResult.Success -> made.value
         }
-        // A folder already there is never merged into: the new one takes the next free name.
-        val root = destinationDir.resolve(uniqueName(sanitizeRemoteName(folderName), splitExtension = false) { it in taken })
-        val made = coordinator.withActiveSession(hostId) { session -> ensureRemoteDir(session, root) }
-        if (made is DomainResult.Failure) return made
 
         val task = newTask(
             hostId = hostId,
@@ -311,6 +309,16 @@ class TransferRemoteFileService(
         folderMemories[task.id] = FolderUploadMemory().apply { createdDirs.add(root) }
         val id = enqueueTask(task)
         return DomainResult.ok(FolderUpload(root, transfer = id))
+    }
+
+    /** Makes [name] in [parent]. A folder already there is never merged into: the new one takes the next free name. */
+    private suspend fun makeNewFolder(hostId: HostId, parent: RemotePath, name: String): DomainResult<RemotePath, SftpError> {
+        val taken = when (val listing = coordinator.withActiveSession(hostId) { it.listDirectory(parent) }) {
+            is DomainResult.Failure -> return listing
+            is DomainResult.Success -> listing.value.mapTo(HashSet()) { it.name }
+        }
+        val folder = parent.resolve(uniqueName(name, splitExtension = false) { it in taken })
+        return coordinator.withActiveSession(hostId) { session -> ensureRemoteDir(session, folder) }.map { folder }
     }
 
     private suspend fun ensureRemoteDir(session: SftpSession, dir: RemotePath): DomainResult<Unit, SftpError> {
