@@ -1,6 +1,7 @@
 package sh.portus.presentation.hosts
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -44,6 +45,9 @@ class HostsStore(
 
     private val _effects = MutableSharedFlow<HostsEffect>(extraBufferCapacity = 16)
     val effects: SharedFlow<HostsEffect> = _effects.asSharedFlow()
+
+    /** Belongs to the editor that asked: its answer must not reach the next one. */
+    private var serverCopyCheck: Job? = null
 
     init {
         scope.launch {
@@ -102,9 +106,9 @@ class HostsStore(
 
     fun dispatch(intent: HostsIntent) {
         when (intent) {
-            HostsIntent.OpenNewHost -> _state.update { it.copy(editor = HostEditorFormUi()) }
+            HostsIntent.OpenNewHost -> showEditor(HostEditorFormUi())
             is HostsIntent.OpenEditHost -> openEditHost(intent.hostId)
-            HostsIntent.DismissEditor -> _state.update { it.copy(editor = null) }
+            HostsIntent.DismissEditor -> showEditor(null)
             is HostsIntent.UpdateName -> updateEditor { copy(name = intent.value, validationError = null) }
             is HostsIntent.UpdateHost -> updateEditor { copy(host = intent.value, validationError = null) }
             is HostsIntent.UpdatePort -> updateEditor {
@@ -114,17 +118,21 @@ class HostsStore(
             is HostsIntent.UpdatePassword -> updateEditor { copy(password = intent.value, validationError = null) }
             is HostsIntent.ToggleAuthMode -> updateEditor { copy(useSshKey = intent.useSshKey, validationError = null) }
             is HostsIntent.UpdateSshKey -> updateEditor { copy(sshPrivateKey = intent.value, validationError = null) }
-            is HostsIntent.UpdateSshPassphrase -> updateEditor { copy(sshPassphrase = intent.value) }
+            is HostsIntent.UpdateSshPassphrase -> updateEditor { copy(sshPassphrase = intent.value, validationError = null) }
             is HostsIntent.UpdateInitialPath -> updateEditor { copy(initialPath = intent.value) }
             is HostsIntent.UpdateAccentKey -> updateEditor { copy(accentKey = intent.value) }
             is HostsIntent.SetCopyOnServer -> setCopyOnServer(intent.enabled)
-            is HostsIntent.SaveEditor -> saveEditor(intent.connectAfterSave)
+            is HostsIntent.SaveEditor -> saveEditor(intent)
             is HostsIntent.Connect -> connectToHost(intent.hostId, intent.targetPath, openExplorer = intent.openExplorer)
             is HostsIntent.Disconnect -> requestDisconnect(intent.hostId)
             HostsIntent.ConfirmDisconnect -> {
                 val pending = _state.value.disconnectConfirm ?: return
                 _state.update { it.copy(disconnectConfirm = null) }
-                disconnectHost(pending.hostId)
+                if (pending.pendingSave != null) {
+                    saveEditor(pending.pendingSave, confirmed = true)
+                } else {
+                    disconnectHost(pending.hostId)
+                }
             }
             HostsIntent.DismissDisconnect -> _state.update { it.copy(disconnectConfirm = null) }
             HostsIntent.AppEntered -> enterApp()
@@ -158,6 +166,11 @@ class HostsStore(
         }
     }
 
+    private fun showEditor(form: HostEditorFormUi?) {
+        serverCopyCheck?.cancel()
+        _state.update { it.copy(editor = form) }
+    }
+
     private fun updateEditor(block: HostEditorFormUi.() -> HostEditorFormUi) {
         _state.update { current ->
             val editor = current.editor ?: return@update current
@@ -174,7 +187,7 @@ class HostsStore(
         }
         val hostId = form.editingHostId
         val hostName = hostId?.let { id -> _state.value.hosts.find { it.id == id }?.name } ?: form.name.ifBlank { "el servidor" }
-        scope.launch {
+        serverCopyCheck = scope.launch {
             if (hostId == null) {
                 _effects.emit(HostsEffect.ShowMessage(UiMessage.ServerCopyNeedsConnection(hostName)))
                 return@launch
@@ -193,26 +206,26 @@ class HostsStore(
     private fun openEditHost(hostId: String) {
         scope.launch {
             val profile = manageHosts.getHost(HostId(hostId)) ?: return@launch
-            _state.update {
-                it.copy(
-                    editor = HostEditorFormUi(
-                        editingHostId = profile.id.value,
-                        name = profile.name,
-                        host = profile.address.host,
-                        port = profile.address.port.toString(),
-                        username = profile.username,
-                        useSshKey = profile.authMethod is AuthMethod.SshKey,
-                        initialPath = profile.initialPath?.value.orEmpty(),
-                        accentKey = profile.accentColorKey,
-                        copyOnServer = profile.copyOnServer,
-                    ),
-                )
-            }
+            val auth = profile.authMethod
+            val form = HostEditorFormUi(
+                editingHostId = profile.id.value,
+                name = profile.name,
+                host = profile.address.host,
+                port = profile.address.port.toString(),
+                username = profile.username,
+                useSshKey = auth is AuthMethod.SshKey,
+                initialPath = profile.initialPath?.value.orEmpty(),
+                accentKey = profile.accentColorKey,
+                copyOnServer = profile.copyOnServer,
+                hasSavedPassphrase = auth is AuthMethod.SshKey && auth.passphraseSecretId != null,
+            )
+            showEditor(form.copy(saved = form))
         }
     }
 
-    private fun saveEditor(connectAfterSave: Boolean) {
-        val form = _state.value.editor ?: return
+    /** [confirmed] once the user accepted that the running transfers of that server are cancelled. */
+    private fun saveEditor(intent: HostsIntent.SaveEditor, confirmed: Boolean = false) {
+        val form = _state.value.editor?.takeUnless { it.isSaving } ?: return
         val portNum = form.port.toIntOrNull()
         val validationError = when {
             form.name.isBlank() -> ValidationReason.EMPTY_NAME
@@ -221,11 +234,19 @@ class HostsStore(
             form.username.isBlank() -> ValidationReason.EMPTY_USERNAME
             !form.useSshKey && !form.isEditing && form.password.isEmpty() -> ValidationReason.MISSING_PASSWORD
             form.useSshKey && !form.isEditing && form.sshPrivateKey.isBlank() -> ValidationReason.MISSING_SSH_KEY
+            form.asksPasswordAgain && form.password.isEmpty() -> ValidationReason.RETYPE_PASSWORD
+            form.asksPassphraseAgain && form.sshPassphrase.isEmpty() -> ValidationReason.RETYPE_PASSPHRASE
             else -> null
         }
         if (validationError != null) {
             updateEditor { copy(validationError = validationError) }
             return
+        }
+
+        if (form.editingHostId != null && !confirmed) {
+            val connected = _state.value.hosts.find { it.id == form.editingHostId }?.status == HostCardStatus.Connected
+            val closesSession = form.addressChanged || (form.loginChanged && connected)
+            if (closesSession && askBeforeCancelling(form.editingHostId, pendingSave = intent)) return
         }
 
         updateEditor { copy(isSaving = true) }
@@ -257,9 +278,10 @@ class HostsStore(
                     _effects.emit(HostsEffect.ShowMessage(result.error.toUiMessage()))
                 }
                 is DomainResult.Success -> {
-                    _state.update { it.copy(editor = null) }
+                    // It may have been closed meanwhile, and another one opened.
+                    _state.update { if (it.editor?.isSaving == true) it.copy(editor = null) else it }
                     _effects.emit(HostsEffect.ShowMessage(UiMessage.HostSaved(result.value.name)))
-                    if (connectAfterSave) {
+                    if (intent.connectAfterSave) {
                         connectToHost(result.value.id.value, result.value.initialPath?.value)
                     }
                 }
@@ -373,13 +395,16 @@ class HostsStore(
     }
 
     private fun requestDisconnect(hostId: String) {
+        if (!askBeforeCancelling(hostId)) disconnectHost(hostId)
+    }
+
+    /** Closing the session cancels [hostId]'s transfers: false when there are none to ask about. */
+    private fun askBeforeCancelling(hostId: String, pendingSave: HostsIntent.SaveEditor? = null): Boolean {
         val running = transfers?.tasks?.value?.count { it.hostId.value == hostId && it.isUnfinished } ?: 0
-        if (running > 0) {
-            val hostName = _state.value.hosts.find { it.id == hostId }?.name ?: hostId
-            _state.update { it.copy(disconnectConfirm = DisconnectConfirmUi(hostId, hostName, running)) }
-        } else {
-            disconnectHost(hostId)
-        }
+        if (running == 0) return false
+        val hostName = _state.value.hosts.find { it.id == hostId }?.name ?: hostId
+        _state.update { it.copy(disconnectConfirm = DisconnectConfirmUi(hostId, hostName, running, pendingSave)) }
+        return true
     }
 
     private fun disconnectHost(hostId: String) {

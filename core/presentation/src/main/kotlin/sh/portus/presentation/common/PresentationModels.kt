@@ -62,6 +62,10 @@ enum class ValidationReason {
     EMPTY_USERNAME,
     MISSING_PASSWORD,
     MISSING_SSH_KEY,
+
+    /** The address changed: what was saved for the old machine is not sent to the new one. */
+    RETYPE_PASSWORD,
+    RETYPE_PASSPHRASE,
     INVALID_NAME,
 }
 
@@ -87,6 +91,7 @@ enum class ErrorKind {
     NOT_SUPPORTED,
     HOST_MISSING,
     NO_SAVED_CREDENTIALS,
+    SECRET_NOT_STORED,
     INCOMPLETE_HOST,
     UNKNOWN,
 }

@@ -2,16 +2,19 @@ package sh.portus.adapter.prefs.datastore
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import sh.portus.domain.model.AccentColor
@@ -27,12 +30,12 @@ import sh.portus.domain.model.ThumbnailMode
 import sh.portus.domain.model.UserPreferences
 import sh.portus.domain.port.outbound.LastSessionStore
 import sh.portus.domain.port.outbound.PreferencesRepository
+import java.io.File
+import java.io.IOException
 
 object PortusDataStoreFactory {
     fun create(context: Context): DataStore<Preferences> =
-        PreferenceDataStoreFactory.create(
-            produceFile = { context.applicationContext.preferencesDataStoreFile("portus_grid_prefs") },
-        )
+        createStore { context.applicationContext.preferencesDataStoreFile("portus_grid_prefs") }
 
     fun createRepository(context: Context): PreferencesRepository =
         DataStorePreferencesRepository(create(context))
@@ -40,10 +43,28 @@ object PortusDataStoreFactory {
     /** Its own file: one DataStore per file, and the last session is no preference. */
     fun createLastSessionStore(context: Context): LastSessionStore =
         DataStoreLastSessionStore(
-            PreferenceDataStoreFactory.create(
-                produceFile = { context.applicationContext.preferencesDataStoreFile("portus_last_session") },
-            ),
+            createStore { context.applicationContext.preferencesDataStoreFile("portus_last_session") },
         )
+
+    /** A damaged file is replaced by an empty one, so every setting starts over from its default. */
+    internal fun createStore(produceFile: () -> File): DataStore<Preferences> =
+        PreferenceDataStoreFactory.create(
+            corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+            produceFile = produceFile,
+        )
+}
+
+/** What is stored; a file that can not be read counts as empty, never as a crash. */
+internal fun DataStore<Preferences>.readOrEmpty(): Flow<Preferences> =
+    data.catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+
+/** Edits what is stored; when the file can not be written (no space left...) nothing changes. */
+internal suspend fun DataStore<Preferences>.editIfWritable(transform: (MutablePreferences) -> Unit) {
+    try {
+        edit(transform)
+    } catch (_: IOException) {
+        // The settings on screen come from the file, so they keep showing what is really stored.
+    }
 }
 
 /**
@@ -55,10 +76,10 @@ class DataStorePreferencesRepository(
 ) : PreferencesRepository {
 
     override fun observePreferences(): Flow<UserPreferences> =
-        dataStore.data.map { prefs -> prefs.toDomain() }.distinctUntilChanged()
+        dataStore.readOrEmpty().map { prefs -> prefs.toDomain() }.distinctUntilChanged()
 
     override suspend fun update(transform: (UserPreferences) -> UserPreferences) {
-        dataStore.edit { mutable ->
+        dataStore.editIfWritable { mutable ->
             val next = transform(mutable.toDomain())
             mutable.write(next)
         }

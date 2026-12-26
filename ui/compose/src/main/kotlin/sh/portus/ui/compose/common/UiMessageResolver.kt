@@ -132,6 +132,8 @@ fun ValidationReason.toSpanishText(): String = when (this) {
     ValidationReason.EMPTY_USERNAME -> "Introduce el usuario Linux"
     ValidationReason.MISSING_PASSWORD -> "Introduce la contraseña del usuario Linux"
     ValidationReason.MISSING_SSH_KEY -> "Pega una clave privada SSH válida"
+    ValidationReason.RETYPE_PASSWORD -> "Has cambiado la dirección: vuelve a escribir la contraseña"
+    ValidationReason.RETYPE_PASSPHRASE -> "Has cambiado la dirección: vuelve a escribir la passphrase"
     ValidationReason.INVALID_NAME -> "Nombre no válido"
 }
 
