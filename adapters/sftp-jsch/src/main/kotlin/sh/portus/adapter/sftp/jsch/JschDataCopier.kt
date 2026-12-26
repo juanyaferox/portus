@@ -95,6 +95,8 @@ internal class JschDataCopier(
             made.asReversed().filter { it.attrs.isDir }.chunked(MAX_REQUESTS_AT_ONCE) { folders ->
                 ask(folders.map { SftpRequest(SSH_FXP_SETSTAT) { writePath(it.path); writeModeAndDates(it.attrs) } })
             }
+            // Cancelled during its last request, it is as unwanted as one cancelled before.
+            currentCoroutineContext().ensureActive()
             return true
         }
 
