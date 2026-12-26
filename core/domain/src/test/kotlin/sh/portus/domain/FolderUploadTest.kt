@@ -3,8 +3,10 @@ package sh.portus.domain
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.yield
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertArrayEquals
@@ -269,6 +271,26 @@ class FolderUploadTest {
             assertArrayEquals(c, h.contentOf("/srv/v/c.bin"))
             val sent = h.fs.bytesUploaded
             assertTrue(sent < a.size + c.size + big.size + big.size / 2, "resumed, not restarted, and nothing sent twice: $sent")
+            assertEquals(emptyList<RemotePath>(), h.leftovers())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Cancelling a folder leaves no file half written on the server`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            h.addFotos()
+            h.fs.chunkGate = { _, sent -> if (sent > 0L) delay(1_000L) }
+            h.start()
+            h.scope.advanceTimeBy(500L)
+            assertTrue(h.leftovers().isNotEmpty())
+
+            h.service.cancelTransfer(h.task().id)
+            h.scope.advanceUntilIdle()
+
             assertEquals(emptyList<RemotePath>(), h.leftovers())
         } finally {
             h.close()

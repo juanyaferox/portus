@@ -159,6 +159,9 @@ class TransferRemoteFileService(
     private val uploadSources = ConcurrentHashMap<TransferId, UploadSource>()
     private val folderMemories = ConcurrentHashMap<TransferId, FolderUploadMemory>()
 
+    /** The hidden files being written, or deleted, right now. */
+    private val tempsInUse = ConcurrentHashMap.newKeySet<Pair<HostId, RemotePath>>()
+
     /** What a folder upload already put on the server, kept across retries so nothing goes up twice. */
     private class FolderUploadMemory(
         val doneFiles: ConcurrentHashMap<String, Long> = ConcurrentHashMap(),
@@ -947,55 +950,69 @@ class TransferRemoteFileService(
             is DomainResult.Success -> opened.value
         }
         val finalPath = task.remotePath
-        val tempPath = uploadTempPathFor(finalPath)
+        val tempPath = takeTemp(task.hostId, finalPath)
         val tracker = progressTrackerFor(task)
         var knownTotal = if (source.sizeBytes >= 0L) source.sizeBytes else task.sizeHintBytes
         tracker.startAttempt(0L, knownTotal)
         var started = false
 
-        val result = runAttempts(task, control, lease, tracker) {
-            coordinator.withActiveSession(task.hostId) { session ->
-                val ops = session.transferOps
-                    ?: return@withActiveSession DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
-                val startOffset = if (started) resumeOffsetFor(session, tempPath, source, knownTotal) else 0L
-                started = true
-                tracker.startAttempt(startOffset, knownTotal)
-                val uploaded = ops.uploadFrom(
-                    destination = tempPath,
-                    source = source,
-                    startOffset = startOffset,
-                    truncate = startOffset == 0L,
-                    onProgress = { done, total ->
-                        if (total > 0L) knownTotal = total
-                        tracker.onProgress(done, total)
-                    },
-                    isCancelled = { control.isInterrupted },
-                )
-                when (uploaded) {
-                    is DomainResult.Failure -> uploaded
-                    is DomainResult.Success -> {
-                        if (knownTotal < 0L) knownTotal = uploaded.value
-                        session.place(tempPath, finalPath, replacing = task.conflictPolicy == ConflictPolicy.OVERWRITE)
+        var result: DomainResult<RemotePath, SftpError>? = null
+        try {
+            result = runAttempts(task, control, lease, tracker) {
+                coordinator.withActiveSession(task.hostId) { session ->
+                    val ops = session.transferOps
+                        ?: return@withActiveSession DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
+                    val startOffset = if (started) resumeOffsetFor(session, tempPath, source, knownTotal) else 0L
+                    started = true
+                    tracker.startAttempt(startOffset, knownTotal)
+                    val uploaded = ops.uploadFrom(
+                        destination = tempPath,
+                        source = source,
+                        startOffset = startOffset,
+                        truncate = startOffset == 0L,
+                        onProgress = { done, total ->
+                            if (total > 0L) knownTotal = total
+                            tracker.onProgress(done, total)
+                        },
+                        isCancelled = { control.isInterrupted },
+                    )
+                    when (uploaded) {
+                        is DomainResult.Failure -> uploaded
+                        is DomainResult.Success -> {
+                            if (knownTotal < 0L) knownTotal = uploaded.value
+                            session.place(tempPath, finalPath, replacing = task.conflictPolicy == ConflictPolicy.OVERWRITE)
+                        }
                     }
                 }
             }
-        }
-
-        if (result is DomainResult.Failure && started) {
-            // Best effort: drop the hidden partial file so it does not linger on the server.
-            managerScope.launch(dispatchers.io) {
-                runCatching {
-                    withTimeoutOrNull(CLEANUP_TIMEOUT_MS) {
-                        coordinator.withConnectedSession(task.hostId) { session -> session.delete(tempPath, recursive = false) }
-                    }
-                }
-            }
+        } finally {
+            // Also when its coroutine is cancelled, which is what cancelling an upload does.
+            giveBackTemp(task.hostId, tempPath, isHalfWritten = started && result !is DomainResult.Success)
         }
         val folder = finalPath.parent()
         if (result is DomainResult.Failure && result.error is SftpError.NotFound && isGone(task.hostId, folder)) {
             return DomainResult.err(SftpError.NotFound(folder))
         }
         return result
+    }
+
+    /** The hidden file that [finalPath] goes up to: one that no other upload is writing or has still to delete. */
+    private fun takeTemp(hostId: HostId, finalPath: RemotePath): RemotePath =
+        generateSequence(1) { it + 1 }.map { uploadTempPathFor(finalPath, it) }.first { tempsInUse.add(hostId to it) }
+
+    /** Another upload may use [temp] from now on or, if it [isHalfWritten], once it is deleted: it must not stay hidden on the server. */
+    private fun giveBackTemp(hostId: HostId, temp: RemotePath, isHalfWritten: Boolean) {
+        if (!isHalfWritten) {
+            tempsInUse -= hostId to temp
+            return
+        }
+        managerScope.launch(dispatchers.io) {
+            runCatching {
+                withTimeoutOrNull(CLEANUP_TIMEOUT_MS) {
+                    coordinator.withConnectedSession(hostId) { session -> session.delete(temp, recursive = false) }
+                }
+            }
+        }.invokeOnCompletion { tempsInUse -= hostId to temp }
     }
 
     /** Whether [folder], where an upload was going, is no longer on the server. */
@@ -1156,7 +1173,7 @@ class TransferRemoteFileService(
                 is DomainResult.Success -> opened.value
             }
 
-            val tempPath = uploadTempPathFor(finalPath)
+            val tempPath = takeTemp(task.hostId, finalPath)
             var fileTotal = if (source.sizeBytes >= 0L) source.sizeBytes else file.sizeBytes
             synchronized(stateLock) {
                 val prev = plannedSizes[file.relativePath] ?: 0L
@@ -1168,8 +1185,9 @@ class TransferRemoteFileService(
             }
 
             var started = false
-            val result = try {
-                runAttempts(task, control, workerLease, tracker) {
+            var result: DomainResult<Long, SftpError>? = null
+            try {
+                result = runAttempts(task, control, workerLease, tracker) {
                     coordinator.withActiveSession(task.hostId) { session ->
                         val ops = session.transferOps
                             ?: return@withActiveSession DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
@@ -1207,6 +1225,7 @@ class TransferRemoteFileService(
                 }
             } finally {
                 runCatching { source.close() }
+                giveBackTemp(task.hostId, tempPath, isHalfWritten = started && result !is DomainResult.Success)
             }
 
             when (result) {
@@ -1226,15 +1245,6 @@ class TransferRemoteFileService(
                 is DomainResult.Failure -> {
                     synchronized(stateLock) {
                         inFlight.remove(file.relativePath)
-                    }
-                    if (started) {
-                        managerScope.launch(dispatchers.io) {
-                            runCatching {
-                                withTimeoutOrNull(CLEANUP_TIMEOUT_MS) {
-                                    coordinator.withConnectedSession(task.hostId) { s -> s.delete(tempPath, recursive = false) }
-                                }
-                            }
-                        }
                     }
                     if (result.error is SftpError.Cancelled || control.isCancelled) return
                     if (result.error.isFileScoped()) {
@@ -1445,8 +1455,8 @@ class TransferRemoteFileService(
         private const val FOLDER_WALK_BUFFER = 64
 
         /** Hidden sibling the upload is written to before the atomic rename. */
-        fun uploadTempPathFor(finalPath: RemotePath): RemotePath =
-            finalPath.parent().resolve(".${finalPath.name}.portus-part")
+        fun uploadTempPathFor(finalPath: RemotePath, number: Int = 1): RemotePath =
+            finalPath.parent().resolve(if (number == 1) ".${finalPath.name}.portus-part" else ".${finalPath.name}.$number.portus-part")
 
         /** Remote file names cannot contain '/' or NUL; keep everything else (UTF-8 is fine on Linux). */
         fun sanitizeRemoteName(raw: String): String {
