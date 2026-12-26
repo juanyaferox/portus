@@ -317,6 +317,8 @@ internal class JschSftpSession(
         telemetry = telemetry,
     )
 
+    private val dataCopier = JschDataCopier(session, channel, mutex, ::mapSftpException)
+
     override val isAlive: Boolean
         get() = session.isConnected && channel.isConnected
 
@@ -616,6 +618,8 @@ internal class JschSftpSession(
         copyRecursive(from, to)
     }
 
+    override suspend fun copyData(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError>? = dataCopier.copy(from, to)
+
     override suspend fun close() {
         withContext(Dispatchers.IO) {
             mutex.withLock {
@@ -729,16 +733,16 @@ internal class JschSftpSession(
     /** Ends an [execute] block with a domain error the block found itself. */
     private class ExpectedFailure(val error: SftpError) : Exception()
 
-    /**
-     * This path for every [ChannelSftp] call but `mkdir` and `realpath`: JSch reads `*` and `?` in the
-     * others as a pattern and drops each `\`, so «a\b.txt» would reach «ab.txt». Those two send it as it is.
-     */
-    private val RemotePath.quoted: String
-        get() = value.replace("\\", "\\\\").replace("*", "\\*").replace("?", "\\?")
-
     private fun parseOwnerGroup(longname: String?, uid: Int, gid: Int): Pair<String, String> {
         if (longname.isNullOrBlank()) return uid.toString() to gid.toString()
         val parts = longname.trim().split(Regex("\\s+"))
         return if (parts.size >= 4) parts[2] to parts[3] else uid.toString() to gid.toString()
     }
 }
+
+/**
+ * This path for every [ChannelSftp] call but `mkdir` and `realpath`: JSch reads `*` and `?` in the
+ * others as a pattern and drops each `\`, so «a\b.txt» would reach «ab.txt». Those two send it as it is.
+ */
+internal val RemotePath.quoted: String
+    get() = value.replace("\\", "\\\\").replace("*", "\\*").replace("?", "\\?")
