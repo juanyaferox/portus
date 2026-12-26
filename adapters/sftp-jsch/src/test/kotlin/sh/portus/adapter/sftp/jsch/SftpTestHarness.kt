@@ -10,11 +10,15 @@ import org.apache.sshd.common.channel.exception.SshChannelOpenException
 import org.apache.sshd.common.file.virtualfs.VirtualFileSystemFactory
 import org.apache.sshd.common.session.Session as MinaSession
 import org.apache.sshd.common.util.buffer.Buffer
+import org.apache.sshd.server.Environment
+import org.apache.sshd.server.ExitCallback
 import org.apache.sshd.server.SshServer
 import org.apache.sshd.server.channel.ChannelSession
 import org.apache.sshd.server.channel.ChannelSessionFactory
+import org.apache.sshd.server.command.Command
 import org.apache.sshd.server.keyprovider.SimpleGeneratorHostKeyProvider
 import org.apache.sshd.server.session.ServerSession
+import org.apache.sshd.server.subsystem.SubsystemFactory
 import org.apache.sshd.sftp.SftpModuleProperties
 import org.apache.sshd.sftp.server.DirectoryHandle
 import org.apache.sshd.sftp.server.FileHandle
@@ -30,6 +34,8 @@ import sh.portus.domain.port.outbound.HostKeyVerificationResult
 import sh.portus.domain.port.outbound.HostKeyVerifier
 import sh.portus.domain.port.outbound.SftpSession
 import java.io.Closeable
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -74,7 +80,7 @@ internal class TestServer(
 private val OPEN_CHANNELS_KEY = AttributeRepository.AttributeKey<AtomicInteger>()
 
 /** Mimics OpenSSH `MaxSessions`: rejects extra channels with SSH_MSG_CHANNEL_OPEN_FAILURE while keeping the session alive. */
-internal fun SshServer.capChannelsPerSession(max: Int) {
+internal fun SshServer.capChannelsPerSession(max: Int, freesAfterMillis: Long = 0L) {
     channelFactories = listOf(
         object : ChannelSessionFactory() {
             override fun createChannel(session: MinaSession): Channel = object : ChannelSession() {
@@ -92,12 +98,52 @@ internal fun SshServer.capChannelsPerSession(max: Int) {
                             )
                         }
                     }
-                    addCloseFutureListener { count.decrementAndGet() }
+                    addCloseFutureListener {
+                        thread(isDaemon = true) {
+                            Thread.sleep(freesAfterMillis)
+                            count.decrementAndGet()
+                        }
+                    }
                     return super.open(recipient, rwSize, packetSize, buffer)
                 }
             }
         },
     )
+}
+
+/** The channels a server has open, and how many it was asked for; each takes [openMillis] to open. */
+internal class ChannelCount(val openMillis: Long = 0L) {
+    val asked = AtomicInteger(0)
+    val open = AtomicInteger(0)
+}
+
+internal fun SshServer.count(channels: ChannelCount) {
+    channelFactories = listOf(
+        object : ChannelSessionFactory() {
+            override fun createChannel(session: MinaSession): Channel = object : ChannelSession() {
+                override fun open(recipient: Long, rwSize: Long, packetSize: Long, buffer: Buffer): OpenFuture {
+                    channels.asked.incrementAndGet()
+                    Thread.sleep(channels.openMillis)
+                    channels.open.incrementAndGet()
+                    addCloseFutureListener { channels.open.decrementAndGet() }
+                    return super.open(recipient, rwSize, packetSize, buffer)
+                }
+            }
+        },
+    )
+}
+
+/** An `sftp` subsystem that starts and never says a word. */
+internal object MuteSubsystem : SubsystemFactory {
+    override fun getName() = "sftp"
+    override fun createSubsystem(channel: ChannelSession): Command = object : Command {
+        override fun setInputStream(input: InputStream) = Unit
+        override fun setOutputStream(output: OutputStream) = Unit
+        override fun setErrorStream(error: OutputStream) = Unit
+        override fun setExitCallback(callback: ExitCallback) = Unit
+        override fun start(channel: ChannelSession, env: Environment) = Unit
+        override fun destroy(channel: ChannelSession) = Unit
+    }
 }
 
 internal suspend fun JschSftpEngine.tryConnect(port: Int): DomainResult<SftpSession, SftpError> = connect(

@@ -1764,7 +1764,7 @@ internal class FastSftpDownloader(
                     setOutputStream(sink)
                 }
                 val rawOut = ch.outputStream
-                ch.connect(CHANNEL_CONNECT_TIMEOUT_MS)
+                ch.connectOrSayWhy(CHANNEL_CONNECT_TIMEOUT_MS)
 
                 try {
                     val output = DataOutputStream(BufferedOutputStream(rawOut, 64 * 1024))

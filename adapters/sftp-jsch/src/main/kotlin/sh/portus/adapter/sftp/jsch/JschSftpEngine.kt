@@ -14,6 +14,7 @@ import com.jcraft.jsch.UserInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -65,7 +66,23 @@ class JschSftpEngine internal constructor(
         target: ConnectionTarget,
         credentials: ResolvedCredentials,
         hostKeyVerifier: HostKeyVerifier,
-    ): DomainResult<SftpSession, SftpError> = withContext(Dispatchers.IO) {
+    ): DomainResult<SftpSession, SftpError> {
+        var opened: SshLink? = null
+        return try {
+            withContext(Dispatchers.IO) { open(target, credentials, hostKeyVerifier) { opened = it } }
+        } catch (ce: CancellationException) {
+            // Also when it was all done by then: nobody is left to close it.
+            opened?.cut()
+            throw ce
+        }
+    }
+
+    private suspend fun open(
+        target: ConnectionTarget,
+        credentials: ResolvedCredentials,
+        hostKeyVerifier: HostKeyVerifier,
+        onLink: (SshLink) -> Unit,
+    ): DomainResult<SftpSession, SftpError> {
         val jsch = JSch()
         var pendingHostKeyError: SftpError? = null
         var verifiedFingerprint: HostKeyFingerprint? = null
@@ -105,12 +122,7 @@ class JschSftpEngine internal constructor(
         try {
             addCredentialsIdentity(jsch, credentials)
             val timeoutMs = target.connectTimeoutMillis.toInt().coerceAtLeast(1000)
-            link = openLink(jsch, target, credentials, timeoutMs)
-
-            val channel = (link.session.openChannel("sftp") as ChannelSftp).apply {
-                setLocalWindowSizeMax(FastSftpDownloader.SSH_WINDOW_SIZE_BYTES)
-                connect(timeoutMs)
-            }
+            link = openLink(jsch, target, credentials, timeoutMs).also(onLink)
 
             val pinnedFingerprint = verifiedFingerprint
             val transferPool = TransferSessionPool(
@@ -127,14 +139,15 @@ class JschSftpEngine internal constructor(
                 },
             )
 
-            DomainResult.ok(JschSftpSession(link, channel, transferPool, timeoutMs, patience, telemetry))
+            val session = JschSftpSession(link, transferPool, timeoutMs, patience, telemetry)
+            session.start()
+            return DomainResult.ok(session)
         } catch (ce: CancellationException) {
-            link?.cut()
             throw ce
         } catch (t: Throwable) {
             link?.cut()
-            pendingHostKeyError?.let { return@withContext DomainResult.err(it) }
-            DomainResult.err(mapConnectError(t, target))
+            pendingHostKeyError?.let { return DomainResult.err(it) }
+            return DomainResult.err(mapConnectError(t, target))
         }
     }
 
@@ -270,6 +283,7 @@ class JschSftpEngine internal constructor(
         val cause = generateSequence(error) { it.cause }.toList()
         return when {
             error is KnownFailureException -> SftpError.Failed(error.reason)
+            error is BrowseTimeoutException -> SftpError.Failed(FailureReason.SERVER_TIMED_OUT)
             cause.any { it is JSchAlgoNegoFailException } ||
                 msg.contains("Algorithm negotiation fail", ignoreCase = true) ->
                 SftpError.Failed(FailureReason.ENCRYPTION_MISMATCH)
@@ -325,19 +339,16 @@ class JschSftpEngine internal constructor(
 
 internal class JschSftpSession(
     private val link: SshLink,
-    initialChannel: ChannelSftp,
     private val transferPool: TransferSessionPool,
     openTimeoutMs: Int = 10_000,
-    patience: LinkPatience = LinkPatience(),
+    private val patience: LinkPatience = LinkPatience(),
     private val telemetry: ((String) -> Unit)? = null,
 ) : SftpSession {
 
     private val session: Session = link.session
     private val browseChannels = BrowseChannels(
         session = session,
-        initialChannel = initialChannel,
         openTimeoutMs = openTimeoutMs,
-        patience = patience,
         isReusableFailure = { t ->
             t is ExpectedFailure ||
                 (t is SftpException &&
@@ -478,7 +489,7 @@ internal class JschSftpSession(
         val ch = session.openChannel("sftp") as ChannelSftp
         ch.setLocalWindowSizeMax(FastSftpDownloader.SSH_WINDOW_SIZE_BYTES)
         ch.setBulkRequests(128)
-        ch.connect(15_000)
+        ch.connectOrSayWhy(15_000)
         return ch
     }
 
@@ -501,6 +512,9 @@ internal class JschSftpSession(
             else -> SftpError.Unknown(msg.ifBlank { t::class.simpleName ?: "Error de transferencia" })
         }
     }
+
+    /** Opens the channel to browse on, which also proves that the server speaks SFTP. */
+    suspend fun start() = browseChannels.run(patience.browseIdleMillis) { }
 
     override suspend fun homeDirectory(): DomainResult<RemotePath, SftpError> = execute(null) {
         RemotePath.of(channel.pwd())
@@ -614,11 +628,11 @@ internal class JschSftpSession(
         }
     }
 
-    override suspend fun mkdir(path: RemotePath): DomainResult<Unit, SftpError> = execute(path) {
+    override suspend fun mkdir(path: RemotePath): DomainResult<Unit, SftpError> = change(path) {
         channel.mkdir(path.value)
     }
 
-    override suspend fun createFile(path: RemotePath): DomainResult<Unit, SftpError> = execute(path) {
+    override suspend fun createFile(path: RemotePath): DomainResult<Unit, SftpError> = change(path) {
         // SFTP v3 through JSch has no exclusive create: look first, and never write over a name.
         val taken = try {
             channel.lstat(path.value)
@@ -630,28 +644,28 @@ internal class JschSftpSession(
         channel.put(ByteArrayInputStream(ByteArray(0)), path.value, ChannelSftp.OVERWRITE)
     }
 
-    override suspend fun rename(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> = execute(to) {
+    override suspend fun rename(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> = change(to) {
         channel.rename(from.value, to.value)
     }
 
-    override suspend fun delete(path: RemotePath, recursive: Boolean): DomainResult<Unit, SftpError> = execute(path) {
+    override suspend fun delete(path: RemotePath, recursive: Boolean): DomainResult<Unit, SftpError> = change(path) {
         deleteRecursive(path, recursive)
     }
 
     override suspend fun chmod(
         path: RemotePath,
         permissions: PosixPermissions,
-    ): DomainResult<Unit, SftpError> = execute(path) {
+    ): DomainResult<Unit, SftpError> = change(path) {
         channel.chmod(permissions.mode, path.value)
     }
 
-    override suspend fun copy(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> = execute(to) {
+    override suspend fun copy(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> = change(to) {
         copyRecursive(from, to)
     }
 
     override suspend fun close() {
         // It waits for nothing: whatever is going on fails now, instead of holding the user here.
-        withContext(Dispatchers.IO) {
+        withContext(NonCancellable + Dispatchers.IO) {
             transferPool.close()
             link.cut()
             browseChannels.close()
@@ -693,7 +707,7 @@ internal class JschSftpSession(
         } else {
             val writeChannel = (session.openChannel("sftp") as ChannelSftp).also { track(it) }
             try {
-                writeChannel.connect(10_000)
+                writeChannel.connectOrSayWhy(10_000)
                 val buf = ByteArray(64 * 1024)
                 channel.get(from.value).use { input ->
                     writeChannel.put(to.value, ChannelSftp.OVERWRITE).use { output ->
@@ -715,13 +729,18 @@ internal class JschSftpSession(
         }
     }
 
+    /** [execute] for what changes the server: a huge file to delete or a slow disk to write to take their time in silence. */
+    private suspend fun <T> change(path: RemotePath, block: BrowseOp.() -> T): DomainResult<T, SftpError> =
+        execute(path, patience.changeIdleMillis, block)
+
     private suspend fun <T> execute(
         path: RemotePath?,
+        silenceMillis: Long = patience.browseIdleMillis,
         block: BrowseOp.() -> T,
     ): DomainResult<T, SftpError> {
         if (!isAlive) return DomainResult.err(SftpError.Disconnected("Sesión SFTP desconectada"))
         return try {
-            DomainResult.ok(browseChannels.run(block))
+            DomainResult.ok(browseChannels.run(silenceMillis, block))
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: ExpectedFailure) {
@@ -734,11 +753,8 @@ internal class JschSftpSession(
         } catch (e: SftpException) {
             DomainResult.err(mapSftpException(e, path))
         } catch (e: JSchException) {
-            val msg = e.message.orEmpty()
-            DomainResult.err(
-                if (isAlive && isChannelRefusedMessage(msg)) SftpError.Unknown(msg)
-                else SftpError.Disconnected(e.message),
-            )
+            // No channel to ask on: the server was told nothing, so it is safe to try again.
+            DomainResult.err(SftpError.Disconnected(e.message))
         } catch (e: SocketException) {
             DomainResult.err(SftpError.Disconnected(e.message))
         } catch (e: IOException) {
@@ -795,10 +811,4 @@ internal fun isConnectionDropMessage(msg: String): Boolean {
         lower.contains("connection is closed by foreign host") ||
         lower.contains("ssh_msg_disconnect") ||
         lower.contains("packet corrupt")
-}
-
-internal fun isChannelRefusedMessage(msg: String): Boolean {
-    val lower = msg.lowercase()
-    return lower.contains("channel is not opened") ||
-        (lower.contains("failed to send") && lower.contains("request"))
 }

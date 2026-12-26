@@ -1,8 +1,13 @@
 package sh.portus.adapter.sftp.jsch
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.apache.sshd.core.CoreModuleProperties
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
@@ -57,6 +62,25 @@ class FastSftpUploaderResilienceTest {
                 )
 
                 assertTrue(upload is DomainResult.Failure && upload.error is SftpError.Disconnected, "$upload")
+                session.close()
+            }
+        }
+    }
+
+    @Test
+    fun `Cancelling an upload the server does not take ends it`(): Unit = runBlocking {
+        StuckAt("file.bin").use { stuck ->
+            TestServer(tempDir, events = stuck).use { server ->
+                val session = JschSftpEngine().connectTo(server.port)
+                val upload = launch(Dispatchers.IO) {
+                    session.transferOps!!.uploadFrom(remote, ByteArrayUploadSource(testBytes(16 * 1024 * 1024)))
+                }
+                stuck.await()
+                delay(500) // for the server's window to fill up and block the writer
+
+                upload.cancel()
+                assertNotNull(withTimeoutOrNull(5_000L) { upload.join() }, "the upload goes on")
+                assertTrue(session.isAlive)
                 session.close()
             }
         }

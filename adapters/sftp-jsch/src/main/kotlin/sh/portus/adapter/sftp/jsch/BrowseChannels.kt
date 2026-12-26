@@ -5,58 +5,83 @@ import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
-import kotlin.coroutines.coroutineContext
 
-/** Thrown internally when a browse operation sees no progress for [LinkPatience.browseIdleMillis]. */
+/** The server showed no sign of life for as long as the operation could wait. */
 internal class BrowseTimeoutException(cause: Throwable? = null) : IOException("El servidor tardó demasiado en responder", cause)
 
-/**
- * Context for one browse/file-management operation: gives it its own [ChannelSftp] and lets it
- * report progress ([touch]) so slow-but-alive operations are never mistaken for a hung server.
- */
-internal class BrowseOp(
-    val channel: ChannelSftp,
-    private val onActivity: () -> Unit,
-    private val aborted: AtomicBoolean,
-    private val extraChannels: CopyOnWriteArrayList<ChannelSftp>,
-) {
-    val isAborted: Boolean get() = aborted.get()
+/** One browse or file-management operation: its own [channel], and the signs of life that keep it going. */
+internal class BrowseOp {
+    lateinit var channel: ChannelSftp
+
+    /** Every channel opened for it: all of them are closed to cut it short. */
+    private val channels = CopyOnWriteArrayList<ChannelSftp>()
+
+    @Volatile
+    private var lastSign = System.nanoTime()
+
+    /** Waiting for another operation to leave its channel: that is not the server keeping silent. */
+    @Volatile
+    private var queued = false
+
+    /** Cancelled, or given up for silent: its channels are closed and what it reads can not be trusted. */
+    @Volatile
+    var isAborted = false
+        private set
 
     /** Records that the server just answered or made progress. */
-    fun touch() = onActivity()
+    fun touch() {
+        lastSign = System.nanoTime()
+    }
 
     /** Lists [path] streamingly so each entry from the server resets the silence timer. */
     fun lsEntries(path: String): List<ChannelSftp.LsEntry> {
         val entries = ArrayList<ChannelSftp.LsEntry>()
         channel.ls(path) { entry ->
-            if (aborted.get()) return@ls ChannelSftp.LsEntrySelector.BREAK
+            if (isAborted) return@ls ChannelSftp.LsEntrySelector.BREAK
             touch()
             entries.add(entry)
             ChannelSftp.LsEntrySelector.CONTINUE
         }
+        if (isAborted) throw IOException("Operación cancelada")
         return entries
     }
 
-    /** Registers a secondary channel (such as the write side of a copy) so cancel/timeout cuts it too. */
+    /** Has [extra] closed as well when the operation is cut short. */
     fun track(extra: ChannelSftp) {
-        extraChannels.add(extra)
-        if (aborted.get()) runCatching { extra.disconnect() }
+        channels.add(extra)
     }
 
     fun untrack(extra: ChannelSftp) {
-        extraChannels.remove(extra)
+        channels.remove(extra)
     }
+
+    fun isSilentFor(millis: Long): Boolean = !queued && (System.nanoTime() - lastSign) / 1_000_000L >= millis
+
+    suspend fun <T> whileQueued(wait: suspend () -> T): T {
+        queued = true
+        try {
+            return wait()
+        } finally {
+            touch()
+            queued = false
+        }
+    }
+
+    fun abort() {
+        isAborted = true
+        // One still opening is left for the next try: JSch would forget it here and the server keep it open.
+        channels.forEach { if (it.isConnected) runCatching { it.disconnect() } }
+    }
+
+    /** Closes what was opened and never got to be [kept]. */
+    fun closeAllBut(kept: ChannelSftp?) = channels.forEach { if (it !== kept) it.disconnect() }
 }
 
 /**
@@ -67,14 +92,12 @@ internal class BrowseOp(
  *   so browsing and health checks never wait behind long operations.
  * - On servers capped at `MaxSessions 1`, falls back to waiting (cancellably) for an active channel
  *   instead of failing when a second channel is refused.
- * - Enforces a silence deadline ([LinkPatience.browseIdleMillis]) and immediate cancellation by
- *   disconnecting only the stuck channel, leaving the SSH session alive for other folders.
+ * - Gives an operation up after a silence, or as soon as it is cancelled, by closing only its own
+ *   channel, leaving the SSH session alive for other folders.
  */
 internal class BrowseChannels(
     private val session: Session,
-    initialChannel: ChannelSftp?,
     private val openTimeoutMs: Int,
-    private val patience: LinkPatience,
     private val isReusableFailure: (Throwable) -> Boolean,
 ) {
     private class Waiter {
@@ -83,7 +106,7 @@ internal class BrowseChannels(
     }
 
     private val lock = Any()
-    private var idle: ChannelSftp? = initialChannel
+    private var idle: ChannelSftp? = null
     private val active = LinkedHashSet<ChannelSftp>()
     private val waiters = ArrayDeque<Waiter>()
 
@@ -92,202 +115,128 @@ internal class BrowseChannels(
 
     val isClosed: Boolean get() = closed
 
-    suspend fun <T> run(block: BrowseOp.() -> T): T = coroutineScope {
-        val done = AtomicBoolean(false)
-        val aborted = AtomicBoolean(false)
-        val timedOut = AtomicBoolean(false)
-        val lastActivity = AtomicLong(System.nanoTime())
-        val tracked = CopyOnWriteArrayList<ChannelSftp>()
-
-        fun abortAll() {
-            aborted.set(true)
-            tracked.forEach { runCatching { it.disconnect() } }
-        }
-
-        // UNDISPATCHED guarantees the watchdog enters try/finally before any blocking JSch call starts,
-        // so cancelling the caller immediately disconnects the active channel.
-        val watchdog = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
-            try {
-                val limitMs = patience.browseIdleMillis.coerceAtLeast(50L)
-                val stepMs = (limitMs / 4).coerceIn(25L, 1_000L)
-                while (!done.get()) {
-                    delay(stepMs)
-                    if (done.get()) break
-                    val silentMs = (System.nanoTime() - lastActivity.get()) / 1_000_000L
-                    if (silentMs >= limitMs) {
-                        if (done.compareAndSet(false, true)) {
-                            timedOut.set(true)
-                            abortAll()
-                        }
-                        break
-                    }
-                }
-            } finally {
-                if (done.compareAndSet(false, true)) {
-                    abortAll()
-                }
-            }
-        }
-
+    /** Runs [block] on a channel of its own, giving it up once the server is silent for [silenceMillis]. */
+    suspend fun <T> run(silenceMillis: Long, block: BrowseOp.() -> T): T {
+        val op = BrowseOp()
         var channel: ChannelSftp? = null
         var reusable = false
         try {
-            channel = acquire { opening ->
-                tracked.add(opening)
-                if (aborted.get()) runCatching { opening.disconnect() }
+            val value = cuttable(givesUp = { op.isSilentFor(silenceMillis) }, cut = op::abort) {
+                op.channel = acquire(op).also { channel = it }
+                op.touch()
+                withContext(Dispatchers.IO) { op.block() }
             }
-            if (channel !in tracked) {
-                tracked.add(channel)
-                if (aborted.get()) runCatching { channel.disconnect() }
-            }
-            lastActivity.set(System.nanoTime())
-
-            val op = BrowseOp(
-                channel = channel,
-                onActivity = { lastActivity.set(System.nanoTime()) },
-                aborted = aborted,
-                extraChannels = tracked,
-            )
-
-            val value = withContext(Dispatchers.IO) { op.block() }
-            val completedCleanly = done.compareAndSet(false, true)
-            reusable = completedCleanly && !aborted.get() && channel.isConnected
-            if (!completedCleanly && timedOut.get()) {
-                throw BrowseTimeoutException()
-            }
-            coroutineContext.ensureActive()
-            value
-        } catch (ce: CancellationException) {
-            done.set(true)
-            reusable = false
-            throw ce
+            if (op.isAborted) throw BrowseTimeoutException()
+            reusable = true
+            return value
         } catch (t: Throwable) {
-            done.set(true)
-            reusable = !aborted.get() && channel != null && channel.isConnected && isReusableFailure(t)
-            if (timedOut.get()) throw BrowseTimeoutException(t)
-            coroutineContext.ensureActive()
+            // A cancelled operation fails with whatever closing its channel broke.
+            currentCoroutineContext().ensureActive()
+            if (op.isAborted && t !is BrowseTimeoutException) throw BrowseTimeoutException(t)
+            reusable = !op.isAborted && isReusableFailure(t)
             throw t
         } finally {
-            done.set(true)
-            watchdog.cancel()
-            channel?.let { release(it, reusable = reusable) }
+            op.closeAllBut(channel)
+            channel?.let { release(it, reusable) }
         }
     }
 
-    private suspend fun acquire(onOpening: (ChannelSftp) -> Unit): ChannelSftp {
+    private suspend fun acquire(op: BrowseOp): ChannelSftp {
+        var refusals = 0
         while (true) {
-            coroutineContext.ensureActive()
-            synchronized(lock) {
-                if (closed) throw IOException("Sesión SFTP desconectada")
-                val candidate = idle
-                if (candidate != null) {
-                    idle = null
-                    if (candidate.isConnected) {
-                        active.add(candidate)
-                        return candidate
-                    }
-                    runCatching { candidate.disconnect() }
-                }
+            takeIdle()?.let {
+                op.track(it)
+                return it
             }
-
-            val opened = withContext(Dispatchers.IO) { openFreshChannel(onOpening) }
+            val opened = withContext(Dispatchers.IO) { open(op) }
             if (opened != null) {
                 synchronized(lock) {
-                    if (closed) {
-                        runCatching { opened.disconnect() }
-                        throw IOException("Sesión SFTP desconectada")
-                    }
+                    if (closed) throw IOException("Sesión SFTP desconectada")
                     active.add(opened)
                 }
                 return opened
             }
-
-            val waiter: Waiter
-            synchronized(lock) {
-                if (closed) throw IOException("Sesión SFTP desconectada")
-                val candidate = idle
-                if (candidate != null && candidate.isConnected) {
-                    idle = null
-                    active.add(candidate)
-                    return candidate
-                }
-                if (active.isEmpty()) {
-                    throw JSchException("channel is not opened.")
-                }
-                waiter = Waiter().also { waiters.addLast(it) }
+            if (isAlone()) {
+                // One closed a moment ago still counts for the server until what ran on it ends.
+                if (++refusals > MAX_REFUSALS) throw JSchException("channel is not opened.")
+                delay(REFUSAL_PAUSE_MILLIS)
+                continue
             }
-            val handed = try {
-                waiter.ready.await()
-            } catch (ce: CancellationException) {
-                val lateToClose = synchronized(lock) {
-                    if (!waiters.remove(waiter)) {
-                        val late = waiter.delivered
-                        if (late != null) releaseLocked(late, reusable = true) else null
-                    } else {
-                        null
-                    }
-                }
-                lateToClose?.let { runCatching { it.disconnect() } }
-                throw ce
+            op.whileQueued { awaitOther() }?.let {
+                op.track(it)
+                return it
             }
-            if (handed != null) return handed
         }
     }
 
-    private fun openFreshChannel(onOpening: (ChannelSftp) -> Unit): ChannelSftp? {
-        if (!session.isConnected) throw IOException("Sesión SSH cerrada")
-        val ch = session.openChannel("sftp") as ChannelSftp
-        onOpening(ch)
-        val connectBudget = minOf(
-            openTimeoutMs.toLong(),
-            patience.browseIdleMillis.coerceAtLeast(1_000L),
-        ).coerceAtLeast(1_000L).toInt()
-        return try {
-            ch.setLocalWindowSizeMax(FastSftpDownloader.SSH_WINDOW_SIZE_BYTES)
-            ch.connect(connectBudget)
-            ch
-        } catch (e: JSchException) {
-            runCatching { ch.disconnect() }
-            val refused = session.isConnected && isChannelRefusedMessage(e.message.orEmpty())
-            if (refused && synchronized(lock) { active.isNotEmpty() || idle != null }) {
-                null
-            } else {
-                throw e
+    private fun isAlone(): Boolean = synchronized(lock) { active.isEmpty() && idle == null }
+
+    private fun takeIdle(): ChannelSftp? = synchronized(lock) {
+        if (closed) throw IOException("Sesión SFTP desconectada")
+        val candidate = idle ?: return null
+        idle = null
+        if (!candidate.isConnected) return null
+        active.add(candidate)
+        candidate
+    }
+
+    /** The channel another operation leaves; null when it closed it instead, so there may be room for a new one. */
+    private suspend fun awaitOther(): ChannelSftp? {
+        val waiter = synchronized(lock) {
+            if (closed) throw IOException("Sesión SFTP desconectada")
+            if (idle != null || active.isEmpty()) return null
+            Waiter().also { waiters.addLast(it) }
+        }
+        try {
+            return waiter.ready.await()
+        } catch (ce: CancellationException) {
+            val toClose = synchronized(lock) {
+                waiters.remove(waiter)
+                waiter.delivered?.let(::releaseLocked)
             }
-        } catch (t: Throwable) {
-            runCatching { ch.disconnect() }
-            throw t
+            toClose?.disconnect()
+            throw ce
+        }
+    }
+
+    /** A new channel, or null when the server refuses it. */
+    private fun open(op: BrowseOp): ChannelSftp? {
+        val channel = session.openChannel("sftp") as ChannelSftp
+        op.track(channel)
+        try {
+            channel.setLocalWindowSizeMax(FastSftpDownloader.SSH_WINDOW_SIZE_BYTES)
+            channel.connectOrSayWhy(openTimeoutMs)
+            return channel
+        } catch (e: JSchException) {
+            op.untrack(channel)
+            if (session.isConnected && isChannelRefusedMessage(e.message.orEmpty())) return null
+            throw e
         }
     }
 
     private fun release(channel: ChannelSftp, reusable: Boolean) {
-        val toDisconnect = synchronized(lock) { releaseLocked(channel, reusable) }
-        toDisconnect?.let { runCatching { it.disconnect() } }
+        // Closed before anyone is told that the server has room for another.
+        if (!reusable) channel.disconnect()
+        synchronized(lock) { releaseLocked(channel) }?.disconnect()
     }
 
-    private fun releaseLocked(channel: ChannelSftp, reusable: Boolean): ChannelSftp? {
+    /** Hands [channel] over to whoever waits for one, or keeps it; returns it when it has to be closed. */
+    private fun releaseLocked(channel: ChannelSftp): ChannelSftp? {
         active.remove(channel)
-        if (!closed && reusable && channel.isConnected) {
-            while (waiters.isNotEmpty()) {
-                val next = waiters.removeFirst()
-                if (next.ready.complete(channel)) {
-                    next.delivered = channel
-                    active.add(channel)
-                    return null
-                }
-            }
-            if (idle == null) {
-                idle = channel
-                return null
-            }
+        if (closed || !channel.isConnected) {
+            while (waiters.isNotEmpty()) waiters.removeFirst().ready.complete(null)
             return channel
         }
-        if (active.isEmpty() && idle == null) {
-            while (waiters.isNotEmpty()) {
-                waiters.removeFirst().ready.complete(null)
-            }
+        val next = waiters.removeFirstOrNull()
+        if (next != null) {
+            next.delivered = channel
+            active.add(channel)
+            next.ready.complete(channel)
+            return null
         }
-        return channel
+        if (idle != null) return channel
+        idle = channel
+        return null
     }
 
     fun close() {
@@ -302,6 +251,11 @@ internal class BrowseChannels(
                 waiters.removeFirst().ready.completeExceptionally(IOException("Sesión SFTP desconectada"))
             }
         }
-        toClose.forEach { runCatching { it.disconnect() } }
+        toClose.forEach { it.disconnect() }
+    }
+
+    private companion object {
+        const val MAX_REFUSALS = 8
+        const val REFUSAL_PAUSE_MILLIS = 250L
     }
 }

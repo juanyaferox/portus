@@ -1,5 +1,7 @@
 package sh.portus.adapter.sftp.jsch
 
+import com.jcraft.jsch.JSch
+import com.jcraft.jsch.JSchException
 import kotlinx.coroutines.runBlocking
 import org.apache.sshd.common.cipher.BuiltinCiphers
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -7,6 +9,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
+import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.io.TempDir
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.FailureReason
@@ -93,6 +96,23 @@ class JschErrorMappingTest {
                 DomainResult.err(SftpError.Failed(FailureReason.ENCRYPTION_MISMATCH)),
                 result,
             )
+        }
+    }
+
+    @Test
+    fun `A channel the server never answers for is a link to retry, not a refusal`(): Unit = runBlocking {
+        TestServer(tempDir).use { server ->
+            FaultyLink(server.port).use { link ->
+                val session = JSch().getSession("test", "127.0.0.1", link.port).apply {
+                    setConfig("StrictHostKeyChecking", "no")
+                    setPassword("pw".toByteArray())
+                    connect(5_000)
+                }
+                link.frozen = true
+                val unanswered = assertThrows<JSchException> { session.openChannel("sftp").connectOrSayWhy(300) }
+                assertFalse(isChannelRefusedMessage(unanswered.message.orEmpty()), "$unanswered")
+                session.disconnect()
+            }
         }
     }
 }

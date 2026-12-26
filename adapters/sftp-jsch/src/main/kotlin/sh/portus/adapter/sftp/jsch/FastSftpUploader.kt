@@ -100,39 +100,43 @@ internal class FastSftpUploader(
             var position = firstOffset
             var sourceExhausted = false
 
-            while (currentCoroutineContext().isActive && !isCancelled() && streamError.get() == null) {
-                var sentAny = false
-                while (
-                    !sourceExhausted &&
-                    inFlight.get() < MAX_IN_FLIGHT_WRITES &&
-                    !isCancelled() &&
-                    streamError.get() == null
-                ) {
-                    val read = readFully(source, position, buffer)
-                    if (read <= 0) {
-                        sourceExhausted = true
-                        break
+            // A server that takes nothing more blocks the writer in JSch, where only closing the channel reaches it.
+            val writing = channel
+            cuttable(givesUp = isCancelled, cut = { writing.closeQuietly(sendClose = false) }) {
+                while (currentCoroutineContext().isActive && !isCancelled() && streamError.get() == null) {
+                    var sentAny = false
+                    while (
+                        !sourceExhausted &&
+                        inFlight.get() < MAX_IN_FLIGHT_WRITES &&
+                        !isCancelled() &&
+                        streamError.get() == null
+                    ) {
+                        val read = readFully(source, position, buffer)
+                        if (read <= 0) {
+                            sourceExhausted = true
+                            break
+                        }
+                        val reqId = writing.nextReqId()
+                        pending[reqId] = read
+                        inFlight.incrementAndGet()
+                        // Blocks while the server's SSH window is full: natural back-pressure.
+                        writing.writeWriteRequest(reqId, position, buffer, 0, read)
+                        position += read
+                        sentAny = true
+                        if (totalSize >= 0L && position >= totalSize) {
+                            sourceExhausted = true
+                        }
                     }
-                    val reqId = channel.nextReqId()
-                    pending[reqId] = read
-                    inFlight.incrementAndGet()
-                    // Blocks while the server's SSH window is full: natural back-pressure.
-                    channel.writeWriteRequest(reqId, position, buffer, 0, read)
-                    position += read
-                    sentAny = true
-                    if (totalSize >= 0L && position >= totalSize) {
-                        sourceExhausted = true
-                    }
-                }
-                if (sentAny) channel.flushOut()
+                    if (sentAny) writing.flushOut()
 
-                if (sourceExhausted && inFlight.get() <= 0) break
-                if (sink.isClosed && inFlight.get() > 0) {
-                    throw IOException("Canal SFTP cerrado con ${inFlight.get()} escrituras pendientes")
-                }
-                senderThread.set(Thread.currentThread())
-                if (inFlight.get() >= MAX_IN_FLIGHT_WRITES || sourceExhausted) {
-                    LockSupport.parkNanos(25_000_000L)
+                    if (sourceExhausted && inFlight.get() <= 0) break
+                    if (sink.isClosed && inFlight.get() > 0) {
+                        throw IOException("Canal SFTP cerrado con ${inFlight.get()} escrituras pendientes")
+                    }
+                    senderThread.set(Thread.currentThread())
+                    if (inFlight.get() >= MAX_IN_FLIGHT_WRITES || sourceExhausted) {
+                        LockSupport.parkNanos(25_000_000L)
+                    }
                 }
             }
 

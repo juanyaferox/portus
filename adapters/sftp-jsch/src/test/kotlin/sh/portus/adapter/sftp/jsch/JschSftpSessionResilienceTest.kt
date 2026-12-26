@@ -2,16 +2,20 @@ package sh.portus.adapter.sftp.jsch
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import org.apache.sshd.common.session.Session
+import org.apache.sshd.common.session.SessionListener
 import org.apache.sshd.core.CoreModuleProperties
 import org.apache.sshd.server.session.ServerSession
 import org.apache.sshd.sftp.server.DirectoryHandle
 import org.apache.sshd.sftp.server.FileHandle
 import org.apache.sshd.sftp.server.SftpEventListener
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -105,9 +109,9 @@ class JschSftpSessionResilienceTest {
             TestServer(tempDir, events = stuck).use { server ->
                 server.folder("stuck", files = 1)
                 server.folder("good", files = 2)
-                val session = JschSftpEngine(null, LinkPatience(browseIdleMillis = 800L)).connectTo(server.port)
+                val session = JschSftpEngine(null, LinkPatience(browseIdleMillis = 1_500L)).connectTo(server.port)
 
-                val result = withTimeoutOrNull(4_000L) {
+                val result = withTimeoutOrNull(10_000L) {
                     session.listDirectory(RemotePath.of("/stuck"))
                 }
                 assertNotNull(result, "stuck listing did not time out")
@@ -126,21 +130,21 @@ class JschSftpSessionResilienceTest {
             override fun readingEntries(session: ServerSession, remoteHandle: String, localHandle: DirectoryHandle) {
                 if (localHandle.file.fileName?.toString() == "slow") {
                     batches.incrementAndGet()
-                    Thread.sleep(250)
+                    Thread.sleep(300)
                 }
             }
         }
         TestServer(tempDir, events = slow).use { server ->
             // Enough entries for several READDIR replies so total time exceeds browseIdleMillis.
-            server.folder("slow", files = 600)
-            val session = JschSftpEngine(null, LinkPatience(browseIdleMillis = 800L)).connectTo(server.port)
+            server.folder("slow", files = 1_500)
+            val session = JschSftpEngine(null, LinkPatience(browseIdleMillis = 1_500L)).connectTo(server.port)
 
             var names: List<String> = emptyList()
             val millis = measureTimeMillis {
                 names = session.namesIn("/slow")
             }
-            assertEquals(600, names.size)
-            assertTrue(millis >= 900L, "listing finished too fast ($millis ms, ${batches.get()} batches) to prove the deadline was reset")
+            assertEquals(1_500, names.size)
+            assertTrue(millis >= 1_600L, "listing finished too fast ($millis ms, ${batches.get()} batches) to prove the deadline was reset")
             session.close()
         }
     }
@@ -173,7 +177,7 @@ class JschSftpSessionResilienceTest {
             }
         }
         TestServer(tempDir, events = slow).use { server ->
-            server.folder("big", files = 25)
+            server.folder("big", files = 50)
             val real = JschSftpEngine()
             val connects = AtomicInteger(0)
             val countingEngine = object : SftpEngine {
@@ -221,7 +225,7 @@ class JschSftpSessionResilienceTest {
             }
             while (removed.get() < 3) delay(10)
 
-            coordinator.checkSessions(roundTrip = true, timeoutMillis = 500L)
+            coordinator.checkSessions(roundTrip = true, timeoutMillis = 2_000L)
 
             assertEquals(connectsAfterOpen, connects.get(), "health probe should not open another session")
             assertEquals(SessionStatus.Connected, coordinator.sessions.value[hostId]?.status)
@@ -287,6 +291,164 @@ class JschSftpSessionResilienceTest {
             assertEquals(listOf("0.txt", "1.txt"), first.await())
             assertEquals(listOf("0.txt", "1.txt", "2.txt"), second.await())
             session.close()
+        }
+    }
+
+    @Test
+    fun `Waiting for the only channel does not count as a silent server`(): Unit = runBlocking {
+        val removed = AtomicInteger(0)
+        val slow = object : SftpEventListener {
+            override fun removing(session: ServerSession, path: Path, isDirectory: Boolean) {
+                removed.incrementAndGet()
+                Thread.sleep(200)
+            }
+        }
+        TestServer(tempDir, events = slow, configure = { capChannelsPerSession(1) }).use { server ->
+            server.folder("big", files = 15)
+            val session = JschSftpEngine(null, LinkPatience(browseIdleMillis = 1_000L)).connectTo(server.port)
+
+            val deleting = async(Dispatchers.IO) { session.delete(RemotePath.of("/big")) }
+            while (removed.get() < 1) delay(5)
+            assertEquals(DomainResult.ok(Unit), session.mkdir(RemotePath.of("/new")))
+            assertEquals(DomainResult.ok(Unit), deleting.await())
+            session.close()
+        }
+    }
+
+    @Test
+    fun `A change the server takes long to make is not cut off`(): Unit = runBlocking {
+        val slow = object : SftpEventListener {
+            override fun removing(session: ServerSession, path: Path, isDirectory: Boolean) = Thread.sleep(3_000)
+        }
+        TestServer(tempDir, events = slow).use { server ->
+            Files.write(server.root.resolve("huge.bin"), testBytes(10))
+            val session = JschSftpEngine(null, LinkPatience(browseIdleMillis = 1_000L)).connectTo(server.port)
+
+            assertEquals(DomainResult.ok(Unit), session.delete(RemotePath.of("/huge.bin")))
+            session.close()
+        }
+    }
+
+    @Test
+    fun `Leaving folders while their channel opens leaves none open on the server`(): Unit = runBlocking {
+        val channels = ChannelCount(openMillis = 300)
+        StuckAt("stuck").use { stuck ->
+            TestServer(tempDir, events = stuck, configure = { count(channels) }).use { server ->
+                server.folder("stuck", files = 1)
+                server.folder("good", files = 2)
+                val session = JschSftpEngine().connectTo(server.port)
+                val stuckListing = launch(Dispatchers.IO) { session.listDirectory(RemotePath.of("/stuck")) }
+                stuck.await()
+
+                repeat(3) {
+                    val before = channels.asked.get()
+                    val leaving = launch(Dispatchers.IO) { session.listDirectory(RemotePath.of("/good")) }
+                    while (channels.asked.get() == before) delay(5)
+                    leaving.cancel()
+                    leaving.join()
+                }
+                assertEquals(listOf("0.txt", "1.txt"), session.namesIn("/good"))
+
+                // The stuck one and the one kept for the next folder.
+                val over = System.currentTimeMillis() + 5_000L
+                while (channels.open.get() > 2 && System.currentTimeMillis() < over) delay(20)
+                assertEquals(2, channels.open.get(), "channels open on the server")
+                stuckListing.cancel()
+                session.close()
+            }
+        }
+    }
+
+    @Test
+    fun `A server that opens the channel but never speaks SFTP does not hang the connection`(): Unit = runBlocking {
+        TestServer(tempDir, configure = { subsystemFactories = listOf(MuteSubsystem) }).use { server ->
+            val engine = JschSftpEngine(null, LinkPatience(browseIdleMillis = 500L))
+            assertQuick("giving up") { assertTrue(engine.tryConnect(server.port) is DomainResult.Failure) }
+        }
+    }
+
+    @Test
+    fun `A connection cancelled while it opens is not left open`(): Unit = runBlocking {
+        val sessions = AtomicInteger(0)
+        val count = object : SessionListener {
+            override fun sessionCreated(session: Session) { sessions.incrementAndGet() }
+            override fun sessionClosed(session: Session) { sessions.decrementAndGet() }
+        }
+        val channels = ChannelCount(openMillis = 300)
+        TestServer(tempDir, configure = { count(channels); addSessionListener(count) }).use { server ->
+            val connecting = launch(Dispatchers.IO) { JschSftpEngine().tryConnect(server.port) }
+            while (channels.asked.get() == 0) delay(5)
+            connecting.cancel()
+            connecting.join()
+
+            val over = System.currentTimeMillis() + 5_000L
+            while (sessions.get() > 0 && System.currentTimeMillis() < over) delay(20)
+            assertEquals(0, sessions.get(), "connections left open")
+        }
+    }
+
+    @Test
+    fun `Disconnecting from a cancelled coroutine still closes the connection`(): Unit = runBlocking {
+        TestServer(tempDir).use { server ->
+            val session = JschSftpEngine().connectTo(server.port)
+            launch {
+                cancel()
+                runCatching { session.close() }
+            }.join()
+            assertFalse(session.isAlive)
+            session.close()
+        }
+    }
+
+    @Test
+    fun `A channel given up by one folder is offered to the one waiting for it`(): Unit = runBlocking {
+        val removed = AtomicInteger(0)
+        StuckAt("stuck").use { stuck ->
+            val slowAndStuck = object : SftpEventListener {
+                override fun readingEntries(session: ServerSession, remoteHandle: String, localHandle: DirectoryHandle) =
+                    stuck.readingEntries(session, remoteHandle, localHandle)
+
+                override fun removing(session: ServerSession, path: Path, isDirectory: Boolean) {
+                    removed.incrementAndGet()
+                    Thread.sleep(200)
+                }
+            }
+            TestServer(tempDir, events = slowAndStuck, configure = { capChannelsPerSession(2) }).use { server ->
+                server.folder("stuck", files = 1)
+                server.folder("big", files = 50)
+                server.folder("good", files = 2)
+                val session = JschSftpEngine().connectTo(server.port)
+                val leaving = launch(Dispatchers.IO) { session.listDirectory(RemotePath.of("/stuck")) }
+                stuck.await()
+                val deleting = async(Dispatchers.IO) { session.delete(RemotePath.of("/big")) }
+                while (removed.get() < 1) delay(5)
+                val waiting = async(Dispatchers.IO) { session.namesIn("/good") }
+                delay(300) // for the server to refuse it a channel of its own
+
+                leaving.cancel()
+                assertQuick("the folder that waited") { assertEquals(listOf("0.txt", "1.txt"), waiting.await()) }
+                assertTrue(deleting.isActive, "the deletion was over already")
+                session.close()
+                deleting.await()
+            }
+        }
+    }
+
+    @Test
+    fun `Leaving a folder on a server with a single channel leaves it for the next one`(): Unit = runBlocking {
+        StuckAt("stuck").use { stuck ->
+            // As OpenSSH does, it counts a channel until what ran on it ends, a moment after it is closed.
+            TestServer(tempDir, events = stuck, configure = { capChannelsPerSession(1, freesAfterMillis = 300) }).use { server ->
+                server.folder("stuck", files = 1)
+                server.folder("good", files = 2)
+                val session = JschSftpEngine().connectTo(server.port)
+                val leaving = launch(Dispatchers.IO) { session.listDirectory(RemotePath.of("/stuck")) }
+                stuck.await()
+
+                leaving.cancel()
+                assertEquals(listOf("0.txt", "1.txt"), session.namesIn("/good"))
+                session.close()
+            }
         }
     }
 }
