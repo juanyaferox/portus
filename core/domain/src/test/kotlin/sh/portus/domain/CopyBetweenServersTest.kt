@@ -68,7 +68,7 @@ class CopyBetweenServersTest {
         fun file(path: String, bytes: ByteArray) = fs.putFile(RemotePath.of(path), bytes)
         fun folder(path: String) = RemotePath.of(path).let { fs.nodes[it] = FakeSftpSession.dirNode(it) }
         fun contentOf(path: String) = fs.contents[RemotePath.of(path)]
-        fun paths(under: String) = fs.nodes.keys.map { it.value }.filter { it.startsWith("$under/") }.toSet()
+        fun paths(under: String) = fs.nodes.keys.toList().map { it.value }.filter { it.startsWith("$under/") }.toSet()
     }
 
     private class Rig {

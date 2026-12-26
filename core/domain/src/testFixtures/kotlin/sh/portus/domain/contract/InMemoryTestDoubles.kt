@@ -61,6 +61,7 @@ import sh.portus.domain.port.outbound.UploadSource
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 
 class FakeClock(var currentMillis: Long = 1_700_000_000_000L) : ClockPort {
@@ -340,8 +341,9 @@ class InMemoryRandomAccessSink : RandomAccessSink {
 class FakeRemoteFileSystem(
     initialNodes: Map<RemotePath, RemoteNode> = emptyMap(),
 ) {
-    val nodes = LinkedHashMap<RemotePath, RemoteNode>(initialNodes)
-    val contents = LinkedHashMap<RemotePath, ByteArray>()
+    /** Transfers and tests touch them at once: go through a copy (`toList()`), which is taken in one go. */
+    val nodes: MutableMap<RemotePath, RemoteNode> = Collections.synchronizedMap(LinkedHashMap(initialNodes))
+    val contents: MutableMap<RemotePath, ByteArray> = Collections.synchronizedMap(LinkedHashMap())
 
     /** Faults consumed by the next transfers: kill the session after N bytes of the attempt. */
     val transferFaults = ArrayDeque<TransferFault>()
@@ -418,8 +420,8 @@ class FakeSftpSession(
     initialNodes: Map<RemotePath, RemoteNode> = emptyMap(),
     val fs: FakeRemoteFileSystem = FakeRemoteFileSystem(initialNodes),
 ) : SftpSession {
-    val nodes: LinkedHashMap<RemotePath, RemoteNode> get() = fs.nodes
-    val fileContents: LinkedHashMap<RemotePath, ByteArray> get() = fs.contents
+    val nodes: MutableMap<RemotePath, RemoteNode> get() = fs.nodes
+    val fileContents: MutableMap<RemotePath, ByteArray> get() = fs.contents
     var failNextWith: SftpError? = null
 
     /** The link died without a word: requests get no reply (they hang until cancelled). */
@@ -682,7 +684,7 @@ class FakeSftpSession(
         val target = nodes[path] ?: return DomainResult.err(SftpError.NotFound(path))
         if (!target.isNavigableDirectory) return DomainResult.err(SftpError.NotADirectory(path))
         fs.unreadable[path]?.let { return DomainResult.err(it) }
-        val children = nodes.values.filter { it.path != path && it.path.parent() == path }
+        val children = nodes.values.toList().filter { it.path != path && it.path.parent() == path }
         return DomainResult.ok(children)
     }
 
@@ -724,7 +726,7 @@ class FakeSftpSession(
 
     private fun renameNow(from: RemotePath, to: RemotePath, replace: Boolean): DomainResult<Unit, SftpError> {
         val existing = nodes[from] ?: return DomainResult.err(SftpError.NotFound(from))
-        val target = if (fs.ignoresCase) nodes.values.firstOrNull { it.path.value.equals(to.value, ignoreCase = true) } else nodes[to]
+        val target = if (fs.ignoresCase) nodes.values.toList().firstOrNull { it.path.value.equals(to.value, ignoreCase = true) } else nodes[to]
         if (target != null && !(replace && target === existing)) {
             val canReplace = replace && fs.posixRename && !target.isNavigableDirectory && !existing.isNavigableDirectory
             if (!canReplace) return DomainResult.err(SftpError.AlreadyExists(to))
@@ -732,7 +734,7 @@ class FakeSftpSession(
             fileContents.remove(target.path)
         }
         val prefix = from.value + "/"
-        val descendants = nodes.entries.filter { it.key.value.startsWith(prefix) }.toList()
+        val descendants = nodes.entries.toList().filter { it.key.value.startsWith(prefix) }
         nodes.remove(from)
         nodes[to] = renameNode(existing, to)
         fileContents.remove(from)?.let { fileContents[to] = it }
@@ -750,7 +752,7 @@ class FakeSftpSession(
         checkFailure()?.let { return DomainResult.err(it) }
         if (path !in nodes) return DomainResult.err(SftpError.NotFound(path))
         val prefix = path.value + "/"
-        val toRemove = nodes.keys.filter { it == path || (recursive && it.value.startsWith(prefix)) }
+        val toRemove = nodes.keys.toList().filter { it == path || (recursive && it.value.startsWith(prefix)) }
         toRemove.forEach {
             nodes.remove(it)
             fileContents.remove(it)
@@ -801,7 +803,7 @@ class FakeSftpSession(
         nodes[to] = renameNode(existing, to)
         fileContents[from]?.let { fileContents[to] = it.copyOf() }
         val prefix = from.value + "/"
-        val descendants = nodes.entries.filter { it.key.value.startsWith(prefix) }.toList()
+        val descendants = nodes.entries.toList().filter { it.key.value.startsWith(prefix) }
         for ((oldPath, node) in descendants) {
             val newPath = RemotePath.of(to.value + oldPath.value.removePrefix(from.value))
             nodes[newPath] = renameNode(node, newPath)
