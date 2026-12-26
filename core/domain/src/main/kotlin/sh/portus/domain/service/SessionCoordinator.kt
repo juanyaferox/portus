@@ -41,12 +41,9 @@ import sh.portus.domain.port.outbound.HostKeyVerifier
 import sh.portus.domain.port.outbound.HostRepository
 import sh.portus.domain.port.outbound.KnownHostRepository
 import sh.portus.domain.port.outbound.LastSessionStore
-import sh.portus.domain.port.outbound.NoOpServerShortcuts
 import sh.portus.domain.port.outbound.SecretVault
-import sh.portus.domain.port.outbound.ServerShortcuts
 import sh.portus.domain.port.outbound.SftpEngine
 import sh.portus.domain.port.outbound.SftpSession
-import sh.portus.domain.port.outbound.syncServerShortcuts
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -63,7 +60,6 @@ class SessionCoordinator(
     private val clock: ClockPort,
     private val dispatchers: DispatcherProvider,
     private val lastSessionStore: LastSessionStore,
-    private val serverShortcuts: ServerShortcuts = NoOpServerShortcuts,
 ) {
     private val mutex = Mutex()
     private val liveSessions = LinkedHashMap<HostId, SftpSession>()
@@ -183,7 +179,6 @@ class SessionCoordinator(
                 val now = clock.nowEpochMillis()
                 hostRepository.updateLastConnected(profile.id, now)
                 lastSessionStore.update { it.after(profile.id, LastSessionState.OPEN) }
-                syncServerShortcuts(hostRepository, serverShortcuts)
                 val info = ActiveSessionInfo(
                     hostId = profile.id,
                     hostName = profile.name,
@@ -272,16 +267,14 @@ class SessionCoordinator(
         block(live)
     }
 
-    suspend fun recordCurrentPath(hostId: HostId, path: RemotePath) {
+    fun recordCurrentPath(hostId: HostId, path: RemotePath) {
         _sessions.update { map ->
             val current = map[hostId] ?: return@update map
             map + (hostId to current.copy(currentPath = path))
         }
-        lastSessionStore.recordPath(hostId, path)
     }
 
-    suspend fun lastPathOf(hostId: HostId): RemotePath? =
-        _sessions.value[hostId]?.currentPath ?: lastSessionStore.lastPathOf(hostId)
+    suspend fun lastPathOf(hostId: HostId): RemotePath? = lastSessionStore.lastPathOf(hostId)
 
     suspend fun disconnect(hostId: HostId) = withContext(dispatchers.io) {
         _explicitDisconnects.tryEmit(hostId)

@@ -15,9 +15,7 @@ import sh.portus.app.di.APP_SCOPE
 import sh.portus.app.di.portusAppModules
 import sh.portus.domain.model.AccentColor
 import sh.portus.domain.port.inbound.ManagePreferencesUseCase
-import sh.portus.domain.port.outbound.HostRepository
-import sh.portus.domain.port.outbound.ServerShortcuts
-import sh.portus.domain.port.outbound.syncServerShortcuts
+import sh.portus.domain.service.ServerShortcutsService
 
 class PortusApplication : Application() {
     private var startedActivities = 0
@@ -37,11 +35,8 @@ class PortusApplication : Application() {
         val appScope: CoroutineScope = get(APP_SCOPE)
         val preferences: ManagePreferencesUseCase = get()
         val launcherIcons: LauncherIconSwitcher = get()
-        val hostRepository: HostRepository = get()
-        val serverShortcuts: ServerShortcuts = get()
-        appScope.launch {
-            syncServerShortcuts(hostRepository, serverShortcuts)
-        }
+        val shortcuts: ServerShortcutsService = get()
+        appScope.launch { shortcuts.keepUpToDate() }
         appScope.launch {
             preferences.observePreferences()
                 .map { it.accentColor }
@@ -61,12 +56,7 @@ class PortusApplication : Application() {
                     bridge.setAppInForeground(startedActivities > 0)
                     if (startedActivities == 0 && !activity.isChangingConfigurations) {
                         val accent = chosenAccent ?: return
-                        appScope.launch {
-                            // Disabling the old launcher alias drops its dynamic shortcuts; republish on the new one.
-                            if (launcherIcons.show(accent)) {
-                                syncServerShortcuts(hostRepository, serverShortcuts)
-                            }
-                        }
+                        appScope.launch { if (launcherIcons.show(accent)) shortcuts.publishAgain() }
                     }
                 }
 

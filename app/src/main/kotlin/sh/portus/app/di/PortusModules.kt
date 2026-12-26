@@ -54,6 +54,7 @@ import sh.portus.domain.service.ManagePreferencesService
 import sh.portus.domain.service.ManageSessionsService
 import sh.portus.domain.service.MutateRemoteNodeService
 import sh.portus.domain.service.PreviewRemoteFileService
+import sh.portus.domain.service.ServerShortcutsService
 import sh.portus.domain.service.SessionCoordinator
 import sh.portus.domain.service.ThumbnailService
 import sh.portus.domain.service.TransferRemoteFileService
@@ -157,9 +158,9 @@ val domainModule: Module = module {
             clock = get(),
             dispatchers = get(),
             lastSessionStore = get(),
-            serverShortcuts = get(),
         )
     }
+    single { ServerShortcutsService(get(), get(), get(), get()) }
 
     single<ManageHostsUseCase> {
         ManageHostsService(
@@ -168,8 +169,6 @@ val domainModule: Module = module {
             secretVault = get(),
             sessionCoordinator = get(),
             idGenerator = get(),
-            serverShortcuts = get(),
-            lastSessionStore = get(),
         )
     }
     single<ManageSessionsUseCase> { ManageSessionsService(get()) }

@@ -5,22 +5,20 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.RectF
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import sh.portus.domain.model.HostId
-import sh.portus.domain.port.outbound.ServerShortcutEntry
+import sh.portus.domain.model.HostProfile
 import sh.portus.domain.port.outbound.ServerShortcuts
 
 /**
- * Publishes dynamic launcher shortcuts via [ShortcutManagerCompat], bound to whichever launcher
- * activity-alias is currently enabled. Each shortcut carries a small Instrument-styled server tile
- * with the server's LED colour.
+ * The shortcuts belong to a launcher activity: the alias of the app icon enabled now, which
+ * [launcherActivity] tells.
  */
 class AndroidServerShortcuts(
     private val context: Context,
@@ -28,110 +26,62 @@ class AndroidServerShortcuts(
     private val launchIntent: (HostId) -> Intent,
 ) : ServerShortcuts {
 
-    override suspend fun publish(shortcuts: List<ServerShortcutEntry>) = withContext(Dispatchers.IO) {
-        val reportedMax = ShortcutManagerCompat.getMaxShortcutCountPerActivity(context)
-        val limit = if (reportedMax > 0) minOf(ServerShortcuts.MAX_SHORTCUTS, reportedMax) else ServerShortcuts.MAX_SHORTCUTS
-        val activity = launcherActivity()
-        val infos = shortcuts.take(limit).mapIndexed { rank, entry ->
-            ShortcutInfoCompat.Builder(context, shortcutId(entry.hostId))
-                .setShortLabel(entry.name)
-                .setLongLabel(entry.name)
-                .setActivity(activity)
-                .setRank(rank)
-                .setIntent(launchIntent(entry.hostId))
-                .setIcon(buildServerTileIcon(entry.accentColorKey))
-                .build()
-        }
-        runCatching { ShortcutManagerCompat.setDynamicShortcuts(context, infos) }
-        val pinnedIds = runCatching {
-            ShortcutManagerCompat.getShortcuts(context, ShortcutManagerCompat.FLAG_MATCH_PINNED)
-                .map { it.id }
-                .toSet()
-        }.getOrDefault(emptySet())
-        val pinnedToRefresh = infos.filter { it.id in pinnedIds }
-        if (pinnedToRefresh.isNotEmpty()) {
-            runCatching { ShortcutManagerCompat.updateShortcuts(context, pinnedToRefresh) }
-        }
-        Unit
-    }
-
-    override suspend fun disableDeleted(hostId: HostId) = withContext(Dispatchers.IO) {
+    override suspend fun publish(servers: List<HostProfile>): Unit = withContext(Dispatchers.IO) {
+        // A launcher may refuse (too many changes from the background): the next publish tries again.
         runCatching {
-            ShortcutManagerCompat.disableShortcuts(
-                context,
-                listOf(shortcutId(hostId)),
-                DISABLED_DELETED_MESSAGE,
-            )
+            val room = minOf(MAX_OFFERED, ShortcutManagerCompat.getMaxShortcutCountPerActivity(context))
+            val used = servers.filter { it.lastConnectedAtEpochMillis != null }
+            ShortcutManagerCompat.setDynamicShortcuts(context, used.take(room).mapIndexed { rank, it -> it.toShortcut(rank) })
+
+            val pinned = ShortcutManagerCompat.getShortcuts(context, ShortcutManagerCompat.FLAG_MATCH_PINNED).map { it.id }
+            ShortcutManagerCompat.updateShortcuts(context, servers.filter { shortcutId(it.id) in pinned }.map { it.toShortcut() })
+            val deleted = pinned - servers.map { shortcutId(it.id) }.toSet()
+            ShortcutManagerCompat.disableShortcuts(context, deleted, "Este servidor ya no está guardado")
         }
-        Unit
     }
 
-    private fun buildServerTileIcon(accentColorKey: String): IconCompat =
-        IconCompat.createWithAdaptiveBitmap(renderServerTileBitmap(accentColorKey))
+    private fun HostProfile.toShortcut(rank: Int = 0): ShortcutInfoCompat =
+        ShortcutInfoCompat.Builder(context, shortcutId(id))
+            .setShortLabel(name)
+            .setActivity(launcherActivity())
+            .setRank(rank)
+            .setIntent(launchIntent(id))
+            .setIcon(IconCompat.createWithAdaptiveBitmap(serverTile(accentColorKey)))
+            .build()
 
-    internal fun renderServerTileBitmap(accentColorKey: String): Bitmap {
-        val size = 108
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
+    /** A small server like the ones of the app: its slots and its LED, inside the safe zone of an adaptive icon. */
+    internal fun serverTile(accentColorKey: String): Bitmap {
+        // Drawn on a 108-unit grid, at the density the launcher shows it.
+        val side = (108 * context.resources.displayMetrics.density).roundToInt()
+        val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap).apply { scale(side / 108f, side / 108f) }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        fun paint(color: Int) = paint.apply { this.color = color }
 
-        // Carbon instrument backdrop + subtle 6-unit dot grid matching the launcher icon.
-        paint.color = COLOR_CANVAS
-        canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), paint)
-
-        paint.color = COLOR_GRID
-        var y = 3f
-        while (y < size) {
-            var x = 3f
-            while (x < size) {
-                canvas.drawCircle(x, y, 0.75f, paint)
-                x += 6f
-            }
-            y += 6f
-        }
-
-        // Centered hardware server tile inside the adaptive safe zone (72x72 centered in 108x108).
-        val tile = RectF(26f, 34f, 82f, 74f)
-        paint.style = Paint.Style.FILL
-        paint.color = COLOR_SURFACE
-        canvas.drawRoundRect(tile, 8f, 8f, paint)
-
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 2f
-        paint.color = COLOR_BORDER
-        canvas.drawRoundRect(tile, 8f, 8f, paint)
-
-        // Two subtle rack-bay lines on the left side of the tile.
-        paint.style = Paint.Style.FILL
-        paint.color = COLOR_SLOT
-        canvas.drawRoundRect(RectF(35f, 47f, 60f, 51f), 2f, 2f, paint)
-        canvas.drawRoundRect(RectF(35f, 57f, 53f, 61f), 2f, 2f, paint)
-
-        // Server LED indicator in its chosen colour.
-        paint.color = ledColorFor(accentColorKey)
-        canvas.drawCircle(70f, 54f, 5.5f, paint)
-
+        canvas.drawColor(BACKDROP)
+        for (row in 0 until 18) for (column in 0 until 18) canvas.drawCircle(3f + column * 6f, 3f + row * 6f, 0.75f, paint(GRID))
+        canvas.drawRoundRect(26f, 36f, 82f, 72f, 9f, 9f, paint(TILE))
+        canvas.drawRoundRect(35f, 47f, 60f, 51f, 2f, 2f, paint(SLOT))
+        canvas.drawRoundRect(35f, 57f, 53f, 61f, 2f, 2f, paint(SLOT))
+        canvas.drawCircle(70f, 54f, 5.5f, paint(ledOf(accentColorKey)))
         return bitmap
     }
 
     companion object {
-        const val DISABLED_DELETED_MESSAGE: String = "Este servidor ya no está guardado"
+        /** What a launcher shows of them. */
+        private const val MAX_OFFERED = 4
 
-        fun shortcutId(hostId: HostId): String = "host:${hostId.value}"
+        internal fun shortcutId(hostId: HostId): String = "host:${hostId.value}"
 
-        private val COLOR_CANVAS = Color.parseColor("#0B0B0A")
-        private val COLOR_GRID = Color.parseColor("#34342F")
-        private val COLOR_SURFACE = Color.parseColor("#161614")
-        private val COLOR_BORDER = Color.parseColor("#3A3A35")
-        private val COLOR_SLOT = Color.parseColor("#88877F")
-        private val COLOR_LED_EMERALD = Color.parseColor("#D4FF3A")
-        private val COLOR_LED_SKY = Color.parseColor("#85E3D0")
-        private val COLOR_LED_AMBER = Color.parseColor("#FFB020")
+        private const val BACKDROP = 0xFF0B0B0A.toInt()
+        private const val GRID = 0xFF34342F.toInt()
+        private const val TILE = 0xFF262622.toInt()
+        private const val SLOT = 0xFF88877F.toInt()
 
-        private fun ledColorFor(accentColorKey: String): Int = when (accentColorKey) {
-            "sky" -> COLOR_LED_SKY
-            "amber" -> COLOR_LED_AMBER
-            else -> COLOR_LED_EMERALD
-        }
+        private fun ledOf(accentColorKey: String): Int = when (accentColorKey) {
+            "sky" -> 0xFF85E3D0
+            "amber" -> 0xFFFFB020
+            else -> 0xFFD4FF3A
+        }.toInt()
     }
 }

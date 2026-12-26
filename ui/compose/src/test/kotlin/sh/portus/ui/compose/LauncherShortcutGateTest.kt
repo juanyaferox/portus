@@ -7,8 +7,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import kotlinx.coroutines.flow.MutableSharedFlow
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -23,50 +21,27 @@ class LauncherShortcutGateTest {
     val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun shortcutWaitsBehindAppLockAndFiresOnceUnlocked() {
-        var preferencesLoaded by mutableStateOf(false)
-        var isLocked by mutableStateOf(false)
-        val incoming = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    fun aServerAskedForFromTheIconWaitsBehindTheLockAndOpensOnce() {
+        var unlocked by mutableStateOf(false)
+        val requests = MutableSharedFlow<String>(extraBufferCapacity = 4)
         val opened = mutableListOf<String>()
-        lateinit var gate: ServerShortcutGate
-
-        compose.setContent {
-            gate = rememberServerShortcutGate(
-                initialShortcutHostId = "h2",
-                incomingHostShortcuts = incoming,
-                preferencesLoaded = preferencesLoaded,
-                isLocked = isLocked,
-                onOpenShortcut = { opened += it },
-            )
-        }
+        compose.setContent { ServerShortcutsEffect(requests, canOpen = unlocked) { opened += it } }
         compose.waitForIdle()
 
-        // Before preferences load, shortcut waits and claims the start so last-session does not fight.
-        assertTrue(opened.isEmpty())
-        assertTrue(gate.consumeForStart())
+        requests.tryEmit("nas")
+        compose.waitForIdle()
+        assertEquals(emptyList<String>(), opened)
+        unlocked = true
+        compose.waitForIdle()
+        assertEquals(listOf("nas"), opened)
 
-        // Preferences load with app lock enabled: shortcut still waits.
-        preferencesLoaded = true
-        isLocked = true
+        unlocked = false
         compose.waitForIdle()
-        assertTrue(opened.isEmpty())
-
-        // Once unlocked, shortcut fires exactly once.
-        isLocked = false
+        unlocked = true
         compose.waitForIdle()
-        assertEquals(listOf("h2"), opened)
-        assertFalse(gate.consumeForStart())
-
-        // A new shortcut while locked waits until unlocked again.
-        isLocked = true
+        assertEquals("unlocking again does not open it again", listOf("nas"), opened)
+        requests.tryEmit("nas")
         compose.waitForIdle()
-        incoming.tryEmit("h3")
-        compose.waitForIdle()
-        assertEquals(listOf("h2"), opened)
-        assertTrue(gate.consumeForStart())
-
-        isLocked = false
-        compose.waitForIdle()
-        assertEquals(listOf("h2", "h3"), opened)
+        assertEquals(listOf("nas", "nas"), opened)
     }
 }

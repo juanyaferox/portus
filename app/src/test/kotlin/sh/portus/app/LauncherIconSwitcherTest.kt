@@ -16,8 +16,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import sh.portus.adapter.local.files.AndroidServerShortcuts
 import sh.portus.domain.model.AccentColor
+import sh.portus.domain.model.AuthMethod
+import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostId
-import sh.portus.domain.port.outbound.ServerShortcutEntry
+import sh.portus.domain.model.HostProfile
 
 /** Plain [Application]: the switcher needs no Koin graph, and PortusApplication would start one per test. */
 @RunWith(RobolectricTestRunner::class)
@@ -64,14 +66,23 @@ class LauncherIconSwitcherTest {
             launcherActivity = { switcher.enabledAlias() },
             launchIntent = { id -> MainActivity.openHostIntent(context, id) },
         )
-        val entries = listOf(ServerShortcutEntry(HostId("h1"), "NAS", "emerald"))
-        shortcuts.publish(entries)
+        val servers = listOf(
+            HostProfile(
+                id = HostId("h1"),
+                name = "NAS",
+                address = HostAddress("192.0.2.1", 22),
+                username = "demo",
+                authMethod = AuthMethod.Password("secret"),
+                lastConnectedAtEpochMillis = 1L,
+            ),
+        )
+        shortcuts.publish(servers)
 
         val manager = context.getSystemService(ShortcutManager::class.java)
         assertEquals(switcher.aliasOf(AccentColor.EMERALD), manager.dynamicShortcuts.single().activity)
 
         assertTrue(switcher.show(AccentColor.AMBER))
-        shortcuts.publish(entries)
+        shortcuts.publish(servers)
         assertEquals(switcher.aliasOf(AccentColor.AMBER), manager.dynamicShortcuts.single().activity)
     }
 

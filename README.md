@@ -13,7 +13,8 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
 
 ## Alcance MVP (Fases 1 y 2)
 
-* **Gestión de servidores SFTP orientada a VPN:** Alta/edición de perfiles (Host/IP, Puerto, Usuario Linux y contraseña Linux — con opción plegable de clave SSH), bookmarks de rutas rápidas, accesos directos en el icono de la app a los últimos 4 servidores usados (que abren su última carpeta tras desbloquear) y cifrado silencioso en reposo mediante **Android Keystore (AES-256-GCM)**.
+* **Gestión de servidores SFTP orientada a VPN:** Alta/edición de perfiles (Host/IP, Puerto, Usuario Linux y contraseña Linux — con opción plegable de clave SSH), bookmarks de rutas rápidas y cifrado silencioso en reposo mediante **Android Keystore (AES-256-GCM)**.
+* **Accesos directos en el icono:** manteniéndolo pulsado aparecen los últimos cuatro servidores usados; cada uno abre su última carpeta, después de desbloquear si el bloqueo está puesto.
 * **Seguridad SSH TOFU:** Verificación de huella `SHA-256` en la primera conexión y alerta explícita si la clave del servidor cambia, con gestión/revocación en Ajustes.
 * **Explorador en lista o cuadrícula:**
   * **Lista** por defecto, o cuadrícula de **2 a 6** columnas (desde Ajustes, barra rápida y gesto *pinch-to-zoom*).

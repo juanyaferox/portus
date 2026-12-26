@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
-import android.graphics.Color
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -17,8 +16,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import sh.portus.domain.model.AuthMethod
+import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostId
-import sh.portus.domain.port.outbound.ServerShortcutEntry
+import sh.portus.domain.model.HostProfile
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -28,83 +29,62 @@ class AndroidServerShortcutsTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val shortcutManager: ShortcutManager = context.getSystemService(ShortcutManager::class.java)
 
-    private fun testIntent(hostId: HostId): Intent =
-        Intent("sh.portus.action.OPEN_HOST")
-            .setPackage(context.packageName)
-            .putExtra("host_id", hostId.value)
+    private var alias = ComponentName(context.packageName, "sh.portus.app.LauncherEmerald")
+    private val shortcuts = AndroidServerShortcuts(context, { alias }, ::intentTo)
+
+    private fun intentTo(id: HostId): Intent = Intent("open").setPackage(context.packageName).putExtra("host", id.value)
+
+    private fun server(id: String, used: Boolean = true, led: String = "emerald") = HostProfile(
+        id = HostId(id),
+        name = "server $id",
+        address = HostAddress("192.0.2.1", 22),
+        username = "demo",
+        authMethod = AuthMethod.Password("secret"),
+        accentColorKey = led,
+        lastConnectedAtEpochMillis = 1L.takeIf { used },
+    )
+
+    private fun offered() = shortcutManager.dynamicShortcuts.sortedBy { it.rank }
 
     @Test
-    fun publishesUpToFourDynamicShortcutsInOrderForCurrentLauncherAlias() = runTest {
-        var activeAlias = ComponentName(context.packageName, "sh.portus.app.LauncherEmerald")
-        val adapter = AndroidServerShortcuts(
-            context = context,
-            launcherActivity = { activeAlias },
-            launchIntent = ::testIntent,
-        )
+    fun offersTheFourLastUsedForTheIconEnabledNow() = runTest {
+        val servers = listOf("5", "4", "3", "2", "1").map { server(it) }
+        shortcuts.publish(servers)
+        assertEquals(listOf("server 5", "server 4", "server 3", "server 2"), offered().map { it.shortLabel.toString() })
+        assertEquals("5", offered().first().intent?.getStringExtra("host"))
+        assertTrue(offered().all { it.activity == alias })
 
-        val entries = listOf(
-            ServerShortcutEntry(HostId("h5"), "Epsilon", "sky"),
-            ServerShortcutEntry(HostId("h4"), "Delta", "emerald"),
-            ServerShortcutEntry(HostId("h3"), "Gamma", "amber"),
-            ServerShortcutEntry(HostId("h2"), "Beta", "sky"),
-            ServerShortcutEntry(HostId("h1"), "Alpha", "emerald"),
-        )
-        adapter.publish(entries)
-
-        val published = shortcutManager.dynamicShortcuts.sortedBy { it.rank }
-        assertEquals(4, published.size)
-        assertEquals(listOf("Epsilon", "Delta", "Gamma", "Beta"), published.map { it.shortLabel.toString() })
-        assertEquals(listOf("h5", "h4", "h3", "h2"), published.map { it.intent?.getStringExtra("host_id") })
-        assertTrue(published.all { it.activity == activeAlias })
-
-        // Switching the launcher icon alias and republishing binds shortcuts to the new alias.
-        activeAlias = ComponentName(context.packageName, "sh.portus.app.LauncherCyan")
-        adapter.publish(entries)
-        val afterSwitch = shortcutManager.dynamicShortcuts.sortedBy { it.rank }
-        assertEquals(4, afterSwitch.size)
-        assertTrue(afterSwitch.all { it.activity == activeAlias })
+        alias = ComponentName(context.packageName, "sh.portus.app.LauncherCyan")
+        shortcuts.publish(servers)
+        assertTrue(offered().size == 4 && offered().all { it.activity == alias })
     }
 
     @Test
-    fun serverTileIconPaintsHostLedColourOnInstrumentCanvas() {
-        val alias = ComponentName(context.packageName, "sh.portus.app.LauncherEmerald")
-        val adapter = AndroidServerShortcuts(context, { alias }, ::testIntent)
-
-        val emeraldBmp = adapter.renderServerTileBitmap("emerald")
-        val skyBmp = adapter.renderServerTileBitmap("sky")
-        val amberBmp = adapter.renderServerTileBitmap("amber")
-
-        assertEquals(Color.parseColor("#D4FF3A"), emeraldBmp.getPixel(70, 54))
-        assertEquals(Color.parseColor("#85E3D0"), skyBmp.getPixel(70, 54))
-        assertEquals(Color.parseColor("#FFB020"), amberBmp.getPixel(70, 54))
-        assertEquals(Color.parseColor("#0B0B0A"), emeraldBmp.getPixel(0, 0))
+    fun aServerNeverConnectedToIsNotOffered() = runTest {
+        shortcuts.publish(listOf(server("1"), server("2", used = false)))
+        assertEquals(listOf("server 1"), offered().map { it.shortLabel.toString() })
     }
 
     @Test
-    fun disablingDeletedHostMovesPinnedShortcutOutOfActiveSet() = runTest {
-        val alias = ComponentName(context.packageName, "sh.portus.app.LauncherEmerald")
-        val adapter = AndroidServerShortcuts(
-            context = context,
-            launcherActivity = { alias },
-            launchIntent = ::testIntent,
-        )
-        val id = AndroidServerShortcuts.shortcutId(HostId("h9"))
+    fun theShortcutPinnedForADeletedServerStopsWorking() = runTest {
         Shadows.shadowOf(shortcutManager).setIsRequestPinShortcutSupported(true)
-        val pinned = ShortcutInfo.Builder(context, id)
-            .setShortLabel("Viejo")
-            .setActivity(alias)
-            .setIntent(testIntent(HostId("h9")))
-            .build()
-        assertTrue(shortcutManager.requestPinShortcut(pinned, null))
-
-        adapter.disableDeleted(HostId("h9"))
-
-        // Android / ShadowShortcutManager rejects re-pinning a shortcut that has been disabled.
-        val rejected = runCatching { shortcutManager.requestPinShortcut(pinned, null) }.exceptionOrNull()
-        assertTrue(
-            "Expected IllegalArgumentException for disabled shortcut, got $rejected",
-            rejected is IllegalArgumentException && rejected.message?.contains("disabled") == true,
+        fun pin(id: String) = shortcutManager.requestPinShortcut(
+            ShortcutInfo.Builder(context, AndroidServerShortcuts.shortcutId(HostId(id)))
+                .setShortLabel(id).setActivity(alias).setIntent(intentTo(HostId(id))).build(),
+            null,
         )
-        assertTrue(AndroidServerShortcuts.DISABLED_DELETED_MESSAGE.isNotBlank())
+        pin("kept")
+        pin("gone")
+        shortcuts.publish(listOf(server("kept", used = false)))
+
+        // Android refuses to pin again a shortcut that was disabled.
+        assertTrue(runCatching { pin("gone") }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(pin("kept"))
+    }
+
+    @Test
+    fun theTileCarriesTheLedOfItsServer() {
+        fun ledOf(key: String) = shortcuts.serverTile(key).let { it.getPixel(it.width * 70 / 108, it.height / 2) }
+        assertEquals(listOf(0xFFD4FF3A, 0xFF85E3D0, 0xFFFFB020).map { it.toInt() }, listOf("emerald", "sky", "amber").map(::ledOf))
     }
 }

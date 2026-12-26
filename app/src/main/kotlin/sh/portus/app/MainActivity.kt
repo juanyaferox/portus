@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -41,9 +42,9 @@ class MainActivity : FragmentActivity(), PlatformActions {
     private val incomingShares = Channel<List<String>>(Channel.BUFFERED)
     private val incomingSharesFlow = incomingShares.receiveAsFlow()
 
-    /** Dynamic/pinned launcher shortcut selections delivered after launch (onNewIntent). */
-    private val incomingHostShortcuts = Channel<String>(Channel.BUFFERED)
-    private val incomingHostShortcutsFlow = incomingHostShortcuts.receiveAsFlow()
+    /** Servers asked for from the app icon, waiting for the UI to connect to them. */
+    private val serverShortcuts = Channel<String>(Channel.BUFFERED)
+    private val serverShortcutsFlow = serverShortcuts.receiveAsFlow()
 
     private lateinit var authenticator: BiometricDeviceAuthenticator
 
@@ -51,11 +52,9 @@ class MainActivity : FragmentActivity(), PlatformActions {
         super.onCreate(savedInstanceState)
         authenticator = BiometricDeviceAuthenticator(this)
         requestNotificationPermissionIfNeeded()
-        val initialShortcutHostId = if (savedInstanceState == null) {
+        if (savedInstanceState == null) {
             handleShareIntent(intent)
-            extractShortcutHostId(intent)
-        } else {
-            null
+            handleShortcutIntent(intent)
         }
 
         enableEdgeToEdge(
@@ -68,8 +67,7 @@ class MainActivity : FragmentActivity(), PlatformActions {
                 platform = this,
                 deviceAuthenticator = authenticator,
                 incomingShares = incomingSharesFlow,
-                initialShortcutHostId = initialShortcutHostId,
-                incomingHostShortcuts = incomingHostShortcutsFlow,
+                serverShortcuts = serverShortcutsFlow,
                 appVersion = version,
                 onDarkThemeChanged = { isDark ->
                     val style = if (isDark) {
@@ -87,12 +85,11 @@ class MainActivity : FragmentActivity(), PlatformActions {
         super.onNewIntent(intent)
         setIntent(intent)
         handleShareIntent(intent)
-        extractShortcutHostId(intent)?.let { incomingHostShortcuts.trySend(it) }
+        handleShortcutIntent(intent)
     }
 
-    private fun extractShortcutHostId(intent: Intent?): String? {
-        if (intent?.action != ACTION_OPEN_HOST) return null
-        return intent.getStringExtra(EXTRA_HOST_ID)?.takeIf { it.isNotBlank() }
+    private fun handleShortcutIntent(intent: Intent) {
+        if (intent.action == ACTION_OPEN_HOST) intent.getStringExtra(EXTRA_HOST_ID)?.let { serverShortcuts.trySend(it) }
     }
 
     private fun handleShareIntent(intent: Intent?) {
@@ -186,14 +183,13 @@ class MainActivity : FragmentActivity(), PlatformActions {
     }
 
     companion object {
-        const val ACTION_OPEN_HOST: String = "sh.portus.action.OPEN_HOST"
-        const val EXTRA_HOST_ID: String = "sh.portus.extra.HOST_ID"
+        private const val ACTION_OPEN_HOST = "sh.portus.action.OPEN_HOST"
+        private const val EXTRA_HOST_ID = "sh.portus.extra.HOST_ID"
 
-        fun openHostIntent(context: android.content.Context, hostId: HostId): Intent =
-            Intent(context, MainActivity::class.java).apply {
-                action = ACTION_OPEN_HOST
-                putExtra(EXTRA_HOST_ID, hostId.value)
-                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            }
+        fun openHostIntent(context: Context, hostId: HostId): Intent =
+            Intent(context, MainActivity::class.java)
+                .setAction(ACTION_OPEN_HOST)
+                .putExtra(EXTRA_HOST_ID, hostId.value)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
 }

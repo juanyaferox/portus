@@ -8,8 +8,6 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import sh.portus.domain.contract.FakeBookmarkRepository
 import sh.portus.domain.contract.FakeClock
@@ -17,7 +15,6 @@ import sh.portus.domain.contract.FakeHostRepository
 import sh.portus.domain.contract.FakeKnownHostRepository
 import sh.portus.domain.contract.FakeLastSessionStore
 import sh.portus.domain.contract.FakeSecretVault
-import sh.portus.domain.contract.FakeServerShortcuts
 import sh.portus.domain.contract.FakeSftpEngine
 import sh.portus.domain.contract.FakeSftpSession
 import sh.portus.domain.contract.SequentialIdGenerator
@@ -29,7 +26,6 @@ import sh.portus.domain.model.LastSessionState
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.SaveHostRequest
-import sh.portus.domain.service.BrowseRemoteService
 import sh.portus.domain.service.ManageHostsService
 import sh.portus.domain.service.ManageSessionsService
 import sh.portus.domain.service.SessionCoordinator
@@ -43,7 +39,7 @@ import sh.portus.presentation.hosts.HostsStore
 class LauncherShortcutsPresentationTest {
 
     @Test
-    fun `Shortcut connects to host last folder, wins over last session, and deleted host reports missing`() = runTest {
+    fun `a server asked for from the app icon opens its last folder, whatever the last session was`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
         val clock = FakeClock(1_000L)
@@ -52,7 +48,6 @@ class LauncherShortcutsPresentationTest {
         val knownHosts = FakeKnownHostRepository()
         val vault = FakeSecretVault()
         val lastSession = FakeLastSessionStore()
-        val shortcuts = FakeServerShortcuts()
         val engine = FakeSftpEngine(
             expectedPassword = "pw",
             sessionFactory = {
@@ -73,7 +68,6 @@ class LauncherShortcutsPresentationTest {
             clock = clock,
             dispatchers = TestDispatcherProvider(dispatcher),
             lastSessionStore = lastSession,
-            serverShortcuts = shortcuts,
         )
         val manageHosts = ManageHostsService(
             hostRepository = hosts,
@@ -81,11 +75,8 @@ class LauncherShortcutsPresentationTest {
             secretVault = vault,
             sessionCoordinator = coordinator,
             idGenerator = SequentialIdGenerator("h"),
-            serverShortcuts = shortcuts,
-            lastSessionStore = lastSession,
         )
         val manageSessions = ManageSessionsService(coordinator)
-        val browse = BrowseRemoteService(coordinator)
 
         val h1 = (manageHosts.saveHost(
             SaveHostRequest(name = "Primero", host = "192.0.2.1", username = "demo", auth = AuthInput.Password("pw")),
@@ -105,20 +96,14 @@ class LauncherShortcutsPresentationTest {
         scope.launch { store.effects.collect { effects += it } }
         scope.advanceUntilIdle()
 
-        // Launch via shortcut for h2: last-session auto-resume of h1 must not run.
-        store.dispatch(HostsIntent.AppEnteredForShortcut)
+        // The last session comes back as in any launch, but the explorer opens on the one asked for.
+        store.dispatch(HostsIntent.AppEntered)
         store.dispatch(HostsIntent.OpenFromShortcut(h2.value))
         scope.advanceUntilIdle()
 
-        assertFalse(manageSessions.observeSessions().value.containsKey(h1), "Last session h1 must not auto-resume")
         assertEquals(RemotePath.of("/srv/logs"), manageSessions.observeSessions().value[h2]?.currentPath)
-        assertTrue(effects.contains(HostsEffect.NavigateToBrowser(h2.value)))
+        assertEquals(listOf<HostsEffect>(HostsEffect.NavigateToBrowser(h2.value)), effects)
 
-        // Visiting another folder updates the remembered path for the next cold start.
-        assertTrue(browse.listDirectory(h2, RemotePath.of("/srv")).isSuccess)
-        assertEquals(RemotePath.of("/srv"), manageSessions.lastPathOf(h2))
-
-        // Stale pinned shortcut for a deleted host reports HOST_MISSING.
         effects.clear()
         store.dispatch(HostsIntent.OpenFromShortcut("deleted-host"))
         scope.advanceUntilIdle()

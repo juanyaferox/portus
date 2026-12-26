@@ -31,16 +31,18 @@ class DataStoreLastSessionStore(
     }
 
     override suspend fun lastPathOf(hostId: HostId): RemotePath? {
-        val raw = dataStore.data.first()[pathKey(hostId)]?.takeIf { it.isNotBlank() } ?: return null
-        return runCatching { RemotePath.of(raw) }.getOrNull()
+        return dataStore.data.first()[pathKey(hostId)]?.let(RemotePath::of)
     }
 
     override suspend fun recordPath(hostId: HostId, path: RemotePath) {
         dataStore.edit { mutable -> mutable[pathKey(hostId)] = path.value }
     }
 
-    override suspend fun clearPath(hostId: HostId) {
-        dataStore.edit { mutable -> mutable.remove(pathKey(hostId)) }
+    override suspend fun keepPathsOf(saved: Set<HostId>) {
+        val keep = saved.map(::pathKey).toSet()
+        dataStore.edit { mutable ->
+            mutable.asMap().keys.filter { it.name.startsWith(PATH_PREFIX) && it !in keep }.forEach { mutable.remove(it) }
+        }
     }
 
     private fun Preferences.toLastSession(): LastSession? {
@@ -62,6 +64,7 @@ class DataStoreLastSessionStore(
     private companion object {
         val KEY_HOST_ID = stringPreferencesKey("host_id")
         val KEY_STATE = stringPreferencesKey("state")
-        fun pathKey(hostId: HostId) = stringPreferencesKey("last_path_${hostId.value}")
+        const val PATH_PREFIX = "last_path_"
+        fun pathKey(hostId: HostId) = stringPreferencesKey(PATH_PREFIX + hostId.value)
     }
 }

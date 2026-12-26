@@ -50,8 +50,6 @@ import sh.portus.domain.port.outbound.PreferencesRepository
 import sh.portus.domain.port.outbound.RandomAccessSink
 import sh.portus.domain.port.outbound.SecretVault
 import sh.portus.domain.port.outbound.ServerCopyResult
-import sh.portus.domain.port.outbound.ServerShortcutEntry
-import sh.portus.domain.port.outbound.ServerShortcuts
 import sh.portus.domain.port.outbound.ServerShellOps
 import sh.portus.domain.port.outbound.SftpEngine
 import sh.portus.domain.port.outbound.SftpSession
@@ -163,22 +161,8 @@ class FakeLastSessionStore(initial: LastSession? = null) : LastSessionStore {
     override suspend fun recordPath(hostId: HostId, path: RemotePath) {
         paths[hostId] = path
     }
-    override suspend fun clearPath(hostId: HostId) {
-        paths.remove(hostId)
-    }
-}
-
-class FakeServerShortcuts : ServerShortcuts {
-    val publishedHistory = mutableListOf<List<ServerShortcutEntry>>()
-    val current: List<ServerShortcutEntry> get() = publishedHistory.lastOrNull().orEmpty()
-    val disabledDeleted = mutableListOf<HostId>()
-
-    override suspend fun publish(shortcuts: List<ServerShortcutEntry>) {
-        publishedHistory += shortcuts.toList()
-    }
-
-    override suspend fun disableDeleted(hostId: HostId) {
-        disabledDeleted += hostId
+    override suspend fun keepPathsOf(saved: Set<HostId>) {
+        paths.keys.retainAll(saved)
     }
 }
 
