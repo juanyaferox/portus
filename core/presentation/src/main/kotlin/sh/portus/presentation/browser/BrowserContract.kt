@@ -8,6 +8,7 @@ import sh.portus.presentation.common.SortLabel
 import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.transfers.ConflictChoice
 import sh.portus.presentation.transfers.NameConflictUi
+import sh.portus.presentation.viewer.ViewerPhoto
 
 data class SessionTabUi(
     val hostId: String,
@@ -330,6 +331,8 @@ sealed interface ViewerRequest {
         override val remotePath: String,
         override val fileName: String,
         override val sizeBytes: Long,
+        /** The images of the folder as it is sorted and filtered, this one included. */
+        val photos: List<ViewerPhoto>,
     ) : ViewerRequest
 
     data class Pdf(

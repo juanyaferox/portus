@@ -168,6 +168,37 @@ class ScreensRenderTest {
     }
 
     @Test
+    fun theListingFollowsThePhotoTheViewerShowsOnTop() {
+        var columns by mutableStateOf(1)
+        var viewed by mutableStateOf<String?>(null)
+        val photo = sampleBrowser(columns = 1).items.first { it.fullName == "photo.jpg" }
+        val photos = List(60) { photo.copy(path = "/srv/f$it.jpg", fullName = "f$it.jpg", displayName = "f$it.jpg") }
+        render("browser-viewed-photo") {
+            BrowserScreen(
+                state = sampleBrowser(columns).copy(items = photos, totalCount = photos.size),
+                transfers = TransfersState(),
+                onIntent = {},
+                onTransfersIntent = {},
+                onGoToHosts = {},
+                viewedPath = viewed,
+            )
+        }
+        fun settle() = repeat(3) {
+            compose.mainClock.advanceTimeBy(500)
+            compose.waitForIdle()
+        }
+        for (layout in listOf(1, 3)) {
+            viewed = null
+            columns = layout
+            settle()
+            compose.onNodeWithText("f50.jpg").assertDoesNotExist()
+            viewed = "/srv/f50.jpg"
+            settle()
+            compose.onNodeWithText("f50.jpg").assertIsDisplayed()
+        }
+    }
+
+    @Test
     fun theExplorerMenuAlwaysOffersDownloadsEvenWithAnEmptyQueue() {
         val transfersIntents = mutableListOf<TransfersIntent>()
         render("browser-more-menu") {

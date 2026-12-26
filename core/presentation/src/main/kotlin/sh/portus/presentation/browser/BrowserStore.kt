@@ -63,6 +63,7 @@ import sh.portus.presentation.common.toNameError
 import sh.portus.presentation.common.toSortLabel
 import sh.portus.presentation.common.toUi
 import sh.portus.presentation.common.toUiMessage
+import sh.portus.presentation.viewer.ViewerPhoto
 import java.util.concurrent.ConcurrentHashMap
 
 fun interface BrowserStoreFactory {
@@ -794,13 +795,21 @@ class BrowserStore(
                 _effects.emit(BrowserEffect.OpenViewer(ViewerRequest.Text(hostId, node.path.value, node.name, node.sizeBytes)))
             }
             PreviewKind.IMAGE -> scope.launch {
-                _effects.emit(BrowserEffect.OpenViewer(ViewerRequest.Image(hostId, node.path.value, node.name, node.sizeBytes)))
+                _effects.emit(BrowserEffect.OpenViewer(ViewerRequest.Image(hostId, node.path.value, node.name, node.sizeBytes, photosInView())))
             }
             PreviewKind.PDF -> scope.launch {
                 _effects.emit(BrowserEffect.OpenViewer(ViewerRequest.Pdf(hostId, node.path.value, node.name, node.sizeBytes)))
             }
             PreviewKind.EXTERNAL -> openExternally(node)
         }
+    }
+
+    /** The images on screen in the order they are listed, for the viewer to swipe through. */
+    private fun photosInView(): List<ViewerPhoto> {
+        val nodes = shownNodes.associateBy { it.path.value }
+        return _state.value.items
+            .filter { row -> nodes[row.path]?.let(PreviewClassifier::previewKindOf) == PreviewKind.IMAGE }
+            .map { ViewerPhoto(it.path, it.fullName, it.sizeBytes, it.thumbnailPath) }
     }
 
     private fun openExternally(node: RemoteNode) {

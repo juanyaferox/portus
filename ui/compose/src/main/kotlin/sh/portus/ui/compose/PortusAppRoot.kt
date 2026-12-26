@@ -266,7 +266,7 @@ fun PortusAppRoot(
                         ViewerIntent.OpenText(request.hostId, request.remotePath, request.fileName, request.sizeBytes),
                     )
                     is ViewerRequest.Image -> viewerViewModel.dispatch(
-                        ViewerIntent.OpenImage(request.hostId, request.remotePath, request.fileName, request.sizeBytes),
+                        ViewerIntent.OpenImage(request.hostId, request.remotePath, request.fileName, request.sizeBytes, request.photos),
                     )
                     is ViewerRequest.Pdf -> viewerViewModel.dispatch(
                         ViewerIntent.OpenPdf(request.hostId, request.remotePath, request.fileName, request.sizeBytes),
@@ -387,6 +387,7 @@ fun PortusAppRoot(
                         onIntent = browserViewModel::dispatch,
                         onTransfersIntent = transfersViewModel::dispatch,
                         onGoToHosts = { goTo(PortusTab.HOSTS) },
+                        viewedPath = viewerState.content?.remotePath,
                     )
                     PortusTab.SETTINGS -> SettingsScreen(
                         state = settingsState,

@@ -7,13 +7,20 @@ import android.graphics.Paint
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pinch
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import java.io.File
 import kotlin.math.abs
 import kotlinx.coroutines.flow.emptyFlow
@@ -31,6 +38,8 @@ import sh.portus.designsystem.compose.theme.PortusTheme
 import sh.portus.designsystem.compose.theme.PortusThemeStyle
 import sh.portus.presentation.viewer.MediaKind
 import sh.portus.presentation.viewer.ViewerContentUi
+import sh.portus.presentation.viewer.ViewerIntent
+import sh.portus.presentation.viewer.ViewerPhoto
 import sh.portus.ui.compose.common.decodeForViewer
 import sh.portus.ui.compose.viewer.ViewerScreen
 
@@ -123,6 +132,69 @@ class ImageViewerTest {
         compose.onRoot().performTouchInput { doubleClick(redSquare()!!.first) }
         compose.waitForIdle()
         assertTrue("${redSquare()!!.second} px of 384", redSquare()!!.second >= 380)
+    }
+
+    /** Three photos of a folder as the store hands them over; [ready]: already on the phone. */
+    private fun showPhotos(ready: Boolean = true): () -> ViewerContentUi.Media {
+        val file = imageFile(400, 800, x = 200f, y = 400f, side = 20f)
+        val photos = listOf("a.jpg", "b.jpg", "c.jpg").map {
+            ViewerPhoto("/srv/fotos/$it", it, 1_024L, thumbnailPath = file.path, localPath = file.path.takeIf { ready })
+        }
+        fun at(index: Int) = ViewerContentUi.Media(
+            hostId = "h1", remotePath = photos[index].remotePath, fileName = photos[index].fileName, kind = MediaKind.IMAGE,
+            sizeLabel = "1 KB", mimeType = "image/jpeg", localPath = photos[index].localPath, photos = photos,
+        )
+        var content by mutableStateOf(at(0))
+        compose.setContent {
+            PortusTheme(style = PortusThemeStyle.CARBON, accent = PortusAccent.EMERALD) {
+                Box(Modifier.fillMaxSize()) {
+                    ViewerScreen(
+                        content = content,
+                        onIntent = { if (it is ViewerIntent.ShowPhoto) content = at(it.index) },
+                        scrollRequests = emptyFlow(),
+                    )
+                }
+            }
+        }
+        compose.waitUntil(10_000) { redSquare() != null }
+        return { content }
+    }
+
+    @Test
+    fun aSwipeGoesToTheNextPhotoAndBack() {
+        val shown = showPhotos()
+        compose.onNodeWithText("1/3 · 1 KB", substring = true).assertExists()
+        compose.onRoot().performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        assertEquals("b.jpg", shown().fileName)
+        compose.onNodeWithText("2/3 · 1 KB", substring = true).assertExists()
+        compose.onRoot().performTouchInput { swipeRight() }
+        compose.waitForIdle()
+        assertEquals("a.jpg", shown().fileName)
+    }
+
+    @Test
+    fun aZoomedPhotoMovesUnderTheFingerInsteadOfGivingWayToTheNext() {
+        val shown = showPhotos()
+        compose.onRoot().performTouchInput { doubleClick(redSquare()!!.first) }
+        compose.waitForIdle()
+        val (zoomed, _) = redSquare()!!
+        compose.onRoot().performTouchInput { swipe(zoomed, zoomed - Offset(100f, 0f)) }
+        compose.waitForIdle()
+        assertEquals("a.jpg", shown().fileName)
+        assertTrue("it moved from $zoomed to ${redSquare()!!.first}", redSquare()!!.first.x < zoomed.x - 60f)
+
+        compose.onRoot().performTouchInput { doubleClick(redSquare()!!.first) }
+        compose.waitForIdle()
+        compose.onRoot().performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        assertEquals("at its own size the swipe changes photo again", "b.jpg", shown().fileName)
+    }
+
+    @Test
+    fun theThumbnailStandsInWhileThePhotoLoads() {
+        showPhotos(ready = false)
+        assertTrue(redSquare() != null)
     }
 
     @Test

@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -21,11 +22,14 @@ import sh.portus.domain.model.TextLanguage
 import sh.portus.domain.model.TextPreview
 import sh.portus.domain.model.TransferId
 import sh.portus.domain.model.TransferState
+import sh.portus.domain.model.TransferTask
 import sh.portus.domain.port.inbound.PreviewRemoteFileUseCase
 import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
 import sh.portus.domain.port.outbound.DispatcherProvider
+import sh.portus.domain.port.outbound.NetworkMonitor
 import sh.portus.domain.service.ByteSizeFormatter
 import sh.portus.domain.service.MimeTypeResolver
+import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.transfers.TransferBatches
 import sh.portus.presentation.common.formatSpeed
@@ -39,14 +43,22 @@ fun interface ViewerStoreFactory {
  * Integrated viewer:
  * - Text: streamed by byte range (head or tail), searchable, wrap/line-number/zoom toggles.
  * - Image / PDF: cached through the transfer queue with live progress, then shown in-app (zoomable
- *   image or PDF pages rendered by the UI).
+ *   image or PDF pages rendered by the UI). The images of the folder are one swipe apart; at most the
+ *   next one is fetched ahead.
  */
 class ViewerStore(
     private val preview: PreviewRemoteFileUseCase,
     private val transfers: TransferRemoteFileUseCase,
     private val dispatchers: DispatcherProvider,
     private val scope: CoroutineScope,
+    private val networkMonitor: NetworkMonitor,
 ) {
+    /** A file on its way to the preview cache; [id] while the transfer queue holds it. */
+    private class MediaFetch(val remotePath: String) {
+        var id: TransferId? = null
+        var job: Job? = null
+    }
+
     private val _state = MutableStateFlow(ViewerState())
     val state: StateFlow<ViewerState> = _state.asStateFlow()
 
@@ -58,8 +70,8 @@ class ViewerStore(
 
     private var loadJob: Job? = null
     private var searchJob: Job? = null
-    private var mediaWatchJob: Job? = null
-    private var mediaTransferId: TransferId? = null
+    private var shownFetch: MediaFetch? = null
+    private var nextFetch: MediaFetch? = null
     private var externalOpenId: TransferId? = null
     private var rawText: String = ""
 
@@ -83,8 +95,12 @@ class ViewerStore(
     fun dispatch(intent: ViewerIntent) {
         when (intent) {
             is ViewerIntent.OpenText -> openText(intent)
-            is ViewerIntent.OpenImage -> openMedia(intent.hostId, intent.remotePath, intent.fileName, intent.sizeBytes, MediaKind.IMAGE)
-            is ViewerIntent.OpenPdf -> openMedia(intent.hostId, intent.remotePath, intent.fileName, intent.sizeBytes, MediaKind.PDF)
+            is ViewerIntent.OpenImage -> openImage(intent)
+            is ViewerIntent.OpenPdf -> showMedia(
+                mediaOf(intent.hostId, intent.remotePath, intent.fileName, intent.sizeBytes, MediaKind.PDF),
+                intent.sizeBytes,
+            )
+            is ViewerIntent.ShowPhoto -> showPhoto(intent.index)
             ViewerIntent.Close -> close()
 
             ViewerIntent.ToggleWrap -> updateText { copy(wrapLines = !wrapLines) }
@@ -104,7 +120,7 @@ class ViewerStore(
             is ViewerIntent.SwitchWindow -> (_state.value.content as? ViewerContentUi.Text)?.let { loadText(it, intent.window) }
             ViewerIntent.Reload -> when (val content = _state.value.content) {
                 is ViewerContentUi.Text -> loadText(content, content.window)
-                is ViewerContentUi.Media -> openMedia(content.hostId, content.remotePath, content.fileName, -1L, content.kind)
+                is ViewerContentUi.Media -> showMedia(content.copy(localPath = null), sizeBytes = -1L)
                 null -> Unit
             }
 
@@ -212,80 +228,134 @@ class ViewerStore(
 
     // ------------------------------------------------------------------------------- image and pdf
 
-    private fun openMedia(hostId: String, remotePath: String, fileName: String, sizeBytes: Long, kind: MediaKind) {
+    private fun openImage(intent: ViewerIntent.OpenImage) {
         resetJobs()
-        _state.value = ViewerState(
-            ViewerContentUi.Media(
-                hostId = hostId,
-                remotePath = remotePath,
-                fileName = fileName,
-                kind = kind,
-                sizeLabel = if (sizeBytes >= 0L) ByteSizeFormatter.format(sizeBytes) else "",
-                mimeType = MimeTypeResolver.resolve(fileName),
-                progress = 0f,
-                progressLabel = "Conectando…",
-            ),
+        showMedia(
+            mediaOf(intent.hostId, intent.remotePath, intent.fileName, intent.sizeBytes, MediaKind.IMAGE).copy(photos = intent.photos),
+            intent.sizeBytes,
         )
-        scope.launch {
-            when (val res = transfers.enqueueOpenFile(HostId(hostId), RemotePath.of(remotePath), sizeBytes)) {
-                is DomainResult.Failure -> updateMedia { copy(error = res.error.toUiMessage(), progress = null, progressLabel = null) }
-                is DomainResult.Success -> watchMedia(res.value)
-            }
-        }
     }
 
-    private fun watchMedia(id: TransferId) {
-        mediaTransferId = id
-        mediaWatchJob?.cancel()
-        mediaWatchJob = scope.launch {
-            transfers.tasks.collect { tasks ->
-                val task = tasks.firstOrNull { it.id == id } ?: return@collect
-                when (val s = task.state) {
-                    // Previews are single files: only folder archives prepare.
-                    TransferState.Queued, is TransferState.Preparing -> updateMedia { copy(progressLabel = "En cola…") }
-                    is TransferState.Running -> updateMedia {
-                        val speed = if (s.bytesPerSecond > 0L) " · ${formatSpeed(s.bytesPerSecond)}" else ""
-                        copy(
-                            progress = task.progressFraction,
-                            progressLabel = if (s.totalBytes > 0L) {
-                                "${ByteSizeFormatter.format(s.bytesTransferred)} / ${ByteSizeFormatter.format(s.totalBytes)}$speed"
-                            } else {
-                                "Descargando…"
-                            },
-                            sizeLabel = if (s.totalBytes > 0L) ByteSizeFormatter.format(s.totalBytes) else sizeLabel,
-                        )
-                    }
-                    is TransferState.Retrying -> updateMedia { copy(progressLabel = "Reconectando…") }
-                    is TransferState.Paused -> updateMedia { copy(progressLabel = "En pausa") }
-                    is TransferState.Completed -> {
-                        val local = s.localFile
-                        if (local != null) {
-                            updateMedia {
-                                copy(
-                                    localPath = local.absolutePath,
-                                    mimeType = local.mimeType,
-                                    sizeLabel = ByteSizeFormatter.format(local.sizeBytes),
-                                    progress = 1f,
-                                    progressLabel = null,
-                                )
-                            }
-                            transfers.notifyLocalFileOpened(local.absolutePath)
-                            // Shown in-app: keep the transfer queue free of preview clutter.
-                            transfers.dismissTransfer(id)
-                            mediaTransferId = null
-                        }
-                        mediaWatchJob?.cancel()
-                    }
-                    is TransferState.Failed -> {
-                        updateMedia { copy(error = s.error.toUiMessage(), progress = null, progressLabel = null) }
-                        mediaWatchJob?.cancel()
-                    }
-                    TransferState.Cancelled -> {
-                        updateMedia { copy(error = UiMessage.ConnectionError(sh.portus.presentation.common.ErrorKind.CANCELLED), progress = null, progressLabel = null) }
-                        mediaWatchJob?.cancel()
+    private fun showPhoto(index: Int) {
+        val shown = _state.value.content as? ViewerContentUi.Media ?: return
+        val photo = shown.photos.getOrNull(index)?.takeIf { it.remotePath != shown.remotePath } ?: return
+        showMedia(
+            mediaOf(shown.hostId, photo.remotePath, photo.fileName, photo.sizeBytes, MediaKind.IMAGE)
+                .copy(photos = shown.photos, localPath = photo.localPath),
+            photo.sizeBytes,
+        )
+    }
+
+    private fun mediaOf(hostId: String, remotePath: String, fileName: String, sizeBytes: Long, kind: MediaKind) =
+        ViewerContentUi.Media(
+            hostId = hostId,
+            remotePath = remotePath,
+            fileName = fileName,
+            kind = kind,
+            sizeLabel = if (sizeBytes >= 0L) ByteSizeFormatter.format(sizeBytes) else "",
+            mimeType = MimeTypeResolver.resolve(fileName),
+        )
+
+    /** Shows [media]: at once if it is on the phone, else once its download ends, which may have begun ahead. */
+    private fun showMedia(media: ViewerContentUi.Media, sizeBytes: Long) {
+        val ahead = nextFetch?.takeIf { it.remotePath == media.remotePath && it.id != null }
+        if (ahead != null) nextFetch = null
+        resetJobs()
+        if (media.localPath != null) {
+            _state.value = ViewerState(media)
+            fetchNextPhoto()
+            return
+        }
+        _state.value = ViewerState(media.copy(progress = 0f, progressLabel = "Conectando…", error = null))
+        shownFetch = ahead ?: fetchMedia(media.hostId, media.remotePath, sizeBytes)
+    }
+
+    /** The photo after the one on screen, before the finger asks for it. It is a guess: mobile data does not pay for it. */
+    private fun fetchNextPhoto() {
+        val shown = _state.value.content as? ViewerContentUi.Media ?: return
+        val next = shown.photos.getOrNull(shown.photoIndex + 1)?.takeIf { it.localPath == null } ?: return
+        val network = networkMonitor.status.value
+        if (network.isOnline && !network.isMetered) nextFetch = fetchMedia(shown.hostId, next.remotePath, next.sizeBytes)
+    }
+
+    private fun fetchMedia(hostId: String, remotePath: String, sizeBytes: Long): MediaFetch {
+        val fetch = MediaFetch(remotePath)
+        fetch.job = scope.launch {
+            when (val res = transfers.enqueueOpenFile(HostId(hostId), RemotePath.of(remotePath), sizeBytes)) {
+                is DomainResult.Failure -> updateShown(remotePath) { copy(error = res.error.toUiMessage(), progress = null, progressLabel = null) }
+                is DomainResult.Success -> {
+                    fetch.id = res.value
+                    transfers.tasks.first { tasks ->
+                        val task = tasks.firstOrNull { it.id == res.value } ?: return@first false
+                        onFetchProgress(fetch, task)
+                        task.isFinished
                     }
                 }
             }
+        }
+        return fetch
+    }
+
+    private fun onFetchProgress(fetch: MediaFetch, task: TransferTask) {
+        val remotePath = fetch.remotePath
+        when (val s = task.state) {
+            // Previews are single files: only folder archives prepare.
+            TransferState.Queued, is TransferState.Preparing -> updateShown(remotePath) { copy(progressLabel = "En cola…") }
+            is TransferState.Running -> updateShown(remotePath) {
+                val speed = if (s.bytesPerSecond > 0L) " · ${formatSpeed(s.bytesPerSecond)}" else ""
+                copy(
+                    progress = task.progressFraction,
+                    progressLabel = if (s.totalBytes > 0L) {
+                        "${ByteSizeFormatter.format(s.bytesTransferred)} / ${ByteSizeFormatter.format(s.totalBytes)}$speed"
+                    } else {
+                        "Descargando…"
+                    },
+                    sizeLabel = if (s.totalBytes > 0L) ByteSizeFormatter.format(s.totalBytes) else sizeLabel,
+                )
+            }
+            is TransferState.Retrying -> updateShown(remotePath) { copy(progressLabel = "Reconectando…") }
+            is TransferState.Paused -> updateShown(remotePath) { copy(progressLabel = "En pausa") }
+            is TransferState.Completed -> s.localFile?.let { local ->
+                updateMedia {
+                    copy(photos = photos.map { if (it.remotePath == remotePath) it.copy(localPath = local.absolutePath) else it })
+                }
+                updateShown(remotePath) {
+                    copy(
+                        localPath = local.absolutePath,
+                        mimeType = local.mimeType,
+                        sizeLabel = ByteSizeFormatter.format(local.sizeBytes),
+                        progress = 1f,
+                        progressLabel = null,
+                    )
+                }
+                // Shown in-app: keep the transfer queue free of preview clutter.
+                transfers.dismissTransfer(task.id)
+                fetch.id = null
+                if (isShown(remotePath)) {
+                    transfers.notifyLocalFileOpened(local.absolutePath)
+                    fetchNextPhoto()
+                }
+            }
+            is TransferState.Failed -> onFetchFailed(fetch, task.id, s.error.toUiMessage())
+            TransferState.Cancelled -> onFetchFailed(fetch, task.id, UiMessage.ConnectionError(ErrorKind.CANCELLED))
+        }
+    }
+
+    private fun onFetchFailed(fetch: MediaFetch, id: TransferId, error: UiMessage) {
+        updateShown(fetch.remotePath) { copy(error = error, progress = null, progressLabel = null) }
+        // A photo fetched ahead fails in silence: it is asked for again when the user gets to it.
+        if (!isShown(fetch.remotePath)) {
+            transfers.dismissTransfer(id)
+            fetch.id = null
+        }
+    }
+
+    /** Ends [fetch] wherever it is. A preview is not a download: nothing of it stays in the queue. */
+    private fun cancel(fetch: MediaFetch) {
+        fetch.job?.cancel()
+        fetch.id?.let { id ->
+            transfers.cancelTransfer(id)
+            transfers.dismissTransfer(id)
         }
     }
 
@@ -344,14 +414,10 @@ class ViewerStore(
         loadJob?.cancel()
         loadJob = null
         searchJob?.cancel()
-        mediaWatchJob?.cancel()
-        mediaWatchJob = null
-        mediaTransferId?.let { id ->
-            // A preview is not a download: nothing of it stays in the queue.
-            transfers.cancelTransfer(id)
-            transfers.dismissTransfer(id)
-        }
-        mediaTransferId = null
+        shownFetch?.let(::cancel)
+        shownFetch = null
+        nextFetch?.let(::cancel)
+        nextFetch = null
     }
 
     private fun updateText(block: ViewerContentUi.Text.() -> ViewerContentUi.Text) {
@@ -367,6 +433,12 @@ class ViewerStore(
             current.copy(content = media.block())
         }
     }
+
+    private fun isShown(remotePath: String) = _state.value.content?.remotePath == remotePath
+
+    /** Changes the file on screen only while it is [remotePath]: a photo fetched ahead has nothing to show yet. */
+    private fun updateShown(remotePath: String, block: ViewerContentUi.Media.() -> ViewerContentUi.Media) =
+        updateMedia { if (this.remotePath == remotePath) block() else this }
 
     companion object {
         private const val MAX_LINE_CHARS = 2_000
