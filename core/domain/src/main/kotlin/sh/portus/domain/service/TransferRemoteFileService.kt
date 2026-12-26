@@ -281,7 +281,8 @@ class TransferRemoteFileService(
                 conflictsWithDirectory = clash?.isNavigableDirectory == true,
             )
         }
-        return DomainResult.ok(UploadPlan(hostId, destinationDir, items))
+        val freeBytes = coordinator.withConnectedSession(hostId) { DomainResult.ok(it.freeBytes(destinationDir)) }.getOrNull()
+        return DomainResult.ok(UploadPlan(hostId, destinationDir, items, freeBytes))
     }
 
     override suspend fun uploadFolder(

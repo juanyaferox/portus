@@ -326,6 +326,9 @@ class FakeRemoteFileSystem(
     /** Mimics servers where «Foto.jpg» and «foto.jpg» are the same name (macOS, Windows). Only renames mind it. */
     var ignoresCase: Boolean = false
 
+    /** What is left on the disk; null mimics servers without statvfs@openssh.com. */
+    var freeBytes: Long? = null
+
     /** Files whose reads fail with the given error (e.g. PermissionDenied for a root-owned file). */
     val unreadable = LinkedHashMap<RemotePath, SftpError>()
 
@@ -606,6 +609,8 @@ class FakeSftpSession(
         val children = nodes.values.filter { it.path != path && it.path.parent() == path }
         return DomainResult.ok(children)
     }
+
+    override suspend fun freeBytes(path: RemotePath): Long? = fs.freeBytes
 
     override suspend fun stat(path: RemotePath): DomainResult<RemoteNode, SftpError> {
         checkFailure()?.let { return DomainResult.err(it) }

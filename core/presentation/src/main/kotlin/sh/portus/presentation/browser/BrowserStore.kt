@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import sh.portus.domain.model.ActiveSessionInfo
@@ -36,6 +37,7 @@ import sh.portus.domain.model.TransferOutcome
 import sh.portus.domain.model.TransferPurpose
 import sh.portus.domain.model.TransferState
 import sh.portus.domain.model.TransferTask
+import sh.portus.domain.model.TreeSize
 import sh.portus.domain.model.UserPreferences
 import sh.portus.domain.model.hidesThumbnailOf
 import sh.portus.domain.model.showsThumbnailsOf
@@ -373,6 +375,7 @@ class BrowserStore(
             is BrowserIntent.ToggleChmodBit -> toggleChmodBit(intent.scopeRow, intent.permCol)
             BrowserIntent.ApplyChmod -> applyChmod()
             BrowserIntent.DismissInspector -> _state.update { it.copy(inspector = null) }
+            BrowserIntent.MeasureInspected -> measureInspected()
             is BrowserIntent.CopyPath -> scope.launch {
                 _effects.emit(BrowserEffect.CopyToClipboard("Ruta", intent.path))
                 _effects.emit(BrowserEffect.ShowMessage(UiMessage.CopiedToClipboard("Ruta")))
@@ -671,10 +674,13 @@ class BrowserStore(
                             isRefreshing = false,
                             openingPath = null,
                             errorMessage = null,
+                            freeBytes = null,
                         )
                     }
                     reprojectState()
                     requestThumbnails()
+                    val free = browseRemote.freeBytes(hostId, resolved)
+                    _state.update { it.copy(freeBytes = free) }
                 }
                 is DomainResult.Failure -> {
                     // The connection dropped: the explorer already shows that (see SessionLinkUi).
@@ -841,6 +847,7 @@ class BrowserStore(
                     rwxDisplay = perms.toRwxString(),
                     isSingleItem = true,
                     symlinkTarget = (node as? RemoteNode.Symlink)?.targetPath,
+                    hasFolders = node.isNavigableDirectory,
                 ),
             )
         }
@@ -860,13 +867,15 @@ class BrowserStore(
         val seedNode = if (isMixed) paths.firstNotNullOfOrNull { p -> nodesByPath[p]?.takeUnless { it.isNavigableDirectory } } else firstNode
         val basePerms = seedNode?.permissions ?: PosixPermissions.DEFAULT_FILE
         val mixedDirs = if (isMixed) dirPaths else emptySet()
+        val nodes = paths.mapNotNull(nodesByPath::get)
+        val hasFolders = dirPaths.isNotEmpty()
         _state.update {
             it.copy(
                 inspector = ChmodEditorUi(
                     targetPaths = paths,
                     title = "${paths.size} elementos",
                     pathSubtitle = it.currentPath,
-                    sizeFormatted = null,
+                    sizeFormatted = if (hasFolders) null else ByteSizeFormatter.format(nodes.sumOf { it.sizeBytes.coerceAtLeast(0L) }),
                     ownerDisplay = null,
                     modifiedAtEpochMillis = null,
                     modeBits = basePerms.mode,
@@ -875,10 +884,42 @@ class BrowserStore(
                     isSingleItem = false,
                     directoryPaths = mixedDirs,
                     directoryOctalDisplay = directoryOctalFor(basePerms, mixedDirs),
+                    hasFolders = hasFolders,
                 ),
             )
         }
     }
+
+    private fun nodesAt(paths: Collection<String>): List<RemoteNode> {
+        val wanted = paths.toSet()
+        return rawNodes.filter { it.path.value in wanted }
+    }
+
+    private fun measureInspected() {
+        val hostId = _state.value.activeHostId ?: return
+        val paths = _state.value.inspector?.targetPaths ?: return
+        fun show(size: FolderSizeUi?) = _state.update {
+            if (it.inspector?.targetPaths == paths) it.copy(inspector = it.inspector.copy(folderSize = size)) else it
+        }
+        val counting = scope.launch {
+            show(TreeSize().toUi(isCounting = true))
+            when (val counted = browseRemote.measure(HostId(hostId), nodesAt(paths)) { show(it.toUi(isCounting = true)) }) {
+                is DomainResult.Success -> show(counted.value.toUi(isCounting = false))
+                is DomainResult.Failure -> {
+                    show(null)
+                    _effects.emit(BrowserEffect.ShowMessage(counted.error.toUiMessage()))
+                }
+            }
+        }
+        // Whatever closes the sheet ends the count.
+        scope.launch {
+            _state.first { it.inspector?.targetPaths != paths }
+            counting.cancel()
+        }
+    }
+
+    private fun TreeSize.toUi(isCounting: Boolean) =
+        FolderSizeUi(ByteSizeFormatter.format(bytes), files, unreadableFolders, isCounting)
 
     private fun toggleChmodBit(scopeRow: Int, permCol: Int) {
         val scopeEnum = PermissionScope.entries.getOrNull(scopeRow) ?: return

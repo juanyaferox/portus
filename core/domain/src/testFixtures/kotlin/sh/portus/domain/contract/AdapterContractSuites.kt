@@ -114,6 +114,9 @@ object SftpEngineContractSuite {
             val names = (listedRoot as DomainResult.Success).value.map { it.name }
             contractCheck("tck-work" in names) { "Created dir 'tck-work' not found in $names" }
 
+            val free = session.freeBytes(writableRoot)
+            contractCheck(free == null || free > 0L) { "The free space must be unknown or real, got $free" }
+
             val renamedDir = writableRoot.resolve("tck-renamed")
             contractCheck(session.rename(workDir, renamedDir).isSuccess) { "rename failed" }
 

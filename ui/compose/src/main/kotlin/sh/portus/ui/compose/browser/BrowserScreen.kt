@@ -40,6 +40,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items as lazyListItems
 import androidx.compose.foundation.lazy.itemsIndexed as lazyListItemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -104,6 +105,7 @@ import sh.portus.presentation.browser.BrowserState
 import sh.portus.presentation.browser.ChmodEditorUi
 import sh.portus.presentation.browser.ClipboardMode
 import sh.portus.presentation.browser.FileItemUi
+import sh.portus.presentation.browser.FolderSizeUi
 import sh.portus.presentation.browser.SelectionThumbnails
 import sh.portus.presentation.browser.SessionLinkUi
 import sh.portus.presentation.common.FileVisualKind
@@ -383,6 +385,7 @@ private fun BrowserTopBar(
                 PortusMenu(
                     expanded = moreOpen,
                     onDismissRequest = { moreOpen = false },
+                    title = state.freeSpace?.takeIf { state.canBrowse }?.let { "Libre $it" },
                 ) {
                     if (state.canBrowse) BrowserFolderMenuActions(
                         state = state,
@@ -1069,7 +1072,8 @@ internal fun FileInspectorSheetContent(
             null
         },
     )
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+    // A folder's inspector is taller than a small phone.
+    Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         inspector.symlinkTarget?.let { target ->
             Text(text = "→ $target", style = mono.meta, color = colors.accent)
             Spacer(Modifier.height(12.dp))
@@ -1079,7 +1083,7 @@ internal fun FileInspectorSheetContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                MetaKvTile("TAMAÑO", inspector.sizeFormatted.orEmpty(), Modifier.weight(1f))
+                if (!inspector.hasFolders) MetaKvTile("TAMAÑO", inspector.sizeFormatted.orEmpty(), Modifier.weight(1f))
                 MetaKvTile("OWNER", inspector.ownerDisplay.orEmpty(), Modifier.weight(1f))
                 MetaKvTile("MODO", inspector.octalDisplay, Modifier.weight(1f))
             }
@@ -1087,6 +1091,13 @@ internal fun FileInspectorSheetContent(
                 Spacer(Modifier.height(8.dp))
                 MetaKvTile("MODIFICADO", formatTimestamp(modified), Modifier.fillMaxWidth())
             }
+            Spacer(Modifier.height(if (inspector.hasFolders) 8.dp else 14.dp))
+        }
+        if (inspector.hasFolders) {
+            FolderSizeTile(inspector.folderSize, onMeasure = { onIntent(BrowserIntent.MeasureInspected) })
+            Spacer(Modifier.height(14.dp))
+        } else if (!inspector.isSingleItem) {
+            MetaKvTile("TAMAÑO", inspector.sizeFormatted.orEmpty(), Modifier.fillMaxWidth())
             Spacer(Modifier.height(14.dp))
         }
 
@@ -1161,8 +1172,46 @@ internal fun FileInspectorSheetContent(
     }
 }
 
+/** What folders take: nothing is counted until the tile is pressed, as it can mean listing half a disk. */
 @Composable
-private fun MetaKvTile(label: String, value: String, modifier: Modifier = Modifier) {
+private fun FolderSizeTile(size: FolderSizeUi?, onMeasure: () -> Unit) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+    if (size == null) {
+        val shape = RoundedCornerShape(14.dp)
+        MetaKvTile(
+            label = "TAMAÑO",
+            value = "Calcular",
+            valueColor = colors.accent,
+            modifier = Modifier.fillMaxWidth().portusPressable(shape, onClick = onMeasure, pressedScale = 0.98f),
+        )
+        return
+    }
+    val files = countLabel(size.files, "archivo", "archivos")
+    MetaKvTile(
+        label = if (size.isCounting) "CALCULANDO…" else "TAMAÑO",
+        value = "${size.size} · $files",
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        if (size.unreadableFolders > 0) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = "Sin contar ${countLabel(size.unreadableFolders, "carpeta que no se puede abrir", "carpetas que no se pueden abrir")}",
+                style = mono.meta,
+                color = colors.textMuted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetaKvTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    valueColor: Color = PortusThemeTokens.colors.textPrimary,
+    note: @Composable ColumnScope.() -> Unit = {},
+) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
     Column(
@@ -1172,7 +1221,8 @@ private fun MetaKvTile(label: String, value: String, modifier: Modifier = Modifi
     ) {
         PortusMicroLabel(text = label, color = colors.textDim, tight = true)
         Spacer(Modifier.height(3.dp))
-        Text(value, style = mono.code.copy(fontSize = 12.sp), color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(value, style = mono.code.copy(fontSize = 12.sp), color = valueColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        note()
     }
 }
 
