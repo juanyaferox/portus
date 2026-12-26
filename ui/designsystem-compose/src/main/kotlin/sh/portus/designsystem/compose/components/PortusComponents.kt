@@ -322,7 +322,8 @@ fun <T> PortusSegmentedSelector(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .weight(1f)
+                    // Room by letters (mono, all as wide), softened so a lone digit keeps a good key.
+                    .weight(label.length + 4f)
                     .heightIn(min = 42.dp)
                     .clip(CircleShape)
                     .background(if (isSelected) colors.textPrimary else Color.Transparent)
