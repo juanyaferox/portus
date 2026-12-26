@@ -125,7 +125,7 @@ fun PortusAppRoot(
     val navScope = rememberCoroutineScope()
     val goTo: (PortusTab) -> Unit = { tab -> navScope.launch { pages.show(tab) } }
     val lifecycleOwner = LocalLifecycleOwner.current
-    val viewerScrollRequests = remember { MutableSharedFlow<Int>(extraBufferCapacity = 8) }
+    val viewerScrollRequests = remember { MutableSharedFlow<ViewerEffect.ScrollToLine>(extraBufferCapacity = 8) }
     val latestBrowser by rememberUpdatedState(browserState)
 
     val toasts = remember { ToastController() }
@@ -296,8 +296,9 @@ fun PortusAppRoot(
                         showMessage(UiMessage.NoViewerApp(effect.fileName))
                     }
                 }
-                is ViewerEffect.CopyToClipboard -> platform.copyToClipboard(effect.label, effect.text)
-                is ViewerEffect.ScrollToLine -> viewerScrollRequests.tryEmit(effect.line)
+                is ViewerEffect.CopyToClipboard ->
+                    showMessage(if (platform.copyToClipboard(effect.label, effect.text)) effect.done else UiMessage.CopyRefused)
+                is ViewerEffect.ScrollToLine -> viewerScrollRequests.tryEmit(effect)
                 is ViewerEffect.ShowMessage -> showMessage(effect.message)
             }
         }

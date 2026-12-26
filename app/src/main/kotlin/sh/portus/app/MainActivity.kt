@@ -152,9 +152,9 @@ class MainActivity : FragmentActivity(), PlatformActions {
         return runCatching { startActivity(Intent.createChooser(send, "Compartir $fileName")) }.isSuccess
     }
 
-    override fun copyToClipboard(label: String, text: String) {
-        val clipboard = getSystemService(ClipboardManager::class.java) ?: return
-        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+    override fun copyToClipboard(label: String, text: String): Boolean {
+        val clipboard = getSystemService(ClipboardManager::class.java) ?: return false
+        return runCatching { clipboard.setPrimaryClip(ClipData.newPlainText(label, text)) }.isSuccess
     }
 
     override fun setSecureRecents(enabled: Boolean) {

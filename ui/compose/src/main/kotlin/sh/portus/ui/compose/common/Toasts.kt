@@ -97,11 +97,14 @@ fun UiMessage.toastTone(): ToastTone = when (this) {
         ErrorKind.DISCONNECTED, ErrorKind.NOT_A_DIRECTORY -> ToastTone.WARNING
         else -> ToastTone.ERROR
     }
-    is UiMessage.ValidationError -> ToastTone.ERROR
+    is UiMessage.ValidationError,
+    UiMessage.CopyRefused,
+    -> ToastTone.ERROR
     is UiMessage.ConnectionLost,
     is UiMessage.ServerCopyNotAllowed,
     is UiMessage.ServerCopyTurnedOff,
     is UiMessage.NoViewerApp,
+    is UiMessage.CopiedPartly,
     is UiMessage.UploadsSkipped,
     UiMessage.NothingSelectedToUpload,
     UiMessage.DeviceAuthUnavailable,

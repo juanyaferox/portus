@@ -230,7 +230,8 @@ val uiComposeModule: Module = module {
     single<ViewerStoreFactory> {
         val preview: PreviewRemoteFileUseCase = get()
         val transfers: TransferRemoteFileUseCase = get()
-        ViewerStoreFactory { scope -> ViewerStore(preview, transfers, scope) }
+        val dispatchers: DispatcherProvider = get()
+        ViewerStoreFactory { scope -> ViewerStore(preview, transfers, dispatchers, scope) }
     }
     single<LockStoreFactory> {
         val managePrefs: ManagePreferencesUseCase = get()

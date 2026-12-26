@@ -84,9 +84,11 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
 
 * **Visor integrado** de texto/código/config/logs en monoespaciada:
   * Resaltado de sintaxis ligero (YAML, JSON, INI, XML, shell, C-like, Python, SQL, Markdown, Dockerfile, nginx y niveles de log).
-  * Búsqueda con navegación entre coincidencias, ajuste de línea, números de línea, zoom y copiar.
-  * Los archivos grandes se leen **por rangos sin descargarlos**: el primer MB, o el último en los `.log`, con cambio inicio/final.
-* **Visor de imágenes** con zoom por gesto.
+  * Búsqueda con navegación entre coincidencias desde lo que se ve en pantalla, ajuste de línea, números de línea, zoom y copiar: todo, o el trozo que se marca con una pulsación larga.
+  * Los archivos grandes se leen **por rangos sin descargarlos**: el primer MB, o el último en los logs (`.log`, `syslog`, `messages` y sus rotaciones), con cambio inicio/final.
+  * Una copia se reconoce por su original (`nginx.conf.bak`, `.env.example`, `auth.log.1`) y lo que no tiene extensión también se abre aquí; si no es texto, lo dice.
+  * Lee UTF-8 (también con algún byte roto), UTF-16 con su marca inicial y, si no, windows-1252. La cabecera dice cuál es.
+* **Visor de imágenes** con zoom donde están los dedos. Un doble toque sobre una captura larga la abre a lo ancho, con su detalle.
 * **Visor de PDF** integrado: páginas renderizadas en el móvil (`PdfRenderer`), zoom con pellizco o doble toque e indicador de página. El resto de tipos se abre con la app externa adecuada.
 * **Miniaturas** de imágenes y de la primera página de los PDF, en la cuadrícula y en la lista, con caché persistente (WebP de 512 px por el lado corto, LRU de 64 MB). Se descargan **siempre / solo con Wi-Fi / nunca**, para no gastar datos móviles. Se pueden apagar solo para imágenes o solo para PDF, y quitar la de archivos concretos desde «más» en la selección.
 * **Varias sesiones simultáneas** como pestañas, con botón «+» para abrir otra.

@@ -150,6 +150,10 @@ sealed interface UiMessage {
     data class KnownHostRevoked(val host: String) : UiMessage
     data class NoViewerApp(val fileName: String) : UiMessage
     data class CopiedToClipboard(val what: String) : UiMessage
+
+    /** A text too big for the clipboard: only its beginning, or its end ([isEnd]), was copied. */
+    data class CopiedPartly(val isEnd: Boolean) : UiMessage
+    data object CopyRefused : UiMessage
     data object NothingSelectedToUpload : UiMessage
     data object DeviceAuthUnavailable : UiMessage
     data class ValidationError(val reason: ValidationReason) : UiMessage
