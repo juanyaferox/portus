@@ -14,6 +14,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -109,6 +111,7 @@ import sh.portus.ui.compose.viewer.ViewerScreen
  * Walks every screen, sheet, dialog and menu of the app on a small phone (360×640 dp), at the normal
  * font size and at Android's largest one (200 %, which grows small letters more than big ones), and
  * checks what someone who cannot see it well, or taps with difficulty, needs from it:
+ * - Everything that can be tapped reacts in 48×48 dp, and no two of them share a spot.
  * - Everything that can be tapped says what it is, once, and tells its state.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -211,6 +214,9 @@ class AccessibilitySweepTest {
         fun look() {
             val controls = top(merged = true).all().filter { it.isControl }
             controls.forEach { problems += saidBy(it) }
+            // The dock floats over the content, which has to scroll clear of it.
+            val (dock, content) = controls.partition { it.isInDock }
+            problems += touchProblems(dock) + touchProblems(content)
         }
         look()
         // Down and across everything that scrolls, a bit less than a screenful each time.
@@ -244,6 +250,16 @@ class AccessibilitySweepTest {
     private val SemanticsNode.isControl: Boolean
         get() = config.contains(SemanticsActions.OnClick) && !config.contains(SemanticsProperties.EditableText)
 
+    private val SemanticsNode.isWhole: Boolean
+        get() = boundsInRoot.width >= size.width - 1f && boundsInRoot.height >= size.height - 1f && !boundsInRoot.isEmpty
+
+    private val SemanticsNode.isDock: Boolean get() = config.getOrNull(SemanticsProperties.TestTag) == DOCK
+
+    private val SemanticsNode.isInDock: Boolean get() = generateSequence(this) { it.parent }.any { it.isDock }
+
+    /** Android's own dark veil behind a sheet: all the window, and it closes the sheet. */
+    private val SemanticsNode.isScrim: Boolean get() = boundsInRoot == generateSequence(this) { it.parent }.last().boundsInRoot
+
     private val SemanticsNode.descriptions get() = config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
     private val SemanticsNode.texts get() = config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }.filter { it.isNotBlank() }
     private val SemanticsNode.label: String get() = (descriptions + texts).joinToString(", ").ifEmpty { "(sin nombre)" }
@@ -262,6 +278,25 @@ class AccessibilitySweepTest {
         }
         if (state != null && !config.contains(state)) add("no dice su estado: «${control.label}»")
     }
+
+    private fun touchProblems(controls: List<SemanticsNode>): List<String> = buildList {
+        val minimum = 48 * compose.density.density - 1f
+        val whole = controls.filter { it.isWhole && !it.isScrim }
+        for (control in whole) {
+            val touch = control.touchBoundsInRoot
+            if (touch.width < minimum || touch.height < minimum) add("reacciona en menos de 48 dp: «${control.label}» ${touch.inDp()}")
+        }
+        for (i in whole.indices) for (j in i + 1 until whole.size) {
+            val (a, b) = whole[i] to whole[j]
+            if (a.holds(b) || b.holds(a) || a.label in PathWords || b.label in PathWords) continue
+            val shared = a.touchBoundsInRoot.intersect(b.touchBoundsInRoot)
+            if (minOf(shared.width, shared.height) > NEIGHBOURS * compose.density.density) add("comparten sitio: «${a.label}» y «${b.label}» ${shared.inDp()}")
+        }
+    }
+
+    private fun SemanticsNode.holds(other: SemanticsNode): Boolean = generateSequence(other.parent) { it.parent }.any { it.id == id }
+
+    private fun Rect.inDp(): String = compose.density.density.let { "${(width / it).toInt()}×${(height / it).toInt()}" }
 
     /** What a person would see, windows on top included, to look at by eye. */
     private fun capture(name: String) {
@@ -437,7 +472,7 @@ class AccessibilitySweepTest {
                     )
                 },
                 addActions = { BrowserAddBar(state, {}, { _, _ -> }, { _, _ -> }) },
-                modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp).testTag(DOCK),
             )
         }
     }
@@ -563,6 +598,14 @@ class AccessibilitySweepTest {
     }
 
     private companion object {
+        const val DOCK = "dock"
+
+        /** Digits and arrows of one same group stand closer than 48 dp: their edges may touch up to here. */
+        const val NEIGHBOURS = 8
+
+        /** The words of the path go one after another in a line; a tap goes to the nearest. */
+        val PathWords = setOf("/", "srv", "www")
+
         fun host(
             id: String,
             name: String,

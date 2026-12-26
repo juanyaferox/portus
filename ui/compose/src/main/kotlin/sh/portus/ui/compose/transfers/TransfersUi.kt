@@ -3,6 +3,8 @@ package sh.portus.ui.compose.transfers
 import androidx.compose.ui.text.TextStyle
 import sh.portus.designsystem.compose.components.PortusFileName
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -22,11 +25,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -53,6 +60,7 @@ import sh.portus.designsystem.compose.components.PortusSegmentedBar
 import sh.portus.designsystem.compose.components.PortusSignalDot
 import sh.portus.designsystem.compose.components.PortusVerticalDottedDivider
 import sh.portus.designsystem.compose.components.dotMatrixBackground
+import sh.portus.designsystem.compose.components.portusPressFeedback
 import sh.portus.designsystem.compose.components.splitFileExtension
 import sh.portus.designsystem.compose.icons.PortusIcons
 import sh.portus.designsystem.compose.theme.InstrumentSansFamily
@@ -538,24 +546,38 @@ private fun InstrumentTransferQueueRow(
                 RowAction(PortusIcons.RotateCcw, "Reintentar", colors.accent) { onIntent(TransfersIntent.Retry(item.id)) }
             }
             if (item.canCancel) {
-                RowAction(PortusIcons.Close, "Cancelar", colors.danger) { onIntent(TransfersIntent.Cancel(item.id)) }
+                RowAction(PortusIcons.Close, "Cancelar", colors.danger, last = true) { onIntent(TransfersIntent.Cancel(item.id)) }
             } else if (item.isFinished) {
-                RowAction(PortusIcons.Close, "Quitar de la lista", colors.textDim) { onIntent(TransfersIntent.Dismiss(item.id)) }
+                RowAction(PortusIcons.Close, "Quitar de la lista", colors.textDim, last = true) { onIntent(TransfersIntent.Dismiss(item.id)) }
             }
         }
         PortusDottedDivider(color = colors.borderSubtle)
     }
 }
 
+/**
+ * A row's action, 36 dp wide so that two fit beside the name. It reacts in 48 dp: what it lacks it
+ * takes from its free side, the left one unless it is the [last], so two neighbours never overlap.
+ */
 @Composable
-private fun RowAction(icon: ImageVector, description: String, tint: Color, onClick: () -> Unit) {
+private fun RowAction(icon: ImageVector, description: String, tint: Color, last: Boolean = false, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val haptics = LocalHapticFeedback.current
+    val drawnSide = if (last) Alignment.CenterStart else Alignment.CenterEnd
     Box(
-        contentAlignment = Alignment.Center,
+        contentAlignment = drawnSide,
         modifier = Modifier
             .size(36.dp)
-            .portusPressable(CircleShape, onClick = onClick),
+            .wrapContentSize(drawnSide, unbounded = true)
+            .size(48.dp)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
+                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                onClick()
+            },
     ) {
-        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(16.dp))
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(36.dp).portusPressFeedback(interaction, CircleShape)) {
+            Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(16.dp))
+        }
     }
 }
 
