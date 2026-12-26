@@ -269,7 +269,7 @@ class InstrumentFormsTest {
     fun turningOnCopyOnTheServerAsksForTheCheck() {
         val intents = mutableListOf<HostsIntent>()
         renderEditorWith(savedServer, intents)
-        compose.onNodeWithText("Las copias pasan por el móvil").assertIsDisplayed()
+        compose.onNodeWithText("Solo para servidores sin copia por SFTP").assertIsDisplayed()
 
         compose.onNodeWithText("Copiar en el servidor").performClick()
         assertEquals(listOf<HostsIntent>(HostsIntent.SetCopyOnServer(true)), intents.toList())
@@ -280,7 +280,7 @@ class InstrumentFormsTest {
         val intents = mutableListOf<HostsIntent>()
         renderEditorWith(savedServer.copy(copyOnServer = true), intents)
         capture("sheet-host-edit-copy-on-server")
-        compose.onNodeWithText("Las copias las hace el propio servidor con cp").assertIsDisplayed()
+        compose.onNodeWithText("Usa cp si el servidor no copia por SFTP").assertIsDisplayed()
 
         compose.onNodeWithText("Copiar en el servidor").performClick()
         assertEquals(listOf<HostsIntent>(HostsIntent.SetCopyOnServer(false)), intents.toList())

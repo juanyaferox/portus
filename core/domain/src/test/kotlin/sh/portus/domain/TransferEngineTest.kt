@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
 import sh.portus.domain.contract.FakeBookmarkRepository
 import sh.portus.domain.contract.FakeClock
 import sh.portus.domain.contract.FakeHostRepository
@@ -503,6 +504,38 @@ class TransferEngineTest {
             assertEquals(notes.toList(), entries["fotos/notas.txt"])
             assertEquals(log.toList(), entries["fotos/viaje/ruta.log"])
             assertEquals(photo.size + notes.size + log.size.toLong(), h.fs.bytesDownloaded, "each file is read once")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    fun `a folder zip keeps each name as the server has it and never climbs out through one like dot dot space`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            h.folder("/srv/fotos ")
+            h.folder("/srv/fotos /.. ")
+            h.folder("/srv/fotos /   ")
+            h.folder("/srv/fotos")
+            h.fs.putFile(RemotePath.of("/srv/fotos/otra.txt"), "otra carpeta".toByteArray())
+            h.fs.putFile(RemotePath.of("/srv/secreto.txt"), "fuera".toByteArray())
+            val names = listOf(
+                "notas.txt ", "notas.txt", " notas.txt", "¿Qué?.txt", "*", "a\\b.txt", "ab.txt", "[1]", "{a}", "\"'", "#%20", "ñ \uD83C\uDF89", "a\nb",
+                ".. /dentro.txt", "   /dentro.txt",
+            )
+            names.forEach { h.fs.putFile(RemotePath.of("/srv/fotos /$it"), it.toByteArray()) }
+
+            h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/fotos ")))
+            h.scope.advanceUntilIdle()
+
+            assertTrue(h.task("fotos .zip").state is TransferState.Completed, "state=${h.task("fotos .zip").state}")
+            val files = unzip(h.localFiles.downloadedFiles.getValue("fotos .zip")).filterKeys { !it.endsWith("/") }
+            assertEquals(
+                names.associate { "fotos /$it" to it },
+                files.mapValues { (_, content) -> content.toByteArray().decodeToString() },
+            )
         } finally {
             h.close()
         }

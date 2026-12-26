@@ -1139,6 +1139,38 @@ class PresentationStoresTest {
     }
 
     @Test
+    fun `A name ending in a space is opened, copied, renamed and deleted as it is, never its trimmed neighbour`() = runTest {
+        val h = connectedBrowser(this, "/srv/notas", "/srv/notas ", "/srv/notas /dentro", "/srv/solo ")
+        fun shown() = h.browserStore.state.value.items.map { it.path }.filter { "notas" in it || "solo" in it }.toSet()
+        try {
+            val effects = mutableListOf<BrowserEffect>()
+            val job = h.storeScope.launch { h.browserStore.effects.collect { effects += it } }
+            assertEquals("/srv/notas ", h.go(BrowserIntent.ClickItem("/srv/notas ")))
+            assertEquals(listOf("/srv/notas /dentro"), h.browserStore.state.value.items.map { it.path })
+            h.go(BrowserIntent.NavigateUp)
+
+            h.go(BrowserIntent.CopyPath("/srv/notas "))
+            assertTrue(BrowserEffect.CopyToClipboard("Ruta", "/srv/notas ") in effects, "the raw path: $effects")
+
+            h.go(BrowserIntent.OpenRename("/srv/solo "))
+            h.go(BrowserIntent.ConfirmDialog)
+            assertEquals(setOf("/srv/notas", "/srv/notas ", "/srv/solo "), shown(), "a name left as it was is no rename")
+
+            h.go(BrowserIntent.OpenRename("/srv/notas "))
+            h.go(BrowserIntent.UpdateDialogInput(" apuntes de notas "))
+            h.go(BrowserIntent.ConfirmDialog)
+            assertEquals(setOf("/srv/notas", "/srv/apuntes de notas", "/srv/solo "), shown(), "what is typed is trimmed")
+
+            h.go(BrowserIntent.OpenDeleteConfirm(listOf("/srv/solo ")))
+            h.go(BrowserIntent.ConfirmDialog)
+            assertEquals(setOf("/srv/notas", "/srv/apuntes de notas"), shown())
+            job.cancel()
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
     fun `A file path typed in Ir a ruta is refused instead of opened as a folder`() = runTest {
         val h = connectedBrowser(this)
         try {

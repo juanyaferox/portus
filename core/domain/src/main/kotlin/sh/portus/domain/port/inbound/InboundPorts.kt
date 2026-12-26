@@ -200,9 +200,9 @@ interface MutateRemoteNodeUseCase {
     /**
      * Copies [sources] into [destinationDir] one by one, until the server refuses one. What is already
      * there stays and the copy becomes «name (1)», in its own folder too; only the files of [replacing]
-     * replace the one there. With the host's «copiar en el servidor» on, the server copies them itself;
-     * if its `cp` fails the copy goes on through the phone and the setting is turned off
-     * ([PasteReport.serverCopyTurnedOff]).
+     * replace the one there. A server with `copy-data` copies them itself; any other does it with its
+     * `cp` if the host's «copiar en el servidor» is on. If `cp` fails the copy goes on through the phone
+     * and the setting is turned off ([PasteReport.serverCopyTurnedOff]).
      */
     suspend fun copyAll(
         hostId: HostId,

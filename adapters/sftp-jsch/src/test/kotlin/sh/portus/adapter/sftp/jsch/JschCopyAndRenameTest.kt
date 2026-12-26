@@ -114,7 +114,13 @@ class JschCopyAndRenameTest {
         src.resolve("plain.txt").writeText("hello")
         Files.setPosixFilePermissions(src.resolve("plain.txt"), private)
         src.resolve("sub").createDirectories().resolve("inside.txt").writeText("nested")
-        val links = mapOf("to-file" to "plain.txt", "to-folder" to "sub", "to-parent" to "../src/sub", "to-nowhere" to "/missing/target")
+        val links = mapOf(
+            "to-file" to "plain.txt",
+            "to-folder" to "sub",
+            "to-parent" to "../src/sub",
+            "to-nowhere" to "/missing/target",
+            "to-a-pattern?" to "pla*in\\.txt",
+        )
         for ((name, target) in links) Files.createSymbolicLink(src.resolve(name), Path.of(target))
         if (server == Server.OPENSSH) fifo(src.resolve("pipe"))
 

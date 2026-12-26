@@ -191,6 +191,15 @@ interface SftpSession : SftpBrowserOps {
 
     /** Commands run on the server over the same SSH connection; null when the engine has none. */
     val serverShell: ServerShellOps? get() = null
+
+    /**
+     * Copies [from] to [to] inside the server by SFTP alone (its `copy-data` extension), so no byte
+     * passes through the phone and the account needs no permission to run commands.
+     * Null when it was not copied but another way may work: the server does not offer it or would not
+     * do it, or [to] is taken. An error is one that any other way would meet too. Unless the link
+     * dropped, neither leaves anything half copied.
+     */
+    suspend fun copyData(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError>? = null
     suspend fun close()
 }
 

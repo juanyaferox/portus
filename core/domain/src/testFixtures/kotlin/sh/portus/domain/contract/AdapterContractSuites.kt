@@ -43,7 +43,7 @@ import sh.portus.domain.port.outbound.SftpEngine
 import sh.portus.domain.port.outbound.SftpSession
 import sh.portus.domain.port.outbound.UploadSource
 
-private fun contractCheck(condition: Boolean, message: () -> String) {
+private inline fun contractCheck(condition: Boolean, message: () -> String) {
     if (!condition) throw AssertionError(message())
 }
 
@@ -154,11 +154,228 @@ object SftpEngineContractSuite {
             contractCheck(deletedAgain is DomainResult.Failure && deletedAgain.error is SftpError.NotFound) {
                 "delete of what is no longer there must fail with NotFound, got $deletedAgain"
             }
+
+            // 5. Every operation hits the file named, never a sibling with a similar name
+            verifyExactNames(session, writableRoot)
+
+            // 6. A copy inside the server is whole and replaces nothing, or did not happen
+            verifyCopyData(session, writableRoot.resolve("tck-copy-data"))
         } finally {
             session.close()
         }
         contractCheck(!session.isAlive) { "Closed session must report isAlive == false" }
     }
+
+    /** Names any Unix server may hold, each with the sibling a trimmed, globbed or unescaped path would hit. */
+    private val exactNames = mapOf(
+        "notas.txt " to "notas.txt",
+        " notas.txt" to "notas.txt",
+        "   " to " ",
+        ".. " to "...",
+        "¿Qué hacer?" to "¿Qué hacer!",
+        "Album *" to "Album 1",
+        "a\\b.txt" to "ab.txt",
+        "fin\\" to "fin",
+        "[1]" to "1",
+        "{a}" to "a",
+        "\"dobles\" y 'simples'" to "dobles y simples",
+        "#1 al 50%20" to "#1 al 50 ",
+        "canci\u00F3n.mp3" to "cancio\u0301n.mp3",
+        "fiesta \uD83C\uDF89.jpg" to "fiesta .jpg",
+        "dos\nlíneas" to "dos",
+    )
+
+    private suspend fun verifyExactNames(session: SftpSession, writableRoot: RemotePath) {
+        val outer = writableRoot.resolve("tck-names")
+        contractCheck(session.mkdir(outer).isSuccess) { "mkdir($outer) failed" }
+        val outside = outer.resolve("outside.txt")
+        session.write(outside, "outside")
+        verifyExactFiles(session, outer.resolve("files"))
+        verifyExactFolders(session, outer.resolve("folders"))
+        contractCheck(session.namesIn(outer) == setOf("outside.txt") && session.read(outside) == "outside") {
+            "Deleting a folder reached out of it"
+        }
+        contractCheck(session.delete(outer, recursive = true).isSuccess) { "delete($outer) failed" }
+    }
+
+    private suspend fun verifyExactFiles(session: SftpSession, box: RemotePath) {
+        val ops = session.transferOps!!
+        val names = exactNames.keys
+        val plain = names.withIndex().associate { (index, name) -> name to "plain-$index" }
+        session.makeBoxWithSiblings(box)
+
+        for (name in names) session.write(box.resolve(name), name)
+        session.checkBox(box, "upload", names)
+        for (node in (session.listDirectory(box) as DomainResult.Success).value) {
+            contractCheck(node.path == box.resolve(node.name) && RemotePath.of(node.path.value).name == node.name) {
+                "«${node.name}» is listed with the path «${node.path}»"
+            }
+        }
+        for (name in names) {
+            val file = box.resolve(name)
+            contractCheck(session.read(file) == name) { "Reading «$name» gave another file" }
+            val written = ops.writeChunks(file, flowOf("$name again".encodeToByteArray()))
+            contractCheck(written.isSuccess) { "writeChunks to «$name» failed: $written" }
+            val text = ops.readChunks(file).toList().joinToString("") { it.decodeToString() }
+            contractCheck(text == "$name again") { "readChunks of «$name» gave «$text»" }
+            val taken = session.createFile(file)
+            contractCheck(taken is DomainResult.Failure && taken.error is SftpError.AlreadyExists) {
+                "createFile must see that «$name» exists, got $taken"
+            }
+        }
+
+        val mode = PosixPermissions.fromOctal("600")!!
+        forEachName("chmod of") { session.chmod(box.resolve(it), mode) }
+        for (name in names) {
+            contractCheck((session.stat(box.resolve(name)) as? DomainResult.Success)?.value?.permissions == mode) {
+                "chmod missed «$name»"
+            }
+        }
+        session.checkBox(box, "chmod", names)
+
+        forEachName("rename from") { session.rename(box.resolve(it), box.resolve(plain.getValue(it))) }
+        session.checkBox(box, "rename from the name", plain.values)
+        forEachName("rename to") { session.rename(box.resolve(plain.getValue(it)), box.resolve(it)) }
+        session.checkBox(box, "rename to the name", names)
+
+        forEachName("copy of") { session.copy(box.resolve(it), box.resolve(plain.getValue(it))) }
+        forEachName("delete of") { session.delete(box.resolve(it), recursive = false) }
+        session.checkBox(box, "copy and delete", plain.values)
+        forEachName("copy to") { session.copy(box.resolve(plain.getValue(it)), box.resolve(it)) }
+        for (name in names) {
+            contractCheck(session.read(box.resolve(name)) == "$name again") { "copy of «$name» took another file" }
+        }
+        forEachName("delete of the copy of") { session.delete(box.resolve(plain.getValue(it)), recursive = false) }
+        forEachName("delete of") { session.delete(box.resolve(it), recursive = false) }
+        forEachName("createFile of") { session.createFile(box.resolve(it)) }
+        session.checkBox(box, "createFile", names)
+        contractCheck(session.delete(box, recursive = true).isSuccess) { "delete($box) failed" }
+    }
+
+    private suspend fun verifyExactFolders(session: SftpSession, box: RemotePath) {
+        val names = exactNames.keys
+        val target = box.resolve("target")
+        session.makeBoxWithSiblings(box)
+
+        forEachName("mkdir of") { session.mkdir(box.resolve(it)) }
+        for (name in names) {
+            val folder = box.resolve(name)
+            session.write(folder.resolve(name), name)
+            contractCheck(session.namesIn(folder) == setOf(name)) { "Opening «$name» did not list what it holds" }
+        }
+        // Asked of a folder inside: Apache MINA, the embedded server, trims the end of the whole path here.
+        forEachName("mkdir inside") { session.mkdir(box.resolve(it).resolve("nested")) }
+        for (name in names) {
+            val nested = box.resolve(name).resolve("nested")
+            contractCheck(session.realPath(nested) == DomainResult.ok(nested)) { "realPath changed «$name»" }
+        }
+
+        contractCheck(session.mkdir(target).isSuccess) { "mkdir($target) failed" }
+        forEachName("copy of folder") { session.copy(box.resolve(it), target.resolve(it)) }
+        for (name in names) {
+            contractCheck(session.read(target.resolve(name).resolve(name)) == name) { "copy of folder «$name» lost its file" }
+        }
+        contractCheck(session.delete(target, recursive = true).isSuccess) { "delete of a folder holding every name failed" }
+        session.checkBox(box, "delete of a folder holding every name", names)
+
+        contractCheck(session.mkdir(target).isSuccess) { "mkdir($target) failed" }
+        forEachName("move of folder") { session.rename(box.resolve(it), target.resolve(it)) }
+        contractCheck(session.namesIn(target) == names) { "A moved folder changed its name" }
+        session.checkBox(box, "move of folders", setOf("target"))
+        forEachName("delete of folder") { session.delete(target.resolve(it), recursive = true) }
+        contractCheck(session.namesIn(target)?.isEmpty() == true) { "A deleted folder is still there" }
+        contractCheck(session.delete(box, recursive = true).isSuccess) { "delete($box) failed" }
+    }
+
+    private suspend fun verifyCopyData(session: SftpSession, box: RemotePath) {
+        val file = box.resolve("file.txt")
+        val folder = box.resolve("folder")
+        val copy = box.resolve("copy")
+        val fileMode = PosixPermissions.fromOctal("600")!!
+        val folderMode = PosixPermissions.fromOctal("750")!!
+        suspend fun modeOf(path: RemotePath) = (session.stat(path) as? DomainResult.Success)?.value?.permissions
+        contractCheck(session.mkdir(box).isSuccess && session.mkdir(folder).isSuccess) { "mkdir($folder) failed" }
+        session.write(file, "file")
+        contractCheck(session.chmod(file, fileMode).isSuccess) { "chmod($file) failed" }
+        for (name in exactNames.keys) session.write(folder.resolve(name), name)
+        contractCheck(session.mkdir(folder.resolve("nested")).isSuccess) { "mkdir in $folder failed" }
+        session.write(folder.resolve("nested").resolve("deep.txt"), "deep")
+        contractCheck(session.chmod(folder, folderMode).isSuccess) { "chmod($folder) failed" }
+
+        val copied = session.copyData(file, copy)
+        if (copied == null) {
+            contractCheck(session.namesIn(box) == setOf("file.txt", "folder")) { "A copy that was not done left something" }
+        } else {
+            contractCheck(copied.isSuccess && session.read(copy) == "file" && modeOf(copy) == fileMode) {
+                "The copy of a file is not like it: $copied, ${modeOf(copy)}"
+            }
+            for (taken in listOf(copy, folder)) for (source in listOf(file, folder)) {
+                val result = session.copyData(source, taken)
+                contractCheck(result == null) { "copyData of $source over $taken must leave it to others, got $result" }
+            }
+            contractCheck(session.read(copy) == "file" && modeOf(copy) == fileMode) { "copyData touched what was there" }
+
+            val folderCopy = box.resolve("folder copy")
+            val copiedFolder = session.copyData(folder, folderCopy)
+            contractCheck(copiedFolder?.isSuccess == true) { "copyData of a folder failed: $copiedFolder" }
+            contractCheck(session.namesIn(folderCopy) == exactNames.keys + "nested" && modeOf(folderCopy) == folderMode) {
+                "The copy of a folder is not like it"
+            }
+            for (name in exactNames.keys) {
+                contractCheck(session.read(folderCopy.resolve(name)) == name) { "copyData of «$name» took another file" }
+            }
+            contractCheck(session.read(folderCopy.resolve("nested").resolve("deep.txt")) == "deep") { "copyData lost a nested file" }
+
+            val missing = session.copyData(box.resolve("missing"), box.resolve("other"))
+            contractCheck(missing is DomainResult.Failure && missing.error is SftpError.NotFound) {
+                "copyData of what is not there must fail with NotFound, got $missing"
+            }
+            contractCheck(session.namesIn(box) == setOf("file.txt", "folder", "copy", "folder copy")) { "copyData left something" }
+        }
+        contractCheck(session.delete(box, recursive = true).isSuccess) { "delete($box) failed" }
+    }
+
+    private suspend fun forEachName(step: String, action: suspend (name: String) -> DomainResult<Unit, SftpError>) {
+        for (name in exactNames.keys) {
+            val result = action(name)
+            contractCheck(result.isSuccess) { "$step «$name» failed: $result" }
+        }
+    }
+
+    private suspend fun SftpSession.makeBoxWithSiblings(box: RemotePath) {
+        contractCheck(mkdir(box).isSuccess) { "mkdir($box) failed" }
+        for (sibling in exactNames.values.toSet()) {
+            write(box.resolve(sibling), sibling)
+            contractCheck(chmod(box.resolve(sibling), siblingMode).isSuccess) { "chmod of «$sibling» failed" }
+        }
+    }
+
+    /** After [step], [box] holds every sibling untouched and, of the rest, just [others]. */
+    private suspend fun SftpSession.checkBox(box: RemotePath, step: String, others: Collection<String>) {
+        val listed = (listDirectory(box) as DomainResult.Success).value.associateBy { it.name }
+        val siblings = exactNames.values.toSet()
+        val expected = siblings + others
+        val wrong = (listed.keys - expected) + (expected - listed.keys)
+        contractCheck(wrong.isEmpty()) { "After $step, lost or unexpected: ${wrong.take(3).map { "«$it»" }}" }
+        for (sibling in siblings) {
+            contractCheck(listed.getValue(sibling).permissions == siblingMode && read(box.resolve(sibling)) == sibling) {
+                "The $step touched the sibling «$sibling»"
+            }
+        }
+    }
+
+    private val siblingMode = PosixPermissions.fromOctal("640")!!
+
+    private suspend fun SftpSession.write(path: RemotePath, text: String) {
+        val written = transferOps!!.uploadFrom(path, ByteArrayUploadSource(text.encodeToByteArray()))
+        contractCheck(written.isSuccess) { "Upload to «$path» failed: $written" }
+    }
+
+    private suspend fun SftpSession.read(path: RemotePath): String? =
+        (transferOps!!.readRange(path, 0L, 1024) as? DomainResult.Success)?.value?.decodeToString()
+
+    private suspend fun SftpSession.namesIn(folder: RemotePath): Set<String>? =
+        (listDirectory(folder) as? DomainResult.Success)?.value?.map { it.name }?.toSet()
 
     /** What is already at a name stays there, unless a rename is asked to replace it; and then only a file. */
     private suspend fun verifyNothingIsReplaced(session: SftpSession, box: RemotePath) {

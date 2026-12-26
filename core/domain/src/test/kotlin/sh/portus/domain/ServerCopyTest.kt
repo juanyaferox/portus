@@ -25,13 +25,14 @@ import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.PasteReport
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.ServerCopyCheck
+import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.SaveHostRequest
 import sh.portus.domain.service.ManageHostsService
 import sh.portus.domain.service.MutateRemoteNodeService
 import sh.portus.domain.service.SessionCoordinator
 
-/** «Copiar en el servidor»: who copies (the server's `cp` or the phone), and what happens when `cp` fails. */
+/** Who copies inside a server (its `copy-data`, its `cp` with «Copiar en el servidor» on, or the phone), and what happens when one fails. */
 class ServerCopyTest {
 
     private class Rig(dispatcher: TestDispatcher) {
@@ -115,10 +116,17 @@ class ServerCopyTest {
     }
 
     @Test
-    fun `A name already in the destination stays, the server's copy goes next to it and the setting stays on`() = runTest {
+    fun `A name already in the destination stays, cp's copy goes next to it and the setting stays on`() =
+        verifyTakenNameStays { shellCopyAllowed = true }
+
+    @Test
+    fun `A name already in the destination stays, and copy-data's copy goes next to it`() =
+        verifyTakenNameStays { offersCopyData = true }
+
+    private fun verifyTakenNameStays(server: FakeSftpSession.() -> Unit) = runTest {
         val rig = Rig(StandardTestDispatcher(testScheduler))
         val id = rig.host(copyOnServer = true)
-        rig.session.shellCopyAllowed = true
+        rig.session.server()
         rig.session.nodes[RemotePath.of("/dst/a.txt")] = FakeSftpSession.fileNode(RemotePath.of("/dst/a.txt"), sizeBytes = 1)
 
         val result = rig.mutate.copyAll(id, listOf(RemotePath.of("/srv/a.txt")), RemotePath.of("/dst"))
@@ -127,6 +135,42 @@ class ServerCopyTest {
         assertEquals(1, rig.session.serverCopies)
         assertEquals(1L, rig.session.nodes.getValue(RemotePath.of("/dst/a.txt")).sizeBytes)
         assertEquals(10L, rig.session.nodes.getValue(RemotePath.of("/dst/a (1).txt")).sizeBytes)
+        assertTrue(rig.copyOnServerOf(id))
+    }
+
+    @Test
+    fun `A server that offers copy-data copies by itself with the setting off and cp forbidden`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.host(copyOnServer = false)
+        rig.session.offersCopyData = true
+
+        assertEquals(PasteReport(rig.both), rig.copyBoth(id))
+        assertEquals(2, rig.session.serverCopies)
+        assertEquals(0, rig.session.phoneCopies)
+    }
+
+    @Test
+    fun `copy-data comes before cp, so a cp that is no longer allowed is not missed`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.host(copyOnServer = true)
+        rig.session.offersCopyData = true
+        rig.session.shellCopyAllowed = false
+
+        assertEquals(PasteReport(rig.both), rig.copyBoth(id))
+        assertEquals(2, rig.session.serverCopies)
+        assertTrue(rig.copyOnServerOf(id))
+    }
+
+    @Test
+    fun `A file that can not be read is not tried again through the phone`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.host(copyOnServer = true)
+        val denied = SftpError.PermissionDenied(RemotePath.of("/srv/a.txt"))
+        rig.session.offersCopyData = true
+        rig.session.fs.unreadable[RemotePath.of("/srv/a.txt")] = denied
+
+        assertEquals(PasteReport(emptyList(), denied), rig.copyBoth(id))
+        assertEquals(0, rig.session.phoneCopies)
         assertTrue(rig.copyOnServerOf(id))
     }
 

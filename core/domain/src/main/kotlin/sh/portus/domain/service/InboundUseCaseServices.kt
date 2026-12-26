@@ -341,6 +341,8 @@ class MutateRemoteNodeService(
         from: RemotePath,
         newName: String,
     ): DomainResult<RemotePath, SftpError> {
+        // A name left as the server has it was not typed: trimming it would rename the item.
+        if (newName == from.name) return DomainResult.ok(from)
         val clean = newName.trim()
         if (clean.isEmpty() || clean.contains('/') || clean == "." || clean == "..") {
             return DomainResult.err(SftpError.InvalidPath(newName))
@@ -458,14 +460,19 @@ class MutateRemoteNodeService(
             val temp = copyTempPathFor(source, destinationDir)
             if (source in copied) return@pasteAll DomainResult.ok(temp)
             session.delete(temp, recursive = true) // What an interrupted copy left.
-            if (onServer && copyOnServer(session, source, temp) != ServerCopyResult.Copied) {
-                onServer = false
-                turnedOff = true
-                session.delete(temp, recursive = true)
+            var result = session.copyData(source, temp)
+            if (result == null && onServer) {
+                if (copyOnServer(session, source, temp) == ServerCopyResult.Copied) {
+                    result = DomainResult.ok(Unit)
+                } else {
+                    onServer = false
+                    turnedOff = true
+                    session.delete(temp, recursive = true)
+                }
             }
-            val result = if (onServer) DomainResult.ok(Unit) else session.copy(source, temp)
-            if (result is DomainResult.Success) copied += source
-            result.map { temp }
+            val done = result ?: session.copy(source, temp)
+            if (done is DomainResult.Success) copied += source
+            done.map { temp }
         }
         if (report.error != null) {
             val unfinished = copyTempPathFor(sources.first { it !in report.pasted }, destinationDir)

@@ -5,6 +5,11 @@ data class PathSegment(
     val fullPath: RemotePath,
 )
 
+/**
+ * An absolute path on the server, normalized («//», «.», «..») but with every name kept as the server
+ * has it: `notas.txt ` and `notas.txt` are two files. What the user types is trimmed where it comes in
+ * ([parseOrError] for a whole path).
+ */
 @JvmInline
 value class RemotePath private constructor(val value: String) {
     val isRoot: Boolean get() = value == "/"
@@ -19,12 +24,18 @@ value class RemotePath private constructor(val value: String) {
     }
 
     fun resolve(child: String): RemotePath {
-        val cleaned = child.trim()
-        if (cleaned.isEmpty() || cleaned == ".") return this
-        if (cleaned.startsWith("/")) return of(cleaned)
-        val combined = if (isRoot) "/$cleaned" else "$value/$cleaned"
+        if (child.isEmpty() || child == ".") return this
+        if (child.startsWith("/")) return of(child)
+        val combined = if (isRoot) "/$child" else "$value/$child"
         return of(combined)
     }
+
+    /**
+     * The entry the server lists as [name] in this folder; null when that is not the name of one entry
+     * (empty, «.», «..», or holding a «/» or NUL), so a listing can never lead out of the folder.
+     */
+    fun entry(name: String): RemotePath? =
+        if (name.isEmpty() || name == "." || name == ".." || '/' in name || '\u0000' in name) null else resolve(name)
 
     /** Whether [other] is this path or lies inside it, by whole names: «/srv/a» does not hold «/srv/ab». */
     operator fun contains(other: RemotePath): Boolean =
@@ -48,10 +59,8 @@ value class RemotePath private constructor(val value: String) {
         val ROOT: RemotePath = RemotePath("/")
 
         fun of(raw: String): RemotePath {
-            val trimmed = raw.trim()
-            if (trimmed.isEmpty() || trimmed == "/") return ROOT
             val stack = ArrayDeque<String>()
-            for (part in trimmed.split('/')) {
+            for (part in raw.split('/')) {
                 when (part) {
                     "", "." -> Unit
                     ".." -> if (stack.isNotEmpty()) stack.removeLast()
@@ -62,6 +71,7 @@ value class RemotePath private constructor(val value: String) {
             return RemotePath("/" + stack.joinToString("/"))
         }
 
+        /** A path typed by the user: the spaces around it are not part of it. */
         fun parseOrError(raw: String): DomainResult<RemotePath, SftpError> {
             val trimmed = raw.trim()
             if (trimmed.isEmpty() || trimmed.contains('\u0000')) {

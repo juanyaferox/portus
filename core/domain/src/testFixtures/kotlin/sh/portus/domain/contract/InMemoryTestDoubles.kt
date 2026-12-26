@@ -396,6 +396,9 @@ class FakeSftpSession(
     private var alive: Boolean = true
     override val isAlive: Boolean get() = alive
 
+    /** Whether the server offers `copy-data`, as OpenSSH does since 9.0. */
+    var offersCopyData: Boolean = false
+
     /** Whether the account may run `cp` on the server; tests revoke it, make it throw or hang. */
     var shellCopyAllowed: Boolean = false
     var shellCopyThrows: Boolean = false
@@ -423,6 +426,14 @@ class FakeSftpSession(
                 is DomainResult.Failure -> ServerCopyResult.Failed(copied.error.toString())
             }
         }
+    }
+
+    override suspend fun copyData(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError>? {
+        if (!offersCopyData) return null
+        checkFailure()?.let { return DomainResult.err(it) }
+        if (to in nodes) return null
+        fs.unreadable[from]?.let { return DomainResult.err(it) }
+        return copyTree(from, to).also { if (it is DomainResult.Success) serverCopies++ }
     }
 
     private fun contentOf(path: RemotePath): ByteArray =

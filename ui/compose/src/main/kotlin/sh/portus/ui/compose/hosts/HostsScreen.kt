@@ -770,8 +770,8 @@ internal fun HostEditorSheetContent(
                 title = "Copiar en el servidor",
                 subtitle = when {
                     form.checkingServerCopy -> "Comprobando que el servidor deja usar cp…"
-                    form.copyOnServer -> "Las copias las hace el propio servidor con cp"
-                    else -> "Las copias pasan por el móvil"
+                    form.copyOnServer -> "Usa cp si el servidor no copia por SFTP"
+                    else -> "Solo para servidores sin copia por SFTP"
                 },
                 checked = form.copyOnServer,
                 enabled = !form.checkingServerCopy,
