@@ -179,6 +179,7 @@ class FakeLocalFileGateway(
 ) : LocalFileGateway {
     val cachedFiles = LinkedHashMap<String, ByteArray>()
     val downloadedFiles = LinkedHashMap<String, ByteArray>()
+    val downloadedDates = LinkedHashMap<String, Long>()
 
     /** Number of writes whose writer lambda returned a failure (partial file discarded). */
     var discardedWrites: Int = 0
@@ -215,8 +216,12 @@ class FakeLocalFileGateway(
     override suspend fun writeStreamToDownloads(
         fileName: String,
         mimeType: String,
+        modifiedAtEpochMillis: Long,
         writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
-    ): DomainResult<LocalFileRef, SftpError> = writeStream(downloadedFiles, "/downloads/Portus/", fileName, mimeType, writer)
+    ): DomainResult<LocalFileRef, SftpError> {
+        downloadedDates[fileName] = modifiedAtEpochMillis
+        return writeStream(downloadedFiles, "/downloads/Portus/", fileName, mimeType, writer)
+    }
 
     override suspend fun writeRandomAccessToCache(
         fileName: String,
@@ -227,8 +232,12 @@ class FakeLocalFileGateway(
     override suspend fun writeRandomAccessToDownloads(
         fileName: String,
         mimeType: String,
+        modifiedAtEpochMillis: Long,
         writer: suspend (RandomAccessSink) -> DomainResult<Long, SftpError>,
-    ): DomainResult<LocalFileRef, SftpError> = writeRandom(downloadedFiles, "/downloads/Portus/", fileName, mimeType, writer)
+    ): DomainResult<LocalFileRef, SftpError> {
+        downloadedDates[fileName] = modifiedAtEpochMillis
+        return writeRandom(downloadedFiles, "/downloads/Portus/", fileName, mimeType, writer)
+    }
 
     private suspend fun writeStream(
         target: MutableMap<String, ByteArray>,

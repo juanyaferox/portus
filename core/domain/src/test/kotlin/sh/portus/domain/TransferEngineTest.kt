@@ -138,6 +138,26 @@ class TransferEngineTest {
     }
 
     @Test
+    fun `a download is saved with the date the file has on the server`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val photo = RemotePath.of("/srv/photo.jpg")
+            h.fs.putFile(photo, "jpeg".toByteArray())
+            for (randomAccess in listOf(true, false)) {
+                h.localFiles.randomAccess = randomAccess
+                h.localFiles.downloadedDates.clear()
+                h.service.enqueueDownloads(h.hostId, listOf(photo))
+                h.scope.advanceUntilIdle()
+                val expected = mapOf("photo.jpg" to h.fs.nodes.getValue(photo).modifiedAtEpochMillis)
+                assertEquals(expected, h.localFiles.downloadedDates, "random access: $randomAccess")
+            }
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
     fun `an upload that replaces a file keeps its permissions, when the server lets`() = runTest {
         val h = Harness(this)
         try {
