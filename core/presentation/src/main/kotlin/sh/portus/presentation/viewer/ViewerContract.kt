@@ -20,6 +20,16 @@ data class TextMatchUi(
     val end: Int,
 )
 
+/** An image of the open folder, in the order the folder shows them. */
+data class ViewerPhoto(
+    val remotePath: String,
+    val fileName: String,
+    val sizeBytes: Long,
+    val thumbnailPath: String? = null,
+    /** The whole image, once this viewer has downloaded it. */
+    val localPath: String? = null,
+)
+
 sealed interface ViewerContentUi {
     val hostId: String
     val remotePath: String
@@ -76,8 +86,11 @@ sealed interface ViewerContentUi {
         val progress: Float? = null,
         val progressLabel: String? = null,
         val error: UiMessage? = null,
+        /** The images one swipe apart, this one included; empty when it was opened on its own. */
+        val photos: List<ViewerPhoto> = emptyList(),
     ) : ViewerContentUi {
         val isReady: Boolean get() = localPath != null
+        val photoIndex: Int get() = photos.indexOfFirst { it.remotePath == remotePath }
     }
 }
 
@@ -94,8 +107,16 @@ data class ViewerState(
 
 sealed interface ViewerIntent {
     data class OpenText(val hostId: String, val remotePath: String, val fileName: String, val sizeBytes: Long) : ViewerIntent
-    data class OpenImage(val hostId: String, val remotePath: String, val fileName: String, val sizeBytes: Long) : ViewerIntent
+    data class OpenImage(
+        val hostId: String,
+        val remotePath: String,
+        val fileName: String,
+        val sizeBytes: Long,
+        val photos: List<ViewerPhoto> = emptyList(),
+    ) : ViewerIntent
     data class OpenPdf(val hostId: String, val remotePath: String, val fileName: String, val sizeBytes: Long) : ViewerIntent
+    /** The photo at [index] is the one on screen now. */
+    data class ShowPhoto(val index: Int) : ViewerIntent
     data object Close : ViewerIntent
 
     data object ToggleWrap : ViewerIntent

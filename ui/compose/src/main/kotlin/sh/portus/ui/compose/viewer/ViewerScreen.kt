@@ -8,8 +8,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +32,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -54,7 +61,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -97,8 +106,10 @@ import sh.portus.presentation.viewer.ViewerEffect
 import sh.portus.presentation.viewer.ViewerIntent
 import sh.portus.presentation.viewer.ViewerWindow
 import sh.portus.ui.compose.common.LocalImageState
+import sh.portus.ui.compose.common.rememberThumbnail
 import sh.portus.ui.compose.common.rememberViewerImage
 import sh.portus.ui.compose.common.toSpanishText
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -158,7 +169,10 @@ private fun ViewerTopBar(
                     content.charset.takeIf { !content.isLoading && !content.isBinary },
                     "${content.lines.size} líneas".takeIf { !content.isLoading && !content.isBinary },
                 ).joinToString(" · ")
-                is ViewerContentUi.Media -> content.sizeLabel
+                is ViewerContentUi.Media -> listOfNotNull(
+                    "${content.photoIndex + 1}/${content.photos.size}".takeIf { content.photos.size > 1 },
+                    content.sizeLabel.takeIf { it.isNotBlank() },
+                ).joinToString(" · ")
             }
             Text(
                 text = if (subtitle.isBlank()) content.remotePath else "$subtitle · ${content.remotePath}",
@@ -519,18 +533,57 @@ private fun MediaViewerBody(
     content: ViewerContentUi.Media,
     onIntent: (ViewerIntent) -> Unit,
 ) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (content.kind == MediaKind.PDF) PortusThemeTokens.colors.canvas else Color.Black),
+    ) {
+        if (content.photos.size > 1) PhotoPager(content, onIntent) else MediaPage(content, onIntent)
+    }
+}
+
+/** The images of the folder, one swipe apart. A zoomed one keeps the finger for itself. */
+@Composable
+private fun PhotoPager(
+    content: ViewerContentUi.Media,
+    onIntent: (ViewerIntent) -> Unit,
+) {
+    val pager = rememberPagerState(initialPage = content.photoIndex) { content.photos.size }
+    var zoomed by remember { mutableStateOf(false) }
+    LaunchedEffect(pager.settledPage) { onIntent(ViewerIntent.ShowPhoto(pager.settledPage)) }
+
+    HorizontalPager(
+        state = pager,
+        userScrollEnabled = !zoomed,
+        key = { content.photos[it].remotePath },
+        modifier = Modifier.fillMaxSize(),
+    ) { index ->
+        val photo = content.photos[index]
+        // The neighbour that shows while the finger drags has only what is already on the phone.
+        val page = if (index == content.photoIndex) {
+            content
+        } else {
+            content.copy(localPath = photo.localPath, progress = null, progressLabel = null, error = null)
+        }
+        MediaPage(page, onIntent, thumbnailPath = photo.thumbnailPath, onZoomed = { zoomed = it })
+    }
+}
+
+@Composable
+private fun MediaPage(
+    content: ViewerContentUi.Media,
+    onIntent: (ViewerIntent) -> Unit,
+    thumbnailPath: String? = null,
+    onZoomed: (Boolean) -> Unit = {},
+) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
     val dot = PortusThemeTokens.dot
     val localPath = content.localPath
     val isPdf = content.kind == MediaKind.PDF
+    val thumbnail by rememberThumbnail(thumbnailPath)
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(if (isPdf) colors.canvas else Color.Black),
-        contentAlignment = Alignment.Center,
-    ) {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         when {
             content.error != null -> CenteredMessage(
                 title = if (isPdf) "No se pudo cargar el PDF" else "No se pudo cargar la imagen",
@@ -540,6 +593,15 @@ private fun MediaViewerBody(
                 secondaryLabel = "Abrir con otra app",
                 onSecondary = { onIntent(ViewerIntent.OpenExternally) },
             )
+            localPath == null && thumbnail != null -> {
+                PhotoThumbnail(thumbnail!!)
+                PortusProgressBar(
+                    progress = content.progress?.takeIf { it > 0f },
+                    color = colors.accent,
+                    trackColor = Color.White.copy(alpha = 0.18f),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 24.dp),
+                )
+            }
             localPath == null -> Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.padding(32.dp),
@@ -567,29 +629,38 @@ private fun MediaViewerBody(
                 }
             }
             isPdf -> PdfDocumentView(path = localPath, onOpenExternally = { onIntent(ViewerIntent.OpenExternally) })
-            else -> ZoomableLocalImage(path = localPath)
+            else -> ZoomableLocalImage(path = localPath, thumbnail = thumbnail, onZoomed = onZoomed)
         }
     }
 }
 
+/** The photo as the listing had it, where the whole one is about to appear. */
 @Composable
-private fun ZoomableLocalImage(path: String) {
+private fun PhotoThumbnail(bitmap: ImageBitmap) {
+    Image(bitmap = bitmap, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+}
+
+@Composable
+private fun ZoomableLocalImage(path: String, thumbnail: ImageBitmap?, onZoomed: (Boolean) -> Unit) {
     val colors = PortusThemeTokens.colors
     val image by rememberViewerImage(path)
 
     when (val state = image) {
-        LocalImageState.Loading -> CircularProgressIndicator(color = colors.accent)
+        LocalImageState.Loading -> if (thumbnail != null) PhotoThumbnail(thumbnail) else CircularProgressIndicator(color = colors.accent)
         LocalImageState.Failed -> CenteredMessage(
             title = "Formato no compatible",
             detail = "Android no puede mostrar esta imagen. Prueba «Abrir con otra app».",
         )
-        is LocalImageState.Ready -> ZoomableImage(state.bitmap)
+        is LocalImageState.Ready -> ZoomableImage(state.bitmap, onZoomed)
     }
 }
 
-/** Pinch and double tap zoom where the fingers are; one finger moves the zoomed image. */
+/**
+ * Pinch and double tap zoom where the fingers are; one finger moves the zoomed image, and at its
+ * own size leaves the swipe to the photos around it.
+ */
 @Composable
-private fun ZoomableImage(bitmap: ImageBitmap) {
+private fun ZoomableImage(bitmap: ImageBitmap, onZoomed: (Boolean) -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var viewport by remember { mutableStateOf(Size(1f, 1f)) }
@@ -612,6 +683,7 @@ private fun ZoomableImage(bitmap: ImageBitmap) {
         val maxX = max(0f, (fitted.width * newScale - viewport.width) / 2f)
         val maxY = max(0f, (fitted.height * newScale - viewport.height) / 2f)
         scale = newScale
+        onZoomed(newScale > 1f)
         offset = Offset(moved.x.coerceIn(-maxX, maxX), moved.y.coerceIn(-maxY, maxY))
     }
 
@@ -635,7 +707,7 @@ private fun ZoomableImage(bitmap: ImageBitmap) {
                 )
             }
             .pointerInput(bitmap, viewport) {
-                detectTransformGestures { centroid, pan, zoom, _ ->
+                detectZoomAndDrag(ownsDrag = { scale > 1f }) { centroid, pan, zoom ->
                     doubleTapZoom?.cancel()
                     zoomTo(scale * zoom, centroid, pan)
                 }
@@ -647,6 +719,33 @@ private fun ZoomableImage(bitmap: ImageBitmap) {
                 translationY = offset.y,
             ),
     )
+}
+
+/** `detectTransformGestures` for something inside a pager: a single finger is only taken while [ownsDrag]. */
+private suspend fun PointerInputScope.detectZoomAndDrag(
+    ownsDrag: () -> Boolean,
+    onGesture: (centroid: Offset, pan: Offset, zoom: Float) -> Unit,
+) = awaitEachGesture {
+    var zoomSoFar = 1f
+    var panSoFar = Offset.Zero
+    var pastSlop = false
+    awaitFirstDown(requireUnconsumed = false)
+    do {
+        val event = awaitPointerEvent()
+        val taken = event.changes.any { it.isConsumed }
+        if (!taken && (ownsDrag() || event.changes.count { it.pressed } > 1)) {
+            val zoom = event.calculateZoom()
+            val pan = event.calculatePan()
+            zoomSoFar *= zoom
+            panSoFar += pan
+            val pinched = abs(1f - zoomSoFar) * event.calculateCentroidSize(useCurrent = false)
+            pastSlop = pastSlop || pinched > viewConfiguration.touchSlop || panSoFar.getDistance() > viewConfiguration.touchSlop
+            if (pastSlop) {
+                if (zoom != 1f || pan != Offset.Zero) onGesture(event.calculateCentroid(useCurrent = false), pan, zoom)
+                event.changes.forEach { if (it.positionChanged()) it.consume() }
+            }
+        }
+    } while (!taken && event.changes.any { it.pressed })
 }
 
 @Composable
