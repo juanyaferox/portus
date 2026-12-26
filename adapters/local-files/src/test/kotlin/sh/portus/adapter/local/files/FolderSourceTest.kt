@@ -69,7 +69,7 @@ class FolderSourceTest {
         ).apply {
             files.forEach { file ->
                 addRow(
-                    arrayOf(
+                    arrayOf<Any?>(
                         file.relativeTo(base).path,
                         file.name,
                         if (file.isDirectory) Document.MIME_TYPE_DIR else "image/jpeg",
