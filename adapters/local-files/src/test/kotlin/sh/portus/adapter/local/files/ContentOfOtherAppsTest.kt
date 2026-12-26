@@ -27,6 +27,7 @@ import org.robolectric.Shadows.shadowOf
 import sh.portus.domain.contract.LocalSourceGatewayContractSuite
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.LocalSourceInfo
+import sh.portus.domain.model.SftpError
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -150,6 +151,40 @@ class ContentOfOtherAppsTest {
         File(context.cacheDir, "shared_text").listFiles()!!.single().setLastModified(System.currentTimeMillis() - 8L * 24 * 3600 * 1000)
         val new = (gateway.saveText("nueva.txt", "b") as DomainResult.Success).value
         assertEquals(listOf(new), gateway.describe(listOf(old.ref, new.ref)))
+    }
+
+    @Test
+    fun aFileToFillHoldsWhatIsWrittenInItAndGoesAwayWithItsUpload() = runTest {
+        val made = (gateway.newFile("nota.txt") { DomainResult.ok(0L) } as DomainResult.Success).value
+        File(made.absolutePath).writeText("hola")
+
+        assertEquals(listOf(LocalSourceInfo(made.ref, "nota.txt", 4L, "text/plain")), gateway.describe(listOf(made.ref)))
+        assertTrue(gateway.keepAccess(made.ref))
+        gateway.releaseAccess(made.ref)
+        assertFalse(File(made.absolutePath).exists())
+    }
+
+    @Test
+    fun aFileThatCouldNotBeFilledLeavesNothingBehind() = runTest {
+        val error = SftpError.Disconnected()
+
+        assertEquals(DomainResult.err(error), gateway.newFile("nota.txt") { DomainResult.err(error) })
+        assertEquals(emptyList<File>(), File(context.cacheDir, "shared_text").listFiles()!!.toList())
+    }
+
+    @Test
+    fun aFileOfAServerCanBePickedForAnother() = runTest {
+        val servers = "${context.packageName}.documents"
+        serve(servers, ofPackage = context.packageName)
+        temp.newFile("foto.jpg").writeBytes(ByteArray(10))
+        val gateway = AndroidLocalSourceGateway(context, serversAuthority = servers)
+        val picked = "content://$servers/foto.jpg"
+
+        assertEquals("foto.jpg", gateway.describe(listOf(picked)).single().displayName)
+        assertTrue(gateway.open(picked) is DomainResult.Success)
+        assertTrue(gateway.keepAccess(picked))
+        assertEquals("Android has no permission to keep for an app's own files", emptySet<String>(), persisted())
+        assertEquals("nothing else of Portus's own", emptyList<Any>(), gateway.describe(listOf("content://${context.packageName}.fileprovider/foto.jpg")))
     }
 
     private fun persisted() = context.contentResolver.persistedUriPermissions.map { it.uri.toString() }.toSet()
