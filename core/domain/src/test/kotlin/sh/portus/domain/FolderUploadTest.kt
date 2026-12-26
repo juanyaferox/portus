@@ -190,7 +190,7 @@ class FolderUploadTest {
         val h = Harness(this, maxConcurrent = 2)
         try {
             h.connect()
-            h.sources.addFolder("tree:many", "many", (1..12).associate { "f$it.bin" to bytes(50_000, it) })
+            h.sources.addFolder("tree:many", "many", (1..12).associate { "f$it.bin" to bytes(150_000, it) })
             // A link that takes its time: files going up side by side overlap.
             h.fs.chunkGate = { _, _ -> yield() }
 
@@ -315,6 +315,127 @@ class FolderUploadTest {
             assertTrue(h.task().state is TransferState.Completed, "${h.task().state}")
             assertArrayEquals(b, h.contentOf("/srv/fotos/2026/b.jpg"))
             assertEquals(FolderFiles(found = 3, done = 3, failed = 0, listed = true), h.task().folderFiles)
+        } finally {
+            h.close()
+        }
+    }
+
+    /** Small and big files, some of them in subfolders, and one that is gone from the phone. */
+    private fun Harness.addMixed() {
+        val files = (1..100).associate { "f$it.txt" to bytes(it * 31, it) } +
+            (1..30).associate { "sub/p$it.jpg" to bytes(60_000 + it, it) } +
+            mapOf("sub/big.bin" to bytes(200_000, 3), "sub/deeper/last" to c, "empty" to ByteArray(0))
+        sources.addFolder("tree:mix", "mix", files, emptyFolders = listOf("nothing"))
+        sources.remove("tree:mix/f50.txt")
+    }
+
+    @Test
+    fun `Small files sent many at once leave the same on the server as one by one`() = runTest {
+        val outcomes = listOf(false, true).map { atOnce ->
+            val h = Harness(this)
+            try {
+                h.connect()
+                h.addMixed()
+                h.fs.smallFilesAtOnce = atOnce
+                h.fs.unwritable += RemotePath.of("/srv/mix/.f7.txt.portus-part")
+                h.start("tree:mix")
+                h.scope.advanceUntilIdle()
+
+                assertEquals(FolderFiles(found = 133, done = 132, failed = 1, listed = true), h.task().folderFiles)
+                assertEquals(emptyList<RemotePath>(), h.leftovers())
+                assertEquals(h.sources.openCount, h.sources.closeCount, "every source closed")
+                assertTrue(if (atOnce) h.fs.filesAtOnce > 100 else h.fs.filesAtOnce == 0, "at once: ${h.fs.filesAtOnce}")
+                h.task().state to h.fs.nodes.keys.sortedBy { it.value }.associateWith { h.fs.contents[it]?.toList() }
+            } finally {
+                h.close()
+            }
+        }
+        assertEquals(outcomes[0], outcomes[1])
+    }
+
+    @Test
+    fun `Pausing, cancelling or losing the link while small files go together does what it does with one`() = runTest {
+        for (what in listOf("pause", "cancel", "drop")) {
+            val h = Harness(this, maxConcurrent = 1)
+            try {
+                h.connect()
+                h.sources.addFolder("tree:small", "small", (1..40).associate { "f$it" to bytes(it, it) })
+                h.fs.smallFilesAtOnce = true
+                val gate = Channel<Unit>(Channel.UNLIMITED)
+                h.fs.chunkGate = { _, _ -> gate.receive() }
+                h.start("tree:small")
+                h.scope.advanceUntilIdle()
+                assertEquals(40, h.leftovers().size, "all of them are half way")
+
+                when (what) {
+                    "pause" -> h.service.pauseTransfer(h.task().id)
+                    "cancel" -> h.service.cancelTransfer(h.task().id)
+                    else -> h.engine.lastSession!!.close()
+                }
+                gate.send(Unit)
+                h.scope.advanceUntilIdle()
+                if (what == "pause") {
+                    assertTrue(h.task().state is TransferState.Paused, "${h.task().state}")
+                    assertNull(h.contentOf("/srv/small/f1"), "nothing goes up while paused")
+                    h.service.resumeTransfer(h.task().id)
+                    h.scope.advanceUntilIdle()
+                    assertTrue(h.task().state is TransferState.Running, "${h.task().state}")
+                }
+                if (what != "cancel") {
+                    repeat(200) { gate.send(Unit) }
+                    h.scope.advanceUntilIdle()
+                    assertTrue(h.task().state is TransferState.Completed, "$what: ${h.task().state}")
+                    assertTrue((1..40).all { h.contentOf("/srv/small/f$it").contentEquals(bytes(it, it)) }, what)
+                } else {
+                    assertEquals(TransferState.Cancelled, h.task().state)
+                    assertNull(h.contentOf("/srv/small/f1"))
+                }
+                assertEquals(emptyList<RemotePath>(), h.leftovers(), what)
+            } finally {
+                h.close()
+            }
+        }
+    }
+
+    @Test
+    fun `A resumed folder says that it is going up, also when all its files go together`() = runTest {
+        val h = Harness(this, maxConcurrent = 1)
+        try {
+            h.connect()
+            h.sources.addFolder("tree:small", "small", (1..40).associate { "f$it" to bytes(it, it) })
+            h.fs.smallFilesAtOnce = true
+            val walk = Channel<Unit>(Channel.UNLIMITED)
+            val gate = Channel<Unit>(Channel.UNLIMITED)
+            h.sources.walkGate = { entry -> if (entry.relativePath == "f1") walk.receive() }
+            h.fs.chunkGate = { _, _ -> gate.receive() }
+            h.start("tree:small")
+            h.scope.advanceUntilIdle()
+            h.service.pauseTransfer(h.task().id)
+            h.scope.advanceUntilIdle()
+            walk.send(Unit)
+            h.service.resumeTransfer(h.task().id)
+            h.scope.advanceUntilIdle()
+
+            assertEquals(40, h.leftovers().size, "they are on their way")
+            assertTrue(h.task().state is TransferState.Running, "${h.task().state}")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Two phone files that get the same name on the server do not mix`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            h.sources.addFolder("tree:x", "x", mapOf("a" to bytes(500, 1), "one\\b.txt" to bytes(900, 3), "two\\b.txt" to bytes(400, 5), "z" to c))
+            h.fs.smallFilesAtOnce = true
+            h.start("tree:x")
+            h.scope.advanceUntilIdle()
+
+            assertTrue(h.task().state is TransferState.Completed, "${h.task().state}")
+            assertEquals(2, h.fs.filesAtOnce, "only the other two go together")
+            assertTrue(listOf(bytes(900, 3), bytes(400, 5)).any { it.contentEquals(h.contentOf("/srv/x/b.txt")) })
         } finally {
             h.close()
         }
