@@ -610,7 +610,12 @@ class BrowserStore(
         val path = RemotePath.of(_state.value.currentPath)
         // Another folder is opening: it replaces this one, and reloading this one would undo that.
         if (loadJob?.isActive == true && loadingPath != path) return
-        val mode = if (isPullRefresh) LoadMode.PULL_REFRESH else LoadMode.SILENT_REFRESH
+        val mode = when {
+            isPullRefresh -> LoadMode.PULL_REFRESH
+            // Nothing listed yet: this takes over from the opening it cuts short, and is told as one.
+            !folderOpened -> LoadMode.OPEN
+            else -> LoadMode.SILENT_REFRESH
+        }
         loadDirectory(HostId(hostId), path, mode)
     }
 

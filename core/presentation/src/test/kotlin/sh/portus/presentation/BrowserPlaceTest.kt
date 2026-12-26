@@ -776,6 +776,28 @@ class BrowserPlaceTest {
     }
 
     @Test
+    fun `An upload that ends while the folder is first opening still says it is opening`() = browse { h ->
+        h.openBoth()
+        h.sources.add("content://u1", "u1.txt", "one".toByteArray())
+        val sent = CompletableDeferred<Unit>()
+        h.beta.fs.chunkGate = { _, _ -> sent.await() }
+        val plan = (h.transfers.planUpload(h.beta.id, RemotePath.of("/srv"), listOf("content://u1")) as DomainResult.Success).value
+        h.transfers.enqueueUploads(plan, ConflictPolicy.KEEP_BOTH)
+        h.scope.advanceUntilIdle()
+        val answer = CompletableDeferred<Unit>()
+        h.beta.fs.listGate = { answer.await() }
+
+        h.send(BrowserIntent.ActivateHost(h.beta.id.value))
+        sent.complete(Unit)
+        h.scope.advanceUntilIdle()
+
+        assertTrue(h.state.isLoading, "not an empty folder: one still to be read")
+        answer.complete(Unit)
+        h.scope.advanceUntilIdle()
+        assertEquals("beta:/srv [a.txt, b.txt, u1.txt]", h.state.place())
+    }
+
+    @Test
     fun `A rename that ends after moving on leaves alone what is selected there`() = browse { h ->
         h.openBoth()
         val gate = CompletableDeferred<Unit>()
