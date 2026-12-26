@@ -787,12 +787,16 @@ class FakeSftpEngine(
     /** False while the server is down (or the VPN off): every connect fails as unreachable. */
     var reachable: Boolean = true
 
+    /** Runs before each connect is answered: a test can hold it there. */
+    var connectGate: (suspend () -> Unit)? = null
+
     override suspend fun connect(
         target: ConnectionTarget,
         credentials: ResolvedCredentials,
         hostKeyVerifier: HostKeyVerifier,
     ): DomainResult<SftpSession, SftpError> {
         connectCalls++
+        connectGate?.invoke()
         if (!reachable) return DomainResult.err(SftpError.Unreachable(target.address.normalizedHost, target.address.port))
         val trusted = hostKeyVerifier.trustedKey(target.address.normalizedHost, target.address.port)
         val shown = otherServerKeys.firstOrNull { it.algorithm == trusted?.algorithm } ?: serverFingerprint
