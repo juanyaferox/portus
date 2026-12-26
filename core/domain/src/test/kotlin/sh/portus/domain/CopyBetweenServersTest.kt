@@ -126,6 +126,14 @@ class CopyBetweenServersTest {
 
         suspend fun finish(): TransferTask = await { it.isFinished }
 
+        /** Asked until it takes: the run that failed may not be over yet. */
+        suspend fun retry(id: TransferId) {
+            while (service.tasks.value.single { it.id == id }.state is TransferState.Failed) {
+                service.retryTransfer(id)
+                delay(10L)
+            }
+        }
+
         fun close() = scope.cancel()
     }
 
@@ -212,13 +220,13 @@ class CopyBetweenServersTest {
         pc.fs.chunkGate = { _, sent -> if (sent >= 690_000) pc.engine.reachable = false }
 
         copy("/srv/film.mkv")
-        await { it.state is TransferState.Retrying }
+        await { it.state is TransferState.Retrying || it.isFinished }
         pc.fs.chunkGate = null
         val failed = finish()
 
         assertEquals(TransferState.Failed(SftpError.OnServer("pc", SftpError.Unreachable("192.0.2.1", 22))), failed.state)
         pc.engine.reachable = true
-        service.retryTransfer(failed.id)
+        retry(failed.id)
         assertTrue(await { it.state is TransferState.Completed }.id == failed.id)
         assertArrayEquals(big, nas.contentOf("/srv/film.mkv"))
     }
@@ -302,6 +310,24 @@ class CopyBetweenServersTest {
     }
 
     @Test
+    fun `The small files of a folder are read and written many at once`() = test {
+        listOf(pc, nas).forEach { it.fs.smallFilesAtOnce = true }
+        pc.folder("/srv/web")
+        pc.folder("/srv/web/img")
+        val files = (1..150).associate { "/srv/web/${if (it % 2 == 0) "img/" else ""}f$it.txt" to bytes(it * 40, seed = it) } +
+            ("/srv/web/film.mkv" to big)
+        for ((path, contents) in files) pc.file(path, contents)
+
+        copy("/srv/web")
+        val task = finish()
+
+        assertEquals(FolderFiles(found = 151, done = 151, failed = 0, listed = true), task.folderFiles)
+        assertEquals(files.keys + "/srv/web/img", nas.paths("/srv/web"))
+        for ((path, contents) in files) assertArrayEquals(contents, nas.contentOf(path), path)
+        assertTrue(pc.fs.filesAtOnce > 100 && nas.fs.filesAtOnce > 100, "read ${pc.fs.filesAtOnce}, written ${nas.fs.filesAtOnce}")
+    }
+
+    @Test
     fun `What can not be read of a folder is left out and told, and the rest arrives`() = test {
         pc.folder("/srv/fotos")
         pc.file("/srv/fotos/a.jpg", bytes(5_000))
@@ -317,7 +343,7 @@ class CopyBetweenServersTest {
         assertEquals(setOf("/srv/fotos/b.jpg"), nas.paths("/srv/fotos"))
 
         pc.fs.unreadable.clear()
-        service.retryTransfer(task.id)
+        retry(task.id)
         assertTrue(await { it.state is TransferState.Completed }.folderFiles!!.done == 2)
     }
 

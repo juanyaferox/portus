@@ -1,11 +1,14 @@
 package sh.portus.domain
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.yield
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertArrayEquals
@@ -272,6 +275,55 @@ class FolderUploadTest {
             val sent = h.fs.bytesUploaded
             assertTrue(sent < a.size + c.size + big.size + big.size / 2, "resumed, not restarted, and nothing sent twice: $sent")
             assertEquals(emptyList<RemotePath>(), h.leftovers())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Cancelling a folder leaves no file half written on the server`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            h.addFotos()
+            h.fs.chunkGate = { _, sent -> if (sent > 0L) delay(1_000L) }
+            h.start()
+            h.scope.advanceTimeBy(500L)
+            assertTrue(h.leftovers().isNotEmpty())
+
+            h.service.cancelTransfer(h.task().id)
+            h.scope.advanceUntilIdle()
+
+            assertEquals(emptyList<RemotePath>(), h.leftovers())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Two folders carry on after a dropped link that catches both making their subfolders`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val files = (1..4).associate { "dia $it/foto.jpg" to bytes(100, it) }
+            h.sources.addFolder("tree:enero", "enero", files)
+            h.sources.addFolder("tree:febrero", "febrero", files)
+            val linkDown = CompletableDeferred<Unit>()
+            h.sources.walkGate = { linkDown.await() }
+            h.start("tree:enero")
+            h.start("tree:febrero")
+
+            h.engine.reachable = false
+            h.engine.lastSession!!.failNextWith = SftpError.Disconnected("connection reset")
+            linkDown.complete(Unit)
+            h.scope.advanceTimeBy(500)
+            h.engine.reachable = true
+            h.scope.advanceUntilIdle()
+
+            assertEquals(listOf(true, true), h.service.tasks.value.map { it.state is TransferState.Completed }, "${h.service.tasks.value.map { it.state }}")
+            for (month in listOf("enero", "febrero")) {
+                files.forEach { (path, contents) -> assertArrayEquals(contents, h.contentOf("/srv/$month/$path"), "$month/$path") }
+            }
         } finally {
             h.close()
         }

@@ -2,6 +2,7 @@ package sh.portus.domain.contract
 
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -448,6 +449,10 @@ class FakeSftpSession(
     /** The link died without a word: requests get no reply (they hang until cancelled). */
     var stalled: Boolean = false
 
+    /** Whether a request is still waiting for its reply on a [stalled] link. */
+    var isWaiting: Boolean = false
+        private set
+
     private var alive: Boolean = true
     override val isAlive: Boolean get() = alive
 
@@ -458,6 +463,7 @@ class FakeSftpSession(
     var shellCopyAllowed: Boolean = false
     var shellCopyThrows: Boolean = false
     var shellCopyHangs: Boolean = false
+    var shellCopyDropsLink: Boolean = false
 
     /** Copies made by the server itself, and copies that went through the phone. */
     var serverCopies: Int = 0
@@ -473,6 +479,10 @@ class FakeSftpSession(
 
         override suspend fun copy(from: RemotePath, to: RemotePath): ServerCopyResult {
             if (shellCopyHangs) awaitCancellation()
+            if (shellCopyDropsLink) {
+                alive = false
+                return ServerCopyResult.Failed("exit -1: ")
+            }
             if (shellCopyThrows) throw IllegalStateException("exec channel refused")
             if (!shellCopyAllowed) return ServerCopyResult.Failed("This service allows sftp connections only.")
             if (to in nodes) return ServerCopyResult.DestinationExists
@@ -720,7 +730,14 @@ class FakeSftpSession(
     }
 
     override suspend fun realPath(path: RemotePath): DomainResult<RemotePath, SftpError> {
-        if (stalled) awaitCancellation()
+        if (stalled) {
+            isWaiting = true
+            try {
+                awaitCancellation()
+            } finally {
+                isWaiting = false
+            }
+        }
         checkFailure()?.let { return DomainResult.err(it) }
         val node = nodes[path] ?: return DomainResult.err(SftpError.NotFound(path))
         return if (node is RemoteNode.Symlink) {
@@ -740,7 +757,10 @@ class FakeSftpSession(
         return DomainResult.ok(children)
     }
 
-    override suspend fun freeBytes(path: RemotePath): Long? = fs.freeBytes
+    override suspend fun freeBytes(path: RemotePath): Long? {
+        yield() // It is another question to the server: its answer comes after the listing.
+        return fs.freeBytes
+    }
 
     override suspend fun stat(path: RemotePath): DomainResult<RemoteNode, SftpError> {
         checkFailure()?.let { return DomainResult.err(it) }

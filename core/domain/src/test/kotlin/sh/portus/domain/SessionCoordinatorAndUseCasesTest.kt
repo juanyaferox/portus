@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -31,6 +32,7 @@ import sh.portus.domain.model.ChmodReport
 import sh.portus.domain.model.ConnectionTarget
 import sh.portus.domain.model.DeleteReport
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.KnownHost
@@ -293,6 +295,33 @@ class SessionCoordinatorAndUseCasesTest {
     }
 
     @Test
+    fun `A server closed while it connects stays closed, whether the connect works out or not`() = runTest {
+        for (reachable in listOf(true, false)) {
+            val rig = Rig(StandardTestDispatcher(testScheduler))
+            val losses = with(rig) { recordLosses() }
+            val id = rig.saveHost("nas", "192.0.2.5")
+            rig.manageSessions.connect(id)
+            rig.engine.lastSession!!.close()
+            val answer = CompletableDeferred<Unit>()
+            rig.engine.beforeAnswer = { answer.await() }
+            rig.engine.reachable = reachable
+            val reconnect = async { rig.manageSessions.connect(id) }
+            runCurrent()
+            assertEquals(SessionStatus.Connecting, rig.statusOf(id))
+
+            rig.manageSessions.disconnect(id)
+            answer.complete(Unit)
+
+            assertEquals(DomainResult.err(SftpError.Cancelled), reconnect.await())
+            assertNull(rig.statusOf(id))
+            assertEquals(false, rig.coordinator.isConnected(id))
+            assertEquals(false, rig.engine.lastSession!!.isAlive)
+            assertEquals(LastSessionState.CLOSED_BY_USER, rig.lastSessions.observe().first()?.state)
+            assertEquals(emptyList<ActiveSessionInfo>(), losses)
+        }
+    }
+
+    @Test
     fun `A healthy session is left alone by the check`() = runTest {
         val rig = Rig(StandardTestDispatcher(testScheduler))
         val id = rig.saveHost("nas", "10.8.0.5")
@@ -310,11 +339,25 @@ class SessionCoordinatorAndUseCasesTest {
         val id = rig.saveHost("nas", "10.8.0.5")
         rig.manageSessions.connect(id)
 
-        rig.engine.lastSession!!.stalled = true
+        val stuck = rig.engine.lastSession!!.apply { stalled = true }
         rig.manageSessions.checkSessions(roundTrip = true)
 
         assertEquals(2, rig.engine.connectCalls, "reconnected after the request timed out")
         assertEquals(SessionStatus.Connected, rig.statusOf(id))
+        assertFalse(stuck.isWaiting, "nobody waits for that reply any more")
+    }
+
+    @Test
+    fun `A request the engine gave up for silent counts as a dead link, though the link looks up`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.saveHost("nas", "10.8.0.5")
+        rig.manageSessions.connect(id)
+
+        val silent = rig.engine.lastSession!!.apply { failNextWith = SftpError.Failed(FailureReason.SERVER_TIMED_OUT) }
+        rig.manageSessions.checkSessions(roundTrip = true)
+
+        assertEquals(2, rig.engine.connectCalls)
+        assertTrue(rig.engine.lastSession !== silent)
     }
 
     @Test

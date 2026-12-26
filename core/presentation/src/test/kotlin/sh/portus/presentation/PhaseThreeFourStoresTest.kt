@@ -713,6 +713,33 @@ class PhaseThreeFourStoresTest {
     }
 
     @Test
+    fun `what is left on the disk stays while its folder reloads, and goes when the server changes`() = runTest {
+        val h = Harness(this)
+        try {
+            val nas = h.connect()
+            h.connect("vps", "10.8.0.6")
+            h.browser.dispatch(BrowserIntent.ActivateHost(nas))
+            h.fs.freeBytes = 4_000
+            h.browser.dispatch(BrowserIntent.Refresh)
+            h.scope.advanceUntilIdle()
+
+            val shown = mutableListOf<String?>()
+            val watching = h.scope.launch { h.browser.state.collect { shown += it.freeSpace } }
+            h.browser.dispatch(BrowserIntent.Refresh)
+            h.scope.advanceUntilIdle()
+            assertEquals(setOf("3.9 KB"), shown.toSet())
+            watching.cancel()
+
+            h.fs.listGate = { awaitCancellation() }
+            h.browser.dispatch(BrowserIntent.ActivateHost(h.browser.state.value.tabs.single { it.hostName == "vps" }.hostId))
+            h.scope.advanceUntilIdle()
+            assertNull(h.browser.state.value.freeSpace, "that was the other server's")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
     fun `the inspector counts what a folder takes while it is open`() = runTest {
         val h = Harness(this)
         try {
@@ -1027,6 +1054,25 @@ class PhaseThreeFourStoresTest {
             h.scope.advanceUntilIdle()
             assertEquals(listOf<UiMessage>(UiMessage.FilesUnreadable(3)), h.transferMessages())
             assertEquals(listOf("2.jpg"), h.transfersStore.state.value.pendingShare?.fileNames)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a phone folder shows in the listing as soon as it starts going up`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.sources.addFolder("tree:fotos", "fotos", mapOf("a.jpg" to ByteArray(50_000)))
+            val gate = Channel<Unit>(Channel.UNLIMITED)
+            h.fs.chunkGate = { _, _ -> gate.receive() }
+
+            h.transfersStore.dispatch(TransfersIntent.UploadFolder(hostId, "/srv", "tree:fotos"))
+            h.scope.advanceUntilIdle()
+
+            assertEquals(TransferStatusUi.RUNNING, h.transfersStore.state.value.items.single().status)
+            assertTrue(h.browser.state.value.items.any { it.fullName == "fotos" }, "${h.browser.state.value.items.map { it.fullName }}")
         } finally {
             h.close()
         }
