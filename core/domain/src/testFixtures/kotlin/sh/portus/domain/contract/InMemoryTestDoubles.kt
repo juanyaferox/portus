@@ -462,6 +462,7 @@ class FakeSftpSession(
     var shellCopyAllowed: Boolean = false
     var shellCopyThrows: Boolean = false
     var shellCopyHangs: Boolean = false
+    var shellCopyDropsLink: Boolean = false
 
     /** Copies made by the server itself, and copies that went through the phone. */
     var serverCopies: Int = 0
@@ -477,6 +478,10 @@ class FakeSftpSession(
 
         override suspend fun copy(from: RemotePath, to: RemotePath): ServerCopyResult {
             if (shellCopyHangs) awaitCancellation()
+            if (shellCopyDropsLink) {
+                alive = false
+                return ServerCopyResult.Failed("exit -1: ")
+            }
             if (shellCopyThrows) throw IllegalStateException("exec channel refused")
             if (!shellCopyAllowed) return ServerCopyResult.Failed("This service allows sftp connections only.")
             if (to in nodes) return ServerCopyResult.DestinationExists
