@@ -135,9 +135,9 @@ interface MutateRemoteNodeUseCase {
         permissions: PosixPermissions,
     ): DomainResult<Int, SftpError>
     /**
-     * Copies [sources] into [destinationDir]. With the host's «copiar en el servidor» on, the server
-     * copies them itself; if its `cp` fails the copy goes on through the phone and the setting is
-     * turned off ([CopyReport.serverCopyTurnedOff]).
+     * Copies [sources] into [destinationDir]. A server with `copy-data` copies them itself; any other
+     * does it with its `cp` if the host's «copiar en el servidor» is on. If `cp` fails the copy goes on
+     * through the phone and the setting is turned off ([CopyReport.serverCopyTurnedOff]).
      */
     suspend fun copyAll(
         hostId: HostId,

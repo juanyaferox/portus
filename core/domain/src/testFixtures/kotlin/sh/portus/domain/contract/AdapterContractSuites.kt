@@ -148,6 +148,9 @@ object SftpEngineContractSuite {
 
             // 5. Every operation hits the file named, never a sibling with a similar name
             verifyExactNames(session, writableRoot)
+
+            // 6. A copy inside the server is whole and replaces nothing, or did not happen
+            verifyCopyData(session, writableRoot.resolve("tck-copy-data"))
         } finally {
             session.close()
         }
@@ -272,6 +275,54 @@ object SftpEngineContractSuite {
         session.checkBox(box, "move of folders", setOf("target"))
         forEachName("delete of folder") { session.delete(target.resolve(it), recursive = true) }
         contractCheck(session.namesIn(target)?.isEmpty() == true) { "A deleted folder is still there" }
+        contractCheck(session.delete(box, recursive = true).isSuccess) { "delete($box) failed" }
+    }
+
+    private suspend fun verifyCopyData(session: SftpSession, box: RemotePath) {
+        val file = box.resolve("file.txt")
+        val folder = box.resolve("folder")
+        val copy = box.resolve("copy")
+        val fileMode = PosixPermissions.fromOctal("600")!!
+        val folderMode = PosixPermissions.fromOctal("750")!!
+        suspend fun modeOf(path: RemotePath) = (session.stat(path) as? DomainResult.Success)?.value?.permissions
+        contractCheck(session.mkdir(box).isSuccess && session.mkdir(folder).isSuccess) { "mkdir($folder) failed" }
+        session.write(file, "file")
+        contractCheck(session.chmod(file, fileMode).isSuccess) { "chmod($file) failed" }
+        for (name in exactNames.keys) session.write(folder.resolve(name), name)
+        contractCheck(session.mkdir(folder.resolve("nested")).isSuccess) { "mkdir in $folder failed" }
+        session.write(folder.resolve("nested").resolve("deep.txt"), "deep")
+        contractCheck(session.chmod(folder, folderMode).isSuccess) { "chmod($folder) failed" }
+
+        val copied = session.copyData(file, copy)
+        if (copied == null) {
+            contractCheck(session.namesIn(box) == setOf("file.txt", "folder")) { "A copy that was not done left something" }
+        } else {
+            contractCheck(copied.isSuccess && session.read(copy) == "file" && modeOf(copy) == fileMode) {
+                "The copy of a file is not like it: $copied, ${modeOf(copy)}"
+            }
+            for (taken in listOf(copy, folder)) for (source in listOf(file, folder)) {
+                val result = session.copyData(source, taken)
+                contractCheck(result == null) { "copyData of $source over $taken must leave it to others, got $result" }
+            }
+            contractCheck(session.read(copy) == "file" && modeOf(copy) == fileMode) { "copyData touched what was there" }
+
+            val folderCopy = box.resolve("folder copy")
+            val copiedFolder = session.copyData(folder, folderCopy)
+            contractCheck(copiedFolder?.isSuccess == true) { "copyData of a folder failed: $copiedFolder" }
+            contractCheck(session.namesIn(folderCopy) == exactNames.keys + "nested" && modeOf(folderCopy) == folderMode) {
+                "The copy of a folder is not like it"
+            }
+            for (name in exactNames.keys) {
+                contractCheck(session.read(folderCopy.resolve(name)) == name) { "copyData of «$name» took another file" }
+            }
+            contractCheck(session.read(folderCopy.resolve("nested").resolve("deep.txt")) == "deep") { "copyData lost a nested file" }
+
+            val missing = session.copyData(box.resolve("missing"), box.resolve("other"))
+            contractCheck(missing is DomainResult.Failure && missing.error is SftpError.NotFound) {
+                "copyData of what is not there must fail with NotFound, got $missing"
+            }
+            contractCheck(session.namesIn(box) == setOf("file.txt", "folder", "copy", "folder copy")) { "copyData left something" }
+        }
         contractCheck(session.delete(box, recursive = true).isSuccess) { "delete($box) failed" }
     }
 

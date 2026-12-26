@@ -16,10 +16,15 @@ import sh.portus.domain.model.ResolvedCredentials
 class FakeSftpEngineContractTest {
 
     @Test
-    fun `the fake engine satisfies the same SftpEngineContractSuite as the real one`() = runTest {
+    fun `the fake engine satisfies the same SftpEngineContractSuite as the real one`() = verify { }
+
+    @Test
+    fun `and also as a server that offers copy-data`() = verify { offersCopyData = true }
+
+    private fun verify(server: FakeSftpSession.() -> Unit) = runTest {
         val root = mapOf(RemotePath.ROOT to FakeSftpSession.dirNode(RemotePath.ROOT))
         SftpEngineContractSuite.verifyAll(
-            engine = FakeSftpEngine(sessionFactory = { FakeSftpSession(initialNodes = root) }),
+            engine = FakeSftpEngine(sessionFactory = { FakeSftpSession(initialNodes = root).apply(server) }),
             target = ConnectionTarget(HostId("fake"), HostAddress("192.0.2.1", 22), "ferox"),
             validCredentials = ResolvedCredentials.Password("secret"),
             invalidCredentials = ResolvedCredentials.Password("wrong"),
