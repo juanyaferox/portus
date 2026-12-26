@@ -323,6 +323,9 @@ class FakeRemoteFileSystem(
     /** Mimics servers with posix-rename@openssh.com (rename replaces an existing target). */
     var posixRename: Boolean = false
 
+    /** Mimics servers that do not let the user change permissions. */
+    var refuseChmod: Boolean = false
+
     /** Files whose reads fail with the given error (e.g. PermissionDenied for a root-owned file). */
     val unreadable = LinkedHashMap<RemotePath, SftpError>()
 
@@ -654,6 +657,7 @@ class FakeSftpSession(
     override suspend fun chmod(path: RemotePath, permissions: PosixPermissions): DomainResult<Unit, SftpError> {
         checkFailure()?.let { return DomainResult.err(it) }
         val existing = nodes[path] ?: return DomainResult.err(SftpError.NotFound(path))
+        if (fs.refuseChmod) return DomainResult.err(SftpError.PermissionDenied(path))
         nodes[path] = when (existing) {
             is RemoteNode.Directory -> existing.copy(permissions = permissions)
             is RemoteNode.File -> existing.copy(permissions = permissions)

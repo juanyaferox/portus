@@ -1027,6 +1027,12 @@ class TransferRemoteFileService(
             uniqueRemotePath(session, finalPath)
         }
 
+        // The file it replaces passes on its permissions, unless the server does not tell them (0) or refuses.
+        val replaced = (existing as? DomainResult.Success)?.value as? RemoteNode.File
+        if (target == finalPath && replaced != null && replaced.permissions.mode != 0) {
+            session.chmod(tempPath, replaced.permissions)
+        }
+
         val renamed = session.rename(tempPath, target)
         if (renamed is DomainResult.Success) return DomainResult.ok(target)
         val renameError = (renamed as DomainResult.Failure).error
