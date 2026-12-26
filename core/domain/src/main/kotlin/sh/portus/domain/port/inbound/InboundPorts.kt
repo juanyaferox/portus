@@ -251,6 +251,21 @@ interface TransferRemoteFileUseCase {
      */
     suspend fun uploadFolder(hostId: HostId, destinationDir: RemotePath, folderRef: String): DomainResult<FolderUpload, SftpError>
 
+    /**
+     * «Pegar» on another server: copies [sources], of the server [from], into [destinationDir] of [to]
+     * through the phone, one transfer for each, and hands back their ids; nothing is queued if one of
+     * them can not be. What is already there stays and the copy becomes «name (1)»; only the files of
+     * [replacing] replace the one there. Pipes, sockets, devices and links to folders are left out of
+     * a folder.
+     */
+    suspend fun copyBetweenServers(
+        from: HostId,
+        sources: List<RemotePath>,
+        to: HostId,
+        destinationDir: RemotePath,
+        replacing: Set<RemotePath> = emptySet(),
+    ): DomainResult<List<TransferId>, SftpError>
+
     fun pauseTransfer(transferId: TransferId)
     fun resumeTransfer(transferId: TransferId)
 

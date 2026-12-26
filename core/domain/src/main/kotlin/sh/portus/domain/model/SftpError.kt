@@ -73,10 +73,10 @@ sealed interface SftpError {
     ) : SftpError
 }
 
-/** An item to change, by its [name], and whether what is using it is an upload or a download. */
+/** An item to change, by its [name], and whether what is using it is an upload or a download; null for a copy between servers. */
 data class BusyItem(
     val name: String,
-    val isUpload: Boolean,
+    val isUpload: Boolean?,
 )
 
 enum class FailureReason {

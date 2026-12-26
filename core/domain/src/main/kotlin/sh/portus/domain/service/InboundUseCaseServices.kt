@@ -302,9 +302,11 @@ class MutateRemoteNodeService(
     /** The refusal for changing [paths] when a transfer still under way is using any of them; null when none is. */
     private fun inUse(hostId: HostId, paths: List<RemotePath>): SftpError.TransferInProgress? {
         val live = transfers.value.filter {
-            it.hostId == hostId && it.isUnfinished && it.purpose != TransferPurpose.OPEN_PREVIEW
+            it.involves(hostId) && it.isUnfinished && it.purpose != TransferPurpose.OPEN_PREVIEW
         }
-        val busy = paths.mapNotNull { path -> live.firstOrNull { it.uses(path) }?.let { BusyItem(path.name, it.isUpload) } }
+        val busy = paths.mapNotNull { path ->
+            live.firstOrNull { it.uses(hostId, path) }?.let { BusyItem(path.name, if (it.origin == null) it.isUpload else null) }
+        }
         return if (busy.isEmpty()) null else SftpError.TransferInProgress(busy)
     }
 

@@ -85,6 +85,13 @@ sealed interface TransferState {
     data object Cancelled : TransferState
 }
 
+/** Where a copy between servers reads: [path] on [hostId], which the user knows as [hostName]. */
+data class RemoteOrigin(
+    val hostId: HostId,
+    val hostName: String,
+    val path: RemotePath,
+)
+
 data class TransferTask(
     val id: TransferId,
     val hostId: HostId,
@@ -97,7 +104,7 @@ data class TransferTask(
     val createdAtEpochMillis: Long,
     /** Size known when the task was created (remote listing or local source); -1 when unknown. */
     val sizeHintBytes: Long = -1L,
-    /** Upload-only: opaque reference to the local source (e.g. a `content://` URI). */
+    /** Upload-only: opaque reference to the local source (e.g. a `content://` URI), or its path in [origin]. */
     val localSourceRef: String? = null,
     val conflictPolicy: ConflictPolicy = ConflictPolicy.KEEP_BOTH,
     /** Download of a whole folder ([remotePath]) packed as one archive named [fileName]. */
@@ -107,6 +114,8 @@ data class TransferTask(
      * transfer; how many of its files were found, went up and failed so far.
      */
     val folderFiles: FolderFiles? = null,
+    /** Upload-only: what goes up is read from another server, passing through the phone. */
+    val origin: RemoteOrigin? = null,
 ) {
     val isUpload: Boolean get() = purpose == TransferPurpose.UPLOAD
     val isFolderUpload: Boolean get() = isUpload && folderFiles != null
@@ -119,9 +128,13 @@ data class TransferTask(
     /** Active or paused: still has work left to do. */
     val isUnfinished: Boolean get() = isActive || state is TransferState.Paused
 
-    /** Whether [path] is what this transfer reads or writes, holds it or, for a whole folder, is inside it. */
-    fun uses(path: RemotePath): Boolean =
-        remotePath in path || ((isArchive || isFolderUpload) && path in remotePath)
+    /** Whether it reads from or writes to [host]; a copy between servers does each on one. */
+    fun involves(host: HostId): Boolean = host == hostId || host == origin?.hostId
+
+    /** Whether [path] of [host] is what this transfer reads or writes, holds it or, for a whole folder, is inside it. */
+    fun uses(host: HostId, path: RemotePath): Boolean =
+        listOfNotNull(remotePath.takeIf { host == hostId }, origin?.path.takeIf { host == origin?.hostId })
+            .any { used -> used in path || ((isArchive || isFolderUpload) && path in used) }
 
     val isFinished: Boolean
         get() = state is TransferState.Completed || state is TransferState.Failed || state is TransferState.Cancelled
