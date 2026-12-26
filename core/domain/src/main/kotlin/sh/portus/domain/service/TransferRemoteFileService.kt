@@ -46,6 +46,7 @@ import sh.portus.domain.model.TransferState
 import sh.portus.domain.model.TransferTask
 import sh.portus.domain.model.UploadPlan
 import sh.portus.domain.model.isUnanswered
+import sh.portus.domain.model.localSaveReason
 import sh.portus.domain.model.map
 import sh.portus.domain.port.inbound.OpenReadyEvent
 import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
@@ -61,6 +62,7 @@ import sh.portus.domain.port.outbound.NoOpTransferBackgroundBridge
 import sh.portus.domain.port.outbound.PreferencesRepository
 import sh.portus.domain.port.outbound.RandomAccessSink
 import sh.portus.domain.port.outbound.SftpSession
+import sh.portus.domain.port.outbound.SftpTransferOps
 import sh.portus.domain.port.outbound.TransferBackgroundBridge
 import sh.portus.domain.port.outbound.UploadSource
 import java.io.IOException
@@ -866,11 +868,15 @@ class TransferRemoteFileService(
         plan: ArchivePlan,
         progress: ArchiveProgress,
     ): DomainResult<Long, SftpError> {
-        for (item in plan.items) {
+        val ahead = ArchiveReadAhead(plan.items, isInterrupted = { control.isInterrupted })
+        for ((index, item) in plan.items.withIndex()) {
             when (item) {
                 is ArchiveItem.Folder -> zip.addFolder(item.zipPath, item.modifiedAtEpochMillis, item.mode)
                 is ArchiveItem.File -> {
-                    when (val packed = packArchiveFile(task, control, lease, tracker, zip, item, progress)) {
+                    val readAhead: suspend (SftpTransferOps) -> ByteArray? = { ops ->
+                        ahead.contentsAt(index) { files -> ops.readSmallFiles(files, isCancelled = { control.isInterrupted }) }
+                    }
+                    when (val packed = packArchiveFile(task, control, lease, tracker, zip, item, progress, readAhead)) {
                         is DomainResult.Success -> {
                             progress.done += packed.value
                             progress.total += packed.value - item.plannedBytes
@@ -896,6 +902,7 @@ class TransferRemoteFileService(
         zip: ZipArchiveWriter,
         item: ArchiveItem.File,
         progress: ArchiveProgress,
+        readAhead: suspend (SftpTransferOps) -> ByteArray?,
     ): DomainResult<Long, SftpError> {
         val mark = zip.position
         val planned = item.plannedBytes
@@ -909,6 +916,7 @@ class TransferRemoteFileService(
                 // Every attempt (a reconnection inside withActiveSession too) packs the file anew.
                 zip.rewindTo(mark)
                 if (attempts++ > 0) tracker.startAttempt(progress.done, progress.total)
+                val contents = readAhead(ops)
                 val entry = zip.beginFile(
                     zipPath = item.zipPath,
                     modifiedAtEpochMillis = item.modifiedAtEpochMillis,
@@ -916,15 +924,21 @@ class TransferRemoteFileService(
                     compress = !FolderArchive.isAlreadyCompressed(item.zipPath),
                     sizeHint = item.sizeBytes,
                 )
-                val downloaded = ops.downloadTo(
-                    path = item.remotePath,
-                    destination = entry,
-                    onProgress = { bytes, fileSize ->
-                        val size = if (fileSize > 0L) fileSize else planned
-                        tracker.onProgress(progress.done + bytes, progress.total - planned + size)
-                    },
-                    isCancelled = { control.isInterrupted },
-                )
+                val onProgress = { bytes: Long, fileSize: Long ->
+                    val size = if (fileSize > 0L) fileSize else planned
+                    tracker.onProgress(progress.done + bytes, progress.total - planned + size)
+                }
+                val downloaded = if (contents == null) {
+                    ops.downloadTo(item.remotePath, destination = entry, onProgress, isCancelled = { control.isInterrupted })
+                } else {
+                    try {
+                        entry.write(contents)
+                        onProgress(planned, planned)
+                        DomainResult.ok(planned)
+                    } catch (io: IOException) {
+                        DomainResult.err(SftpError.Failed(io.localSaveReason()))
+                    }
+                }
                 if (downloaded is DomainResult.Success) zip.finishFile()
                 downloaded
             }

@@ -91,6 +91,27 @@ internal class AdjustablePermits(initialLimit: Int) {
     }
 }
 
+/** Bounds how many small files go together, all of them in memory at once. */
+internal class SmallFilesRoom {
+    private var files = 0
+    private var bytes = 0L
+
+    /** Whether a file of [sizeBytes] (negative: unknown) fits in as well; if it does, it is counted. */
+    fun takes(sizeBytes: Long): Boolean {
+        if (sizeBytes !in 0L..MAX_FILE_BYTES || files == MAX_FILES || bytes + sizeBytes > MAX_TOTAL_BYTES) return false
+        files++
+        bytes += sizeBytes
+        return true
+    }
+
+    companion object {
+        /** Past this, a file takes longer to arrive than to be asked for by itself. */
+        const val MAX_FILE_BYTES = 128L * 1024
+        const val MAX_FILES = 64
+        const val MAX_TOTAL_BYTES = 1024L * 1024
+    }
+}
+
 /** Tracks whether one transfer currently holds a concurrency permit. */
 internal class PermitLease(
     private val permits: AdjustablePermits,
