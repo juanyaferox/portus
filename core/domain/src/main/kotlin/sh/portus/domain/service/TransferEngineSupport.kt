@@ -5,6 +5,7 @@ import kotlinx.coroutines.CompletableDeferred
 import sh.portus.domain.model.ByteRangeSet
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.TransferState
+import sh.portus.domain.model.isUnanswered
 import sh.portus.domain.port.outbound.RandomAccessSink
 import java.io.OutputStream
 
@@ -26,8 +27,7 @@ data class RetryPolicy(
         return (baseDelayMillis shl shift).coerceAtMost(maxDelayMillis)
     }
 
-    fun isRetryable(error: SftpError): Boolean =
-        error is SftpError.Disconnected || error is SftpError.Unreachable
+    fun isRetryable(error: SftpError): Boolean = error.isUnanswered
 }
 
 /**

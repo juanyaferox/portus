@@ -326,6 +326,10 @@ class FakeRemoteFileSystem(
     /** Files whose reads fail with the given error (e.g. PermissionDenied for a root-owned file). */
     val unreadable = LinkedHashMap<RemotePath, SftpError>()
 
+    /** The server is too slow to answer the next look at, or rename to, each of these paths; it renames all the same. */
+    val unansweredStats = mutableSetOf<RemotePath>()
+    val unansweredRenames = mutableSetOf<RemotePath>()
+
     /** Called before every folder listing; tests suspend here to catch a long listing half way. */
     var listGate: (suspend (path: RemotePath) -> Unit)? = null
 
@@ -355,6 +359,10 @@ class FakeSftpSession(
 
     /** The link died without a word: requests get no reply (they hang until cancelled). */
     var stalled: Boolean = false
+
+    /** Whether a request is still waiting for its reply on a [stalled] link. */
+    var isWaiting: Boolean = false
+        private set
 
     private var alive: Boolean = true
     override val isAlive: Boolean get() = alive
@@ -569,7 +577,14 @@ class FakeSftpSession(
     }
 
     override suspend fun realPath(path: RemotePath): DomainResult<RemotePath, SftpError> {
-        if (stalled) awaitCancellation()
+        if (stalled) {
+            isWaiting = true
+            try {
+                awaitCancellation()
+            } finally {
+                isWaiting = false
+            }
+        }
         checkFailure()?.let { return DomainResult.err(it) }
         val node = nodes[path] ?: return DomainResult.err(SftpError.NotFound(path))
         return if (node is RemoteNode.Symlink) {
@@ -591,6 +606,7 @@ class FakeSftpSession(
 
     override suspend fun stat(path: RemotePath): DomainResult<RemoteNode, SftpError> {
         checkFailure()?.let { return DomainResult.err(it) }
+        if (fs.unansweredStats.remove(path)) return NO_ANSWER
         val node = nodes[path] ?: return DomainResult.err(SftpError.NotFound(path))
         return DomainResult.ok(node)
     }
@@ -633,7 +649,7 @@ class FakeSftpSession(
             nodes[newPath] = renameNode(node, newPath)
             fileContents.remove(oldPath)?.let { fileContents[newPath] = it }
         }
-        return DomainResult.ok(Unit)
+        return if (fs.unansweredRenames.remove(to)) NO_ANSWER else DomainResult.ok(Unit)
     }
 
     override suspend fun delete(path: RemotePath, recursive: Boolean): DomainResult<Unit, SftpError> {
@@ -692,6 +708,8 @@ class FakeSftpSession(
     companion object {
         const val CHUNK_BYTES: Int = 4 * 1024
 
+        private val NO_ANSWER = DomainResult.err(SftpError.Failed(FailureReason.SERVER_TIMED_OUT))
+
         fun dirNode(path: RemotePath): RemoteNode.Directory = RemoteNode.Directory(
             name = path.name,
             path = path,
@@ -732,12 +750,16 @@ class FakeSftpEngine(
     /** False while the server is down (or the VPN off): every connect fails as unreachable. */
     var reachable: Boolean = true
 
+    /** Runs before each connect is answered: a test can hold it there. */
+    var connectGate: (suspend () -> Unit)? = null
+
     override suspend fun connect(
         target: ConnectionTarget,
         credentials: ResolvedCredentials,
         hostKeyVerifier: HostKeyVerifier,
     ): DomainResult<SftpSession, SftpError> {
         connectCalls++
+        connectGate?.invoke()
         if (!reachable) return DomainResult.err(SftpError.Unreachable(target.address.normalizedHost, target.address.port))
         val trusted = hostKeyVerifier.trustedKey(target.address.normalizedHost, target.address.port)
         val shown = otherServerKeys.firstOrNull { it.algorithm == trusted?.algorithm } ?: serverFingerprint
