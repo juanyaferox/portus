@@ -4,6 +4,7 @@ import sh.portus.designsystem.compose.components.TileDensity
 import sh.portus.designsystem.compose.theme.PortusAccent
 import sh.portus.designsystem.compose.theme.PortusThemeStyle
 import sh.portus.presentation.common.AccentVariant
+import sh.portus.presentation.common.BlockedChange
 import sh.portus.presentation.common.DensityVariant
 import sh.portus.presentation.common.SortLabel
 import sh.portus.presentation.common.ThemeVariant
@@ -133,6 +134,7 @@ fun ValidationReason.toSpanishText(): String = when (this) {
     ValidationReason.MISSING_PASSWORD -> "Introduce la contraseña del usuario Linux"
     ValidationReason.MISSING_SSH_KEY -> "Pega una clave privada SSH válida"
     ValidationReason.INVALID_NAME -> "Nombre no válido"
+    ValidationReason.NAME_TAKEN -> "Ya hay un elemento con ese nombre"
 }
 
 /** How one action's transfers went, once the last of them ended. */
@@ -166,6 +168,22 @@ private fun UiMessage.TransfersFinished.sentence(): String {
             else -> "$done de $tried archivos descargados en $destination; $failures"
         }
     }
+}
+
+private fun UiMessage.BlockedByTransfer.sentence(): String {
+    val single = others == 0
+    val who = if (single) "«$name» se está" else "«$name» y $others más se están"
+    val (doing, cancel) = when (isUpload) {
+        true -> "subiendo" to if (single) "esa subida" else "esas subidas"
+        false -> "descargando" to if (single) "esa descarga" else "esas descargas"
+        null -> "transfiriendo" to "esas transferencias"
+    }
+    val doIt = when (change) {
+        BlockedChange.DELETE -> "borrar"
+        BlockedChange.RENAME -> "renombrar"
+        BlockedChange.MOVE -> "mover"
+    }
+    return "$who $doing. Cancela $cancel para poder $doIt."
 }
 
 fun UiMessage.toSpanishText(): String = when (this) {
@@ -202,6 +220,11 @@ fun UiMessage.toSpanishText(): String = when (this) {
     } else {
         "$count archivos omitidos: ya existían"
     }
+    is UiMessage.PasteSkipped -> if (count == 1) {
+        "1 elemento omitido: ya existía"
+    } else {
+        "$count elementos omitidos: ya existían"
+    }
     is UiMessage.SharedFilesReady -> if (count == 1) {
         "1 archivo listo: abre la carpeta destino y pulsa «Subir aquí»"
     } else {
@@ -218,4 +241,5 @@ fun UiMessage.toSpanishText(): String = when (this) {
     UiMessage.DeviceAuthUnavailable -> "Configura una huella, rostro o PIN en el dispositivo para usar el bloqueo"
     is UiMessage.ValidationError -> reason.toSpanishText()
     is UiMessage.ConnectionError -> sentence()
+    is UiMessage.BlockedByTransfer -> sentence()
 }

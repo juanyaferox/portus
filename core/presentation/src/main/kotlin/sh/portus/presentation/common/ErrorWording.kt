@@ -41,6 +41,9 @@ private fun ErrorKind.wording(): Wording = when (this) {
     ErrorKind.DISCONNECTED -> Wording("Se perdió la conexión") {
         "Se perdió la conexión con el servidor. Vuelve a intentarlo."
     }
+    ErrorKind.TRANSFER_IN_PROGRESS -> Wording("Tiene una transferencia en curso") {
+        "${if (it != null) "«$it»" else "Ese elemento"} tiene una transferencia en curso. Cancélala antes."
+    }
     ErrorKind.CANCELLED -> Wording("Cancelado") { "Operación cancelada." }
     ErrorKind.LOCAL_FILE_UNREADABLE -> Wording("No se pudo leer del móvil") {
         "No se pudo leer ${if (it != null) "«$it»" else "el archivo"} del móvil. Puede que ya no exista."
@@ -58,6 +61,15 @@ private fun ErrorKind.wording(): Wording = when (this) {
         "Esta descarga no puede continuar donde se quedó. Vuelve a empezarla."
     }
     ErrorKind.NOT_SUPPORTED -> Wording("El servidor no lo admite") { "Este servidor no admite esa operación." }
+    ErrorKind.SPECIAL_FILE -> Wording("No es un archivo normal") {
+        "${if (it != null) "«$it»" else "Eso"} no es un archivo normal y no se puede copiar."
+    }
+    ErrorKind.OTHER_DISK -> Wording("Está en otro disco") {
+        "${if (it != null) "«$it»" else "Eso"} no se puede mover a otro disco del servidor. Cópialo y borra el original."
+    }
+    ErrorKind.INTO_ITSELF -> Wording("No cabe dentro de sí misma") {
+        "${if (it != null) "«$it»" else "Una carpeta"} no se puede pegar dentro de sí misma."
+    }
     ErrorKind.HOST_MISSING -> Wording("Servidor ya no guardado") { "Ese servidor ya no está guardado." }
     ErrorKind.NO_SAVED_CREDENTIALS -> Wording("Sin contraseña guardada") {
         "No hay contraseña guardada para este servidor. Edítalo y vuelve a escribirla."

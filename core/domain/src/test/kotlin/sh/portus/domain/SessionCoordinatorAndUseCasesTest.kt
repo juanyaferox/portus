@@ -1,5 +1,6 @@
 package sh.portus.domain
 
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -22,12 +23,14 @@ import sh.portus.domain.contract.FakeSecretVault
 import sh.portus.domain.contract.SequentialIdGenerator
 import sh.portus.domain.contract.TestDispatcherProvider
 import sh.portus.domain.model.ActiveSessionInfo
+import sh.portus.domain.model.DeleteReport
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.LastSession
 import sh.portus.domain.model.LastSessionState
 import sh.portus.domain.model.HostKeyFingerprint
+import sh.portus.domain.model.PasteReport
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SessionStatus
@@ -119,7 +122,7 @@ class SessionCoordinatorAndUseCasesTest {
         val manageHosts = ManageHostsService(hostRepo, bookmarks, vault, coordinator, SequentialIdGenerator())
         val manageSessions = ManageSessionsService(coordinator)
         val browser = BrowseRemoteService(coordinator)
-        val mutate = MutateRemoteNodeService(coordinator, hostRepo)
+        val mutate = MutateRemoteNodeService(coordinator, hostRepo, MutableStateFlow(emptyList()))
 
         val profile = (manageHosts.saveHost(
             SaveHostRequest(
@@ -148,10 +151,10 @@ class SessionCoordinatorAndUseCasesTest {
         assertEquals(DomainResult.ok(1), chmodded)
         val renamed = mutate.rename(profile.id, RemotePath.of("/srv/ssl"), "certs")
         assertEquals(DomainResult.ok(RemotePath.of("/srv/certs")), renamed)
-        val copied = mutate.copyAll(profile.id, listOf(RemotePath.of("/srv/nginx.conf")), RemotePath.of("/srv/certs")).map { it.count }
-        assertEquals(DomainResult.ok(1), copied)
+        val copied = mutate.copyAll(profile.id, listOf(RemotePath.of("/srv/nginx.conf")), RemotePath.of("/srv/certs"))
+        assertEquals(PasteReport(listOf(RemotePath.of("/srv/nginx.conf"))), copied)
         val deleted = mutate.deleteAll(profile.id, listOf(RemotePath.of("/srv/certs")))
-        assertEquals(DomainResult.ok(1), deleted)
+        assertEquals(DeleteReport(listOf(RemotePath.of("/srv/certs"))), deleted)
 
         // Deleting host must purge its stored password from SecretVault
         manageHosts.deleteHost(profile.id)

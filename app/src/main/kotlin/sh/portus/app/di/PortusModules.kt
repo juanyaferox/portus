@@ -158,7 +158,7 @@ val domainModule: Module = module {
     }
     single<ManageSessionsUseCase> { ManageSessionsService(get()) }
     single<BrowseRemoteUseCase> { BrowseRemoteService(get()) }
-    single<MutateRemoteNodeUseCase> { MutateRemoteNodeService(get(), get()) }
+    single<MutateRemoteNodeUseCase> { MutateRemoteNodeService(get(), get(), get<TransferRemoteFileUseCase>().tasks) }
     single<TransferRemoteFileUseCase> {
         val bridge: AndroidTransferBackgroundBridge = get()
         TransferRemoteFileService(

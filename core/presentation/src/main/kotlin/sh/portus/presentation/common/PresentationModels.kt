@@ -63,6 +63,7 @@ enum class ValidationReason {
     MISSING_PASSWORD,
     MISSING_SSH_KEY,
     INVALID_NAME,
+    NAME_TAKEN,
 }
 
 enum class ErrorKind {
@@ -78,6 +79,9 @@ enum class ErrorKind {
     NOT_A_DIRECTORY,
     INVALID_PATH,
     DISCONNECTED,
+
+    /** A transfer still under way is using what was going to change. */
+    TRANSFER_IN_PROGRESS,
     CANCELLED,
     LOCAL_FILE_UNREADABLE,
     LOCAL_SAVE_FAILED,
@@ -85,10 +89,20 @@ enum class ErrorKind {
     REMOTE_FILE_CHANGED,
     NOT_RESUMABLE,
     NOT_SUPPORTED,
+    SPECIAL_FILE,
+    OTHER_DISK,
+    INTO_ITSELF,
     HOST_MISSING,
     NO_SAVED_CREDENTIALS,
     INCOMPLETE_HOST,
     UNKNOWN,
+}
+
+/** What a transfer under way does not let the user do with an item it is using. */
+enum class BlockedChange {
+    DELETE,
+    RENAME,
+    MOVE,
 }
 
 sealed interface UiMessage {
@@ -117,6 +131,9 @@ sealed interface UiMessage {
     data class ServerCopyTurnedOff(val hostName: String) : UiMessage
     data class Moved(val count: Int) : UiMessage
     data class UploadsSkipped(val count: Int) : UiMessage
+
+    /** Nothing was pasted: the [count] items were already in the folder and the user chose to skip them. */
+    data class PasteSkipped(val count: Int) : UiMessage
 
     /**
      * Every transfer one action queued has ended: [done] arrived and [failed] did not (what the user
@@ -150,6 +167,17 @@ sealed interface UiMessage {
     data class KnownHostRevoked(val host: String) : UiMessage
     data class NoViewerApp(val fileName: String) : UiMessage
     data class CopiedToClipboard(val what: String) : UiMessage
+
+    /**
+     * [change] was refused: a transfer is using [name], and [others] more of the items it was for.
+     * [isUpload] tells what to cancel; null when some are going up and some down.
+     */
+    data class BlockedByTransfer(
+        val change: BlockedChange,
+        val name: String,
+        val others: Int,
+        val isUpload: Boolean?,
+    ) : UiMessage
     data object NothingSelectedToUpload : UiMessage
     data object DeviceAuthUnavailable : UiMessage
     data class ValidationError(val reason: ValidationReason) : UiMessage

@@ -44,14 +44,22 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * El explorador no enseña la carpeta de antes: dice «conexión perdida», el motivo y un botón «Reconectar» que te deja en el explorador.
   * Cada vez que vuelves a la app se reintenta solo y sin avisar; cuando el servidor responde, el explorador vuelve a la carpeta en la que estaba.
   * Selección múltiple con barra contextual inferior: **copiar, mover, renombrar, borrar y editor visual `chmod` 3×3** sincronizado con octal y `rwxr-xr-x`.
+    * Al confirmar un borrado, los elementos salen de la lista al momento y la selección se cierra. Si el servidor no deja borrar alguno, vuelve solo lo que sigue ahí y un aviso dice por qué. Lo que ya no existía cuenta como borrado.
+    * Lo que se está subiendo o descargando (o contiene algo que lo está, aunque esté en pausa o en espera) no se puede borrar, renombrar ni mover: no se toca nada de lo seleccionado y el aviso dice qué cancelar («fotos» se está subiendo. Cancela esa subida para poder borrar.).
+    * Renombrar y crear nunca pisan lo que ya hay: si el nombre está ocupado, el diálogo sigue abierto con lo escrito y lo dice bajo el campo («Ya hay un elemento con ese nombre»). Cambiar solo mayúsculas o minúsculas funciona.
   * **Botón «+»** junto al dock, solo en el explorador y con el servidor conectado. Al tocarlo, el dock se convierte en la barra **Subir · Carpeta · Pegar · Más**, con una «×» donde estaba el «+». La «×» o el «atrás» la cierran; cambiar de pantalla o perder la conexión también.
     * **Subir** abre el selector del sistema; **Carpeta** pide el nombre de una carpeta nueva.
-    * **Más** ofrece **Subir carpeta** (una carpeta del móvil entera, con sus subcarpetas) y **Archivo vacío** (pide el nombre; si ya existe, no lo toca y lo dice).
+    * **Más** ofrece **Subir carpeta** (una carpeta del móvil entera, con sus subcarpetas) y **Archivo vacío** (pide el nombre).
     * Crear y subir solo están aquí: el menú «más» de la cabecera ya no los repite.
   * **Pegar** está siempre en la barra y se apaga si no hay nada copiado en este servidor o mientras se pega. Abre una hoja con lo que se va a pegar:
     * «Copiar N elementos» o «Mover N elementos», hacia «servidor:/ruta».
     * El número en grande, el total (los archivos por tamaño, las carpetas contadas aparte) y los nombres en una línea.
     * **Pegar aquí** pega; **Descartar** vacía el portapapeles; la «×» (o bajar la hoja) cierra sin perder lo copiado.
+    * Si algún nombre ya está en la carpeta, pregunta una vez para todos: **Reemplazar**, **Mantener ambos** (`nombre (1).ext`) u **Omitir**. Las carpetas ni se mezclan ni se reemplazan: la nueva se guarda al lado.
+    * Una copia en su propia carpeta es siempre `nombre (1).ext`. Una carpeta no se puede pegar dentro de sí misma.
+    * Si se corta a medias, en el portapapeles queda solo lo que falta: al pegar otra vez, sigue por ahí.
+    * Los enlaces se copian como enlaces, sin seguirlos; los archivos especiales (tuberías, dispositivos) que haya en una carpeta se omiten.
+    * Mover a otro disco del servidor no se puede: lo dice y el original se queda donde estaba.
   * **Copiar dentro del servidor:** en servidores con la extensión SFTP `copy-data` (OpenSSH 9.0 o posterior), las copias las hace siempre el propio servidor por SFTP, sin pasar los datos por el móvil, sin necesitar shell ni activar nada, conservando permisos, fechas y enlaces y dejando seguir navegando mientras copia. Si falla o se cancela, no deja nada a medias y nunca toca un destino que ya existe.
   * **Copiar en el servidor (`cp`)** (en la ficha de cada servidor, apagado por defecto): solo hace falta en servidores que no ofrecen `copy-data`.
     * Al activarlo se comprueba con la sesión abierta que la cuenta puede usar `cp`. Sin conexión, o si la cuenta es solo SFTP, no se activa y lo dice.
@@ -77,7 +85,7 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
 * **Subidas desde el selector del sistema (SAF)** con «Subir» en la barra «+» del explorador, y **desde otras apps** con «Compartir → Subir con Portus» (uno o varios archivos). Si el nombre ya existe se puede **reemplazar, mantener ambos** (`nombre (1).ext`) u **omitir**.
 * **Subir carpeta** (en «Más» de la barra «+»): se elige una carpeta del móvil y se sube entera, con sus subcarpetas, aunque estén vacías.
   * Si en el servidor ya hay una con ese nombre, se sube al lado como `carpeta (1)`; nunca se mezcla con la existente.
-  * Viaja como **una sola transferencia** (una fila en la cola y una sola notificación): empieza a subir mientras recorre la carpeta del móvil, crea cada subcarpeta al paso y abre cada archivo solo cuando le toca subir. Si se corta o falla algún archivo, reintentar solo envía lo que falta.
+  * Viaja como **una sola transferencia** (una fila en la cola y una sola notificación): empieza a subir mientras recorre la carpeta del móvil, crea cada subcarpeta al paso y abre cada archivo solo cuando le toca subir. Si se corta o falla algún archivo, reintentar solo envía lo que falta. Si otra persona borra la carpeta en el servidor a medias, la subida se para y dice que ya no existe.
   * Al terminar, un solo aviso por la carpeta entera: «Carpeta «fotos» subida a /srv: 12 archivos», o cuántos fallaron. Una carpeta sin archivos solo se crea.
 * Cerrar una sesión cancela sus transferencias tras confirmarlo. La reconexión es *single-flight*: una sola por servidor aunque varias transferencias la pidan a la vez.
 
