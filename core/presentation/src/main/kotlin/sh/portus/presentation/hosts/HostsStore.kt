@@ -373,7 +373,7 @@ class HostsStore(
     }
 
     private fun requestDisconnect(hostId: String) {
-        val running = transfers?.tasks?.value?.count { it.hostId.value == hostId && it.isUnfinished } ?: 0
+        val running = transfers?.tasks?.value?.count { it.involves(HostId(hostId)) && it.isUnfinished } ?: 0
         if (running > 0) {
             val hostName = _state.value.hosts.find { it.id == hostId }?.name ?: hostId
             _state.update { it.copy(disconnectConfirm = DisconnectConfirmUi(hostId, hostName, running)) }

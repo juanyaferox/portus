@@ -98,6 +98,7 @@ class TransferBatches(private val tasks: StateFlow<List<TransferTask>>, private 
         skipped: Int,
     ): UiMessage? {
         val counted = batch.filter { it.state !is TransferState.Cancelled }
+        val isCopy = batch.any { it.origin != null }
         val folderTask = counted.singleOrNull()?.takeIf { it.isFolderUpload }
         if (folderTask != null) {
             val ff = folderTask.folderFiles ?: FolderFiles()
@@ -113,6 +114,7 @@ class TransferBatches(private val tasks: StateFlow<List<TransferTask>>, private 
                         destination = destination,
                         name = name,
                         isFolder = true,
+                        isCopy = isCopy,
                     )
                 }
                 is TransferState.Failed -> if (ff.done == 0 && ff.failed == 0) {
@@ -125,6 +127,7 @@ class TransferBatches(private val tasks: StateFlow<List<TransferTask>>, private 
                         destination = destination,
                         name = name,
                         isFolder = true,
+                        isCopy = isCopy,
                     )
                 }
                 else -> null
@@ -143,6 +146,7 @@ class TransferBatches(private val tasks: StateFlow<List<TransferTask>>, private 
             name = folderName ?: counted.singleOrNull()?.fileName,
             isFolder = folderName != null,
             skipped = skipped,
+            isCopy = isCopy,
         )
     }
 }

@@ -149,13 +149,14 @@ interface MutateRemoteNodeUseCase {
 
     /**
      * Which of [sources] would find their name taken in [destinationDir], to ask before pasting them. A
-     * paste that could not even start is refused here already.
+     * paste that could not even start is refused here already. [from]: the server of [sources].
      */
     suspend fun findPasteConflicts(
         hostId: HostId,
         sources: List<RemotePath>,
         destinationDir: RemotePath,
         moving: Boolean,
+        from: HostId = hostId,
     ): DomainResult<List<PasteConflict>, SftpError>
 
     /**

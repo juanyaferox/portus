@@ -105,6 +105,7 @@ data class ClipboardUi(
     val paths: List<String>,
     val mode: ClipboardMode,
     val items: List<ClipItemUi> = paths.map { ClipItemUi(it.substringAfterLast('/'), -1L, isDirectory = false) },
+    val sourceHostName: String = sourceHostId,
 ) {
     /** What is left on the clipboard without [gone]; null when nothing is. */
     fun without(gone: Set<String>): ClipboardUi? {
@@ -116,6 +117,8 @@ data class ClipboardUi(
 /**
  * What «Pegar» shows before anything is pasted (the CE1 sheet): copy or move, how many, where to
  * («host:/ruta»), their names on one line and the total (files by size, folders counted apart).
+ * [throughPhoneFrom]: the other server they come from, by way of the phone; what was cut there
+ * is copied, and [originalStays].
  */
 data class PasteSheetUi(
     val isMove: Boolean,
@@ -123,9 +126,13 @@ data class PasteSheetUi(
     val destination: String,
     val names: String,
     val total: String,
+    val throughPhoneFrom: String? = null,
+    val originalStays: Boolean = false,
 )
 
-fun pasteSheetOf(clipboard: ClipboardUi, hostName: String, folder: String): PasteSheetUi {
+fun pasteSheetOf(clipboard: ClipboardUi, hostName: String, folder: String, hostId: String = clipboard.sourceHostId): PasteSheetUi {
+    val otherServer = clipboard.sourceHostId != hostId
+    val isCut = clipboard.mode == ClipboardMode.MOVE
     val files = clipboard.items.filterNot { it.isDirectory }
     val folders = clipboard.items.count { it.isDirectory }
     val bytes = ByteSizeFormatter.format(files.sumOf { it.sizeBytes.coerceAtLeast(0L) })
@@ -135,11 +142,13 @@ fun pasteSheetOf(clipboard: ClipboardUi, hostName: String, folder: String): Past
         else -> "$bytes + ${countLabel(folders, "carpeta", "carpetas")}"
     }
     return PasteSheetUi(
-        isMove = clipboard.mode == ClipboardMode.MOVE,
+        isMove = isCut && !otherServer,
         count = clipboard.items.size,
         destination = "$hostName:$folder",
         names = clipboard.items.joinToString(" · ") { it.name },
         total = total,
+        throughPhoneFrom = clipboard.sourceHostName.takeIf { otherServer },
+        originalStays = isCut && otherServer,
     )
 }
 
@@ -256,11 +265,11 @@ data class BrowserState(
     /** There is a tab and its server is connected: its folder can be shown and acted on. */
     val canBrowse: Boolean get() = hasActiveSession && link == SessionLinkUi.Connected
     val selectedCount: Int get() = selectedPaths.size
-    val canPasteHere: Boolean get() = clipboard != null && clipboard.sourceHostId == activeHostId
+    val canPasteHere: Boolean get() = clipboard != null && activeHostId != null
 
     /** The paste sheet, while it is open and there is something to paste here. */
     val pasteSheet: PasteSheetUi?
-        get() = clipboard?.takeIf { pasteSheetOpen && canPasteHere }?.let { pasteSheetOf(it, activeHostName ?: "", currentPath) }
+        get() = clipboard?.takeIf { pasteSheetOpen && canPasteHere }?.let { pasteSheetOf(it, activeHostName ?: "", currentPath, activeHostId!!) }
     val isAtDefaultPath: Boolean get() = currentPath == defaultPath
 
     /** The folder above exists: false only at the root. */

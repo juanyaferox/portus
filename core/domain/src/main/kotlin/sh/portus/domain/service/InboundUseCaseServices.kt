@@ -353,10 +353,11 @@ class MutateRemoteNodeService(
         sources: List<RemotePath>,
         destinationDir: RemotePath,
         moving: Boolean,
+        from: HostId,
     ): DomainResult<List<PasteConflict>, SftpError> {
-        refusal(hostId, sources, destinationDir, moving)?.let { return DomainResult.err(it) }
+        if (from == hostId) refusal(hostId, sources, destinationDir, moving)?.let { return DomainResult.err(it) }
         // In its own folder a copy always takes another name and a move has nothing to do: no question.
-        val arriving = sources.filter { it.parent() != destinationDir }
+        val arriving = sources.filter { from != hostId || it.parent() != destinationDir }
         if (arriving.isEmpty()) return DomainResult.ok(emptyList())
         return coordinator.withActiveSession(hostId) { session -> session.listDirectory(destinationDir) }.map { listed ->
             val existing = listed.associateBy { it.name }

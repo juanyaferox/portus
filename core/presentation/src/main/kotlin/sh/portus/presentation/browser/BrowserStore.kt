@@ -79,7 +79,7 @@ class BrowserStore(
     private val _effects = MutableSharedFlow<BrowserEffect>(extraBufferCapacity = 16)
 
     /** Downloads are told when they are saved; a big one also while it runs. */
-    private val downloadBatches = TransferBatches(transferRemoteFile.tasks, scope)
+    private val batches = TransferBatches(transferRemoteFile.tasks, scope)
     val effects: SharedFlow<BrowserEffect> = _effects.asSharedFlow()
 
     private var rawNodes: List<RemoteNode> = emptyList()
@@ -477,7 +477,7 @@ class BrowserStore(
     }
 
     private fun closeSessionTab(hostId: String) {
-        val running = transferRemoteFile.tasks.value.count { it.hostId.value == hostId && it.isUnfinished }
+        val running = transferRemoteFile.tasks.value.count { it.involves(HostId(hostId)) && it.isUnfinished }
         if (running > 0) {
             val hostName = _state.value.tabs.find { it.hostId == hostId }?.hostName ?: hostId
             _state.update { it.copy(dialog = BrowserDialogUi.ConfirmDisconnect(hostId, hostName, running)) }
@@ -709,7 +709,7 @@ class BrowserStore(
         scope.launch {
             val remotePaths = paths.map { RemotePath.of(it) }
             when (val res = transferRemoteFile.enqueueDownloads(HostId(hostId), remotePaths)) {
-                is DomainResult.Success -> downloadBatches.followDownloads(res.value, transferRemoteFile.downloadsDisplayLabel) {
+                is DomainResult.Success -> batches.followDownloads(res.value, transferRemoteFile.downloadsDisplayLabel) {
                     _effects.emit(BrowserEffect.ShowMessage(it))
                 }
                 is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
@@ -977,7 +977,7 @@ class BrowserStore(
         }
         _state.update {
             it.copy(
-                clipboard = ClipboardUi(hostId, paths, mode, items),
+                clipboard = ClipboardUi(hostId, paths, mode, items, sourceHostName = it.activeHostName ?: hostId),
                 selectionMode = false,
                 selectedPaths = emptySet(),
                 inspector = null,
@@ -993,13 +993,14 @@ class BrowserStore(
     private fun pasteClipboard() {
         val clip = _state.value.clipboard ?: return
         if (!_state.value.canPasteHere || _state.value.isMutating) return
+        val to = HostId(_state.value.activeHostId ?: return)
         val destDir = RemotePath.of(_state.value.currentPath)
 
         _state.update { it.copy(isMutating = true, pasteSheetOpen = false) }
         scope.launch {
-            val found = mutateRemote.findPasteConflicts(clip.hostId, clip.sources, destDir, moving = clip.mode == ClipboardMode.MOVE)
+            val found = mutateRemote.findPasteConflicts(to, clip.sources, destDir, moving = clip.mode == ClipboardMode.MOVE, from = clip.hostId)
             when (found) {
-                is DomainResult.Success -> if (found.value.isEmpty()) paste(clip, destDir) else ask(PendingPaste(clip, destDir, found.value))
+                is DomainResult.Success -> if (found.value.isEmpty()) paste(clip, to, destDir) else ask(PendingPaste(clip, to, destDir, found.value))
                 is DomainResult.Failure -> {
                     _state.update { it.copy(isMutating = false) }
                     _effects.emit(BrowserEffect.ShowMessage(found.error.toUiMessage(BlockedChange.MOVE)))
@@ -1034,12 +1035,13 @@ class BrowserStore(
             if (clip == null) {
                 _effects.emit(BrowserEffect.ShowMessage(UiMessage.PasteSkipped(asked.taken.size)))
             } else {
-                paste(clip, asked.destDir, replacing = if (choice == ConflictChoice.REPLACE) asked.replaceable else emptySet())
+                paste(clip, asked.to, asked.destDir, replacing = if (choice == ConflictChoice.REPLACE) asked.replaceable else emptySet())
             }
         }
     }
 
-    private suspend fun paste(clip: ClipboardUi, destDir: RemotePath, replacing: Set<RemotePath> = emptySet()) {
+    private suspend fun paste(clip: ClipboardUi, to: HostId, destDir: RemotePath, replacing: Set<RemotePath> = emptySet()) {
+        if (clip.hostId != to) return pasteFromOtherServer(clip, to, destDir, replacing)
         val report = when (clip.mode) {
             ClipboardMode.COPY -> mutateRemote.copyAll(clip.hostId, clip.sources, destDir, replacing)
             ClipboardMode.MOVE -> mutateRemote.moveAll(clip.hostId, clip.sources, destDir, replacing)
@@ -1057,6 +1059,20 @@ class BrowserStore(
         }
         _effects.emit(BrowserEffect.ShowMessage(message))
         if (pasted.isNotEmpty()) refresh(isPullRefresh = false)
+    }
+
+    /** Always a copy, cut or not. It goes on as transfers and, as with uploads, is told when they end. */
+    private suspend fun pasteFromOtherServer(clip: ClipboardUi, to: HostId, destDir: RemotePath, replacing: Set<RemotePath>) {
+        val queued = transferRemoteFile.copyBetweenServers(clip.hostId, clip.sources, to, destDir, replacing)
+        _state.update {
+            it.copy(isMutating = false, clipboard = if (queued.isSuccess && it.clipboard === clip) null else it.clipboard)
+        }
+        when (queued) {
+            is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(queued.error.toUiMessage()))
+            is DomainResult.Success -> batches.followUploads(queued.value, destination = destDir.value) {
+                _effects.emit(BrowserEffect.ShowMessage(it))
+            }
+        }
     }
 
     /** Sorting is the expensive part of a re-projection; thumbnails and selection don't change it. */
@@ -1151,8 +1167,8 @@ class BrowserStore(
     }
 }
 
-/** A paste of [clip] in [destDir] that found [conflicts] there. */
-private class PendingPaste(val clip: ClipboardUi, val destDir: RemotePath, conflicts: List<PasteConflict>) {
+/** A paste of [clip] in [destDir] of [to] that found [conflicts] there. */
+private class PendingPaste(val clip: ClipboardUi, val to: HostId, val destDir: RemotePath, conflicts: List<PasteConflict>) {
     val taken: List<RemotePath> = conflicts.map { it.source }
 
     /** A file in the place of a file. A folder neither replaces nor is replaced: that would lose what it holds. */

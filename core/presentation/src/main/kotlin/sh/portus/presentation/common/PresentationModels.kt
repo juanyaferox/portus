@@ -139,7 +139,8 @@ sealed interface UiMessage {
      * Every transfer one action queued has ended: [done] arrived and [failed] did not (what the user
      * cancelled counts in neither). [name] is the one item when there was just one, or the phone
      * folder of «Subir carpeta» ([isFolder]); [destination] is where they went. [skipped]: uploads
-     * left out because the name was taken and the user chose to skip them.
+     * left out because the name was taken and the user chose to skip them. [isCopy]: the uploads were
+     * copies from another server.
      */
     data class TransfersFinished(
         val isUpload: Boolean,
@@ -149,6 +150,7 @@ sealed interface UiMessage {
         val name: String? = null,
         val isFolder: Boolean = false,
         val skipped: Int = 0,
+        val isCopy: Boolean = false,
     ) : UiMessage
 
     /**
