@@ -3,7 +3,6 @@ package sh.portus.ui.compose.transfers
 import androidx.compose.ui.text.TextStyle
 import sh.portus.designsystem.compose.components.PortusFileName
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,7 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -80,9 +78,9 @@ fun TransferStrip(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
+            .portusPressable(RoundedCornerShape(18.dp), onClick = onOpen, pressedScale = 0.98f)
             .clip(RoundedCornerShape(18.dp))
-            .background(colors.surface)
-            .clickable(role = Role.Button, onClick = onOpen),
+            .background(colors.surface),
     ) {
         PortusProgressBar(
             progress = state.summaryProgress.takeUnless { state.isWaitingForNetwork },
@@ -455,8 +453,7 @@ private fun RowAction(icon: ImageVector, description: String, tint: Color, onCli
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(36.dp)
-            .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick),
+            .portusPressable(CircleShape, onClick = onClick),
     ) {
         Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(16.dp))
     }

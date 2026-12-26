@@ -247,7 +247,12 @@ private fun rememberEchoAwareState(value: String, onValueChange: (String) -> Uni
  * (VER / OCULTAR inside a field's end, a small row action like «limpiar» or «Descartar»).
  */
 @Composable
-fun PortusWordButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun PortusWordButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    color: Color = PortusThemeTokens.colors.accent,
+) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
@@ -255,6 +260,6 @@ fun PortusWordButton(label: String, onClick: () -> Unit, modifier: Modifier = Mo
             .portusPressable(RoundedCornerShape(12.dp), onClick = onClick)
             .padding(horizontal = 12.dp),
     ) {
-        PortusMicroLabel(text = label, color = PortusThemeTokens.colors.accent)
+        PortusMicroLabel(text = label, color = color)
     }
 }

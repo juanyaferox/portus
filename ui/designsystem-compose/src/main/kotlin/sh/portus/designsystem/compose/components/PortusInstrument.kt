@@ -274,12 +274,12 @@ fun PortusPillButton(
         modifier = modifier
             .heightIn(min = 52.dp)
             .alpha(if (enabled) 1f else 0.4f)
+            .portusPressable(CircleShape, onClick = onClick, enabled = enabled)
             .clip(CircleShape)
             .background(containerColor)
             .then(
                 if (borderColor != null) Modifier.border(1.5.dp, borderColor, CircleShape) else Modifier,
             )
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 12.dp),
     ) {
         if (icon != null) {

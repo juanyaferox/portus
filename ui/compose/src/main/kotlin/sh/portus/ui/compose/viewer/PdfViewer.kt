@@ -27,7 +27,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -58,6 +57,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import sh.portus.designsystem.compose.components.PortusSpinner
 import sh.portus.designsystem.compose.theme.PortusThemeTokens
 
 /** Page size in PDF points (1/72 inch). */
@@ -170,7 +170,7 @@ internal fun PdfDocumentView(path: String, onOpenExternally: () -> Unit) {
 
     when (val state = load) {
         PdfLoad.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = PortusThemeTokens.colors.accent)
+            PortusSpinner()
         }
         is PdfLoad.Failed -> CenteredMessage(
             title = if (state.passwordProtected) "PDF protegido con contraseña" else "No se pudo abrir el PDF",
@@ -305,7 +305,7 @@ private fun PdfPageImage(
         if (image != null) {
             Image(bitmap = image, contentDescription = "Página ${index + 1}", contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
         } else {
-            CircularProgressIndicator(color = colors.accent, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+            PortusSpinner(size = 22.dp)
         }
     }
 }

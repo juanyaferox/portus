@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.hasSetTextAction
@@ -267,7 +268,7 @@ class InstrumentFormsTest {
         capture("sheet-host-edit-copy-on-server")
         compose.onNodeWithText("Las copias las hace el propio servidor con cp").assertIsDisplayed()
 
-        compose.onNodeWithText("Copiar en el servidor").performClick()
+        compose.onNodeWithText("Copiar en el servidor").assertIsOn().performClick()
         assertEquals(listOf<HostsIntent>(HostsIntent.SetCopyOnServer(false)), intents.toList())
     }
 

@@ -29,7 +29,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import sh.portus.designsystem.compose.components.PortusSpinner
 import sh.portus.designsystem.compose.components.PortusTextField
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -295,7 +295,7 @@ private fun TextViewerBody(
 
     when {
         content.isLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = colors.accent)
+            PortusSpinner()
         }
         content.error != null -> CenteredMessage(
             title = "No se pudo abrir el archivo",
@@ -506,7 +506,7 @@ private fun MediaViewerBody(
                         modifier = Modifier.width(240.dp),
                     )
                 } else {
-                    CircularProgressIndicator(color = colors.accent)
+                    PortusSpinner()
                 }
                 content.progressLabel?.let {
                     Spacer(Modifier.height(12.dp))
@@ -534,7 +534,7 @@ private fun ZoomableLocalImage(path: String) {
     }
 
     when (val state = image) {
-        LocalImageState.Loading -> CircularProgressIndicator(color = colors.accent)
+        LocalImageState.Loading -> PortusSpinner()
         LocalImageState.Failed -> CenteredMessage(
             title = "Formato no compatible",
             detail = "Android no puede mostrar esta imagen. Prueba «Abrir con otra app».",
