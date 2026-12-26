@@ -67,6 +67,7 @@ enum class ValidationReason {
     RETYPE_PASSWORD,
     RETYPE_PASSPHRASE,
     INVALID_NAME,
+    NAME_TAKEN,
 }
 
 enum class ErrorKind {
@@ -92,6 +93,9 @@ enum class ErrorKind {
     REMOTE_FILE_CHANGED,
     NOT_RESUMABLE,
     NOT_SUPPORTED,
+    SPECIAL_FILE,
+    OTHER_DISK,
+    INTO_ITSELF,
     HOST_MISSING,
     NO_SAVED_CREDENTIALS,
     SECRET_NOT_STORED,
@@ -132,6 +136,9 @@ sealed interface UiMessage {
     data class ServerCopyTurnedOff(val hostName: String) : UiMessage
     data class Moved(val count: Int) : UiMessage
     data class UploadsSkipped(val count: Int) : UiMessage
+
+    /** Nothing was pasted: the [count] items were already in the folder and the user chose to skip them. */
+    data class PasteSkipped(val count: Int) : UiMessage
 
     /**
      * Every transfer one action queued has ended: [done] arrived and [failed] did not (what the user

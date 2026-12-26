@@ -30,6 +30,7 @@ import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.LastSession
 import sh.portus.domain.model.LastSessionState
 import sh.portus.domain.model.HostKeyFingerprint
+import sh.portus.domain.model.PasteReport
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SessionStatus
@@ -150,8 +151,8 @@ class SessionCoordinatorAndUseCasesTest {
         assertEquals(DomainResult.ok(1), chmodded)
         val renamed = mutate.rename(profile.id, RemotePath.of("/srv/ssl"), "certs")
         assertEquals(DomainResult.ok(RemotePath.of("/srv/certs")), renamed)
-        val copied = mutate.copyAll(profile.id, listOf(RemotePath.of("/srv/nginx.conf")), RemotePath.of("/srv/certs")).map { it.count }
-        assertEquals(DomainResult.ok(1), copied)
+        val copied = mutate.copyAll(profile.id, listOf(RemotePath.of("/srv/nginx.conf")), RemotePath.of("/srv/certs"))
+        assertEquals(PasteReport(listOf(RemotePath.of("/srv/nginx.conf"))), copied)
         val deleted = mutate.deleteAll(profile.id, listOf(RemotePath.of("/srv/certs")))
         assertEquals(DeleteReport(listOf(RemotePath.of("/srv/certs"))), deleted)
 

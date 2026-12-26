@@ -975,7 +975,7 @@ class TransferRemoteFileService(
                     is DomainResult.Failure -> uploaded
                     is DomainResult.Success -> {
                         if (knownTotal < 0L) knownTotal = uploaded.value
-                        finalizeUpload(session, tempPath, finalPath, task.conflictPolicy)
+                        session.place(tempPath, finalPath, replacing = task.conflictPolicy == ConflictPolicy.OVERWRITE)
                     }
                 }
             }
@@ -1019,51 +1019,6 @@ class TransferRemoteFileService(
         // Rewrite a small tail as insurance against a torn last write before the link dropped.
         val safe = (remoteSize - UPLOAD_RESUME_SAFETY_BYTES).coerceAtLeast(0L)
         return if (source.isSeekable) safe else remoteSize
-    }
-
-    private suspend fun finalizeUpload(
-        session: SftpSession,
-        tempPath: RemotePath,
-        finalPath: RemotePath,
-        policy: ConflictPolicy,
-    ): DomainResult<RemotePath, SftpError> {
-        val existing = session.stat(finalPath)
-        val existingIsDirectory = existing is DomainResult.Success && existing.value.isNavigableDirectory
-        val target = if (policy == ConflictPolicy.OVERWRITE && !existingIsDirectory) {
-            finalPath
-        } else if (existing is DomainResult.Failure) {
-            finalPath
-        } else {
-            uniqueRemotePath(session, finalPath)
-        }
-
-        val renamed = session.rename(tempPath, target)
-        if (renamed is DomainResult.Success) return DomainResult.ok(target)
-        val renameError = (renamed as DomainResult.Failure).error
-
-        if (
-            target == finalPath &&
-            existing is DomainResult.Success &&
-            !existingIsDirectory &&
-            renameError !is SftpError.Disconnected
-        ) {
-            // Server without posix-rename: replace the old file explicitly.
-            val removed = session.delete(finalPath, recursive = false)
-            if (removed is DomainResult.Failure) return removed
-            return when (val again = session.rename(tempPath, finalPath)) {
-                is DomainResult.Success -> DomainResult.ok(finalPath)
-                is DomainResult.Failure -> again
-            }
-        }
-        return renamed
-    }
-
-    private suspend fun uniqueRemotePath(session: SftpSession, desired: RemotePath): RemotePath {
-        val parent = desired.parent()
-        val name = uniqueName(desired.name, maxAttempts = 500) { candidate ->
-            session.stat(parent.resolve(candidate)) is DomainResult.Success
-        }
-        return parent.resolve(name)
     }
 
     private suspend fun finishUpload(
@@ -1245,7 +1200,7 @@ class TransferRemoteFileService(
                             is DomainResult.Failure -> uploaded
                             is DomainResult.Success -> {
                                 val finalSize = uploaded.value.coerceAtLeast(0L)
-                                finalizeUpload(session, tempPath, finalPath, ConflictPolicy.OVERWRITE).map { finalSize }
+                                session.place(tempPath, finalPath, replacing = true).map { finalSize }
                             }
                         }
                     }

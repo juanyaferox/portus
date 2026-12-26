@@ -41,6 +41,7 @@ import sh.portus.domain.service.ManageSessionsService
 import sh.portus.domain.service.MutateRemoteNodeService
 import sh.portus.domain.service.SessionCoordinator
 import sh.portus.domain.service.TransferRemoteFileService
+import sh.portus.presentation.browser.BrowserDialogUi
 import sh.portus.presentation.browser.BrowserEffect
 import sh.portus.presentation.browser.BrowserIntent
 import sh.portus.presentation.browser.BrowserStore
@@ -271,6 +272,9 @@ class BrowserDeleteTest {
             h.browser.dispatch(BrowserIntent.UpdateDialogInput("z"))
             h.browser.dispatch(BrowserIntent.ConfirmDialog)
             h.scope.advanceUntilIdle()
+            fun blocked(change: BlockedChange) = UiMessage.BlockedByTransfer(change, "a", others = 0, isUpload = false)
+            assertEquals(blocked(BlockedChange.RENAME), (h.browser.state.value.dialog as BrowserDialogUi.Rename).error)
+            h.browser.dispatch(BrowserIntent.DismissDialog)
             h.browser.dispatch(BrowserIntent.StageClipboard(listOf("/srv/a", "/srv/b"), ClipboardMode.MOVE))
             h.browser.dispatch(BrowserIntent.ClickItem("/srv/c"))
             h.scope.advanceUntilIdle()
@@ -278,7 +282,7 @@ class BrowserDeleteTest {
             h.scope.advanceUntilIdle()
 
             assertEquals(
-                BlockedChange.entries.map { UiMessage.BlockedByTransfer(it, "a", others = 0, isUpload = false) },
+                listOf(blocked(BlockedChange.DELETE), blocked(BlockedChange.MOVE)),
                 h.messages.filterIsInstance<UiMessage.BlockedByTransfer>(),
             )
             assertTrue(listOf("/srv/a", "/srv/b").all { RemotePath.of(it) in h.fs.nodes }, "${h.fs.nodes.keys}")

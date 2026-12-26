@@ -857,7 +857,7 @@ private fun EditorSwitchRow(
 }
 
 private fun ValidationReason.field(): EditorField = when (this) {
-    ValidationReason.EMPTY_NAME, ValidationReason.INVALID_NAME -> EditorField.NAME
+    ValidationReason.EMPTY_NAME, ValidationReason.INVALID_NAME, ValidationReason.NAME_TAKEN -> EditorField.NAME
     ValidationReason.EMPTY_HOST, ValidationReason.INVALID_PORT -> EditorField.ADDRESS
     ValidationReason.EMPTY_USERNAME -> EditorField.USER
     ValidationReason.MISSING_PASSWORD, ValidationReason.RETYPE_PASSWORD -> EditorField.PASSWORD

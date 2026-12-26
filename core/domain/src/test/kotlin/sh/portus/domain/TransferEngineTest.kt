@@ -201,6 +201,45 @@ class TransferEngineTest {
     }
 
     @Test
+    fun `overwrite replaces the remote file in one step, never leaving the server without it`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val conf = RemotePath.of("/srv/nginx.conf")
+            h.fs.putFile(conf, "old".toByteArray())
+            h.fs.deleteGate = { assertFalse(it == conf, "the old file was deleted before the new one was in place") }
+            h.sources.add("ref:nginx", "nginx.conf", "server {}".toByteArray())
+
+            val plan = (h.service.planUpload(h.hostId, RemotePath.of("/srv"), listOf("ref:nginx")) as DomainResult.Success).value
+            h.service.enqueueUploads(plan, ConflictPolicy.OVERWRITE)
+            h.scope.advanceUntilIdle()
+            assertEquals("server {}", h.fs.contents[conf]?.decodeToString())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a file that takes the name at the last moment stays, and the upload goes next to it`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val photo = RemotePath.of("/srv/photo.jpg")
+            h.sources.add("ref:photo", "photo.jpg", "mine".toByteArray())
+            h.fs.renameGate = { _, to -> if (to == photo) h.fs.putFile(photo, "theirs".toByteArray()) }
+
+            val plan = (h.service.planUpload(h.hostId, RemotePath.of("/srv"), listOf("ref:photo")) as DomainResult.Success).value
+            assertFalse(plan.hasConflicts)
+            h.service.enqueueUploads(plan, ConflictPolicy.KEEP_BOTH)
+            h.scope.advanceUntilIdle()
+            assertEquals("theirs", h.fs.contents[photo]?.decodeToString())
+            assertEquals("mine", h.fs.contents[RemotePath.of("/srv/photo (1).jpg")]?.decodeToString())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
     fun `pause frees the concurrency slot and resume continues without refetching`() = runTest {
         val h = Harness(this, maxConcurrent = 1)
         try {

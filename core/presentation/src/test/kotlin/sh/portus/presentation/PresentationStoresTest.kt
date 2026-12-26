@@ -60,6 +60,7 @@ import sh.portus.presentation.transfers.TransfersStore
 import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.ThemeVariant
 import sh.portus.presentation.common.UiMessage
+import sh.portus.presentation.common.ValidationReason
 import sh.portus.presentation.hosts.HostCardStatus
 import sh.portus.presentation.hosts.HostsEffect
 import sh.portus.presentation.hosts.HostsIntent
@@ -862,9 +863,77 @@ class PresentationStoresTest {
             h.browserStore.dispatch(BrowserIntent.UpdateDialogInput("nginx.conf"))
             h.browserStore.dispatch(BrowserIntent.ConfirmDialog)
             h.storeScope.advanceUntilIdle()
+            val refused = UiMessage.ValidationError(ValidationReason.NAME_TAKEN)
+            assertEquals(BrowserDialogUi.CreateFile("nginx.conf", error = refused), h.browserStore.state.value.dialog)
+            assertEquals(1, effects.size, "told in the dialog, not in a toast: $effects")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `A name the server refuses leaves its dialog open with what was typed and why`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            val taken = UiMessage.ValidationError(ValidationReason.NAME_TAKEN)
+            fun dialog() = h.browserStore.state.value.dialog
+            fun submit(name: String) {
+                h.browserStore.dispatch(BrowserIntent.UpdateDialogInput(name))
+                h.browserStore.dispatch(BrowserIntent.ConfirmDialog)
+                h.storeScope.advanceUntilIdle()
+            }
+
+            h.browserStore.dispatch(BrowserIntent.OpenRename("/srv/nginx.conf"))
+            submit("conf.d")
+            assertEquals(BrowserDialogUi.Rename("/srv/nginx.conf", "nginx.conf", "conf.d", error = taken), dialog())
+            assertEquals(setOf("nginx.conf", "conf.d", ".env"), h.browserStore.state.value.items.map { it.fullName }.toSet())
+            submit("a/b")
+            assertEquals(UiMessage.ValidationError(ValidationReason.INVALID_NAME), (dialog() as BrowserDialogUi.Rename).error)
+            h.browserStore.dispatch(BrowserIntent.UpdateDialogInput("site.conf"))
+            assertNull((dialog() as BrowserDialogUi.Rename).error, "typing takes the error away")
+            submit("site.conf")
+            assertNull(dialog())
+            assertEquals(setOf("site.conf", "conf.d", ".env"), h.browserStore.state.value.items.map { it.fullName }.toSet())
+
+            h.browserStore.dispatch(BrowserIntent.OpenCreateFolder)
+            submit("conf.d")
+            assertEquals(BrowserDialogUi.CreateFolder("conf.d", error = taken), dialog())
+            h.engine.lastSession!!.failNextWith = SftpError.PermissionDenied(RemotePath.of("/srv/logs"))
+            submit("logs")
+            val denied = UiMessage.ConnectionError(ErrorKind.PERMISSION_DENIED, "logs")
+            assertEquals(BrowserDialogUi.CreateFolder("logs", error = denied), dialog(), "any failure keeps the text")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `While a name is being sent it is not sent again, and closing the dialog does not lose the answer`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            val effects = h.record(h.browserStore.effects)
+            h.browserStore.dispatch(BrowserIntent.OpenCreateFolder)
+            h.browserStore.dispatch(BrowserIntent.UpdateDialogInput("logs"))
+            repeat(2) { h.browserStore.dispatch(BrowserIntent.ConfirmDialog) }
+            assertEquals(BrowserDialogUi.CreateFolder("logs", isSending = true), h.browserStore.state.value.dialog)
+            h.storeScope.advanceUntilIdle()
+            assertNull(h.browserStore.state.value.dialog)
+            assertEquals(listOf<BrowserEffect>(BrowserEffect.ShowMessage(UiMessage.FolderCreated("logs"))), effects)
+
+            h.browserStore.dispatch(BrowserIntent.OpenCreateFolder)
+            h.browserStore.dispatch(BrowserIntent.UpdateDialogInput("logs"))
+            h.browserStore.dispatch(BrowserIntent.ConfirmDialog)
+            h.browserStore.dispatch(BrowserIntent.DismissDialog)
+            // The one opened meanwhile waits for its own answer, not for the first one's.
+            h.browserStore.dispatch(BrowserIntent.OpenCreateFile)
+            h.browserStore.dispatch(BrowserIntent.UpdateDialogInput("notas.txt"))
+            h.browserStore.dispatch(BrowserIntent.ConfirmDialog)
+            h.storeScope.advanceUntilIdle()
+            assertNull(h.browserStore.state.value.dialog)
+            val taken = UiMessage.ValidationError(ValidationReason.NAME_TAKEN)
             assertEquals(
-                BrowserEffect.ShowMessage(UiMessage.ConnectionError(ErrorKind.ALREADY_EXISTS, "nginx.conf")),
-                effects.last(),
+                setOf<BrowserEffect>(BrowserEffect.ShowMessage(taken), BrowserEffect.ShowMessage(UiMessage.FileCreated("notas.txt"))),
+                effects.drop(1).toSet(),
             )
         } finally {
             h.close()
