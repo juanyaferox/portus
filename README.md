@@ -50,6 +50,10 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
     * Es grande si pasa de 50 MB: un archivo, de entrada, por su tamaño; varios, sumados.
     * Una carpeta, cuyo tamaño no se sabe de antemano, avisa en cuanto su recorrido para el `.zip` pasa de 50 MB o de 1000 archivos.
     * Lo ligero solo avisa al terminar.
+* **Para todos:**
+  * Con TalkBack, cada archivo y carpeta se lee como una frase («foto.jpg, archivo, 2,3 megas, ayer»), y lo que se hace manteniendo pulsado está también entre sus acciones. Los avisos y los errores se anuncian solos, una vez.
+  * Con la letra de Android al máximo (200 %) los textos se acomodan en vez de cortarse y se llega a todos los botones.
+  * Con un teclado físico, el tabulador recorre la pantalla en orden y el botón en el que está se ilumina.
 * **Errores con motivo, nunca técnicos:** cada fallo se cuenta en una frase corta que dice qué pasó y por qué («PC no responde. Comprueba la VPN o la red.»). Solo se nombra lo que el usuario reconoce (el servidor, el archivo, la ruta); ningún mensaje de excepción, código SFTP ni huella llega a un aviso, a la cola o a la notificación del sistema.
 * **Conexión perdida:** al volver a la app se comprueba que cada sesión siga respondiendo, y mientras está en pantalla se mira cada 15 s si el enlace sigue vivo. Si se cortó pero el servidor sigue ahí, se reconecta sola y sin avisar. Si el servidor no responde (o estaba conectado al cerrar la app y al abrirla está caído):
   * Su tarjeta muestra «conexión perdida» y el botón pasa a **reconectar** (↺).
