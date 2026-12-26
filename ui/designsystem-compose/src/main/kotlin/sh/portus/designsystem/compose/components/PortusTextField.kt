@@ -244,7 +244,7 @@ private fun rememberEchoAwareState(value: String, onValueChange: (String) -> Uni
 
 /**
  * A word-button: a signal micro label with a full 48 dp touch target and the Instrument press
- * (VER / OCULTAR inside a field's end, a small row action like «limpiar» or «Descartar»).
+ * (VER / OCULTAR inside a field's end, a small row action like «limpiar» or «revocar»).
  */
 @Composable
 fun PortusWordButton(

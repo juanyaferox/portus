@@ -132,7 +132,6 @@ fun HostsScreen(
         pendingShare?.let { pending ->
             PendingShareBanner(
                 pending = pending,
-                destinationLabel = null,
                 isBusy = false,
                 onUploadHere = null,
                 onDiscard = onDiscardShare,

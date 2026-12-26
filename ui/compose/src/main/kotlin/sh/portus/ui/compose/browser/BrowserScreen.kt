@@ -139,7 +139,6 @@ fun BrowserScreen(
             transfers.pendingShare?.let { pending ->
                 PendingShareBanner(
                     pending = pending,
-                    destinationLabel = null,
                     isBusy = false,
                     onUploadHere = null,
                     onDiscard = { onTransfersIntent(TransfersIntent.DiscardStagedFiles) },
@@ -187,7 +186,6 @@ fun BrowserScreen(
             PortusAppear(value = transfers.pendingShare) { pending ->
                 PendingShareBanner(
                     pending = pending,
-                    destinationLabel = if (state.canBrowse) "${state.activeHostName ?: ""}:${state.currentPath}" else null,
                     isBusy = transfers.isPlanningUpload,
                     onUploadHere = if (state.canBrowse) {
                         {
