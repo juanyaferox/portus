@@ -150,6 +150,7 @@ class HostsStore(
             }
             HostsIntent.DismissDisconnect -> _state.update { it.copy(disconnectConfirm = null) }
             HostsIntent.AppEntered -> enterApp()
+            is HostsIntent.OpenFromShortcut -> openFromShortcut(intent.hostId)
             HostsIntent.CheckConnections -> scope.launch { manageSessions.checkSessions(roundTrip = false) }
             HostsIntent.AcceptTofuAndConnect -> acceptTofuAndConnect()
             HostsIntent.DismissTofu -> _state.update { it.copy(tofuPrompt = null) }
@@ -184,6 +185,14 @@ class HostsStore(
         serverCopyCheck?.cancel()
         keyFileRead?.cancel()
         _state.update { it.copy(editor = form) }
+    }
+
+    /** The last session may come back meanwhile, in its own tab: only this one takes the user to the explorer. */
+    private fun openFromShortcut(hostId: String) {
+        scope.launch {
+            _state.first { !it.isLoading }
+            connectToHost(hostId, targetPath = manageSessions.lastPathOf(HostId(hostId))?.value, openExplorer = true)
+        }
     }
 
     private fun updateEditor(block: HostEditorFormUi.() -> HostEditorFormUi) {

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -20,6 +21,7 @@ import androidx.core.net.toUri
 import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
+import sh.portus.domain.model.HostId
 import sh.portus.presentation.transfers.TransfersIntent
 import sh.portus.ui.compose.PortusAppRoot
 import sh.portus.ui.compose.common.PlatformActions
@@ -40,13 +42,20 @@ class MainActivity : FragmentActivity(), PlatformActions {
     private val incomingShares = Channel<TransfersIntent>(Channel.BUFFERED)
     private val incomingSharesFlow = incomingShares.receiveAsFlow()
 
+    /** Servers asked for from the app icon, waiting for the UI to connect to them. */
+    private val serverShortcuts = Channel<String>(Channel.BUFFERED)
+    private val serverShortcutsFlow = serverShortcuts.receiveAsFlow()
+
     private lateinit var authenticator: BiometricDeviceAuthenticator
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         authenticator = BiometricDeviceAuthenticator(this)
         requestNotificationPermissionIfNeeded()
-        if (savedInstanceState == null) handleShareIntent(intent)
+        if (savedInstanceState == null) {
+            handleShareIntent(intent)
+            handleShortcutIntent(intent)
+        }
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -58,6 +67,7 @@ class MainActivity : FragmentActivity(), PlatformActions {
                 platform = this,
                 deviceAuthenticator = authenticator,
                 incomingShares = incomingSharesFlow,
+                serverShortcuts = serverShortcutsFlow,
                 appVersion = version,
                 onDarkThemeChanged = { isDark ->
                     val style = if (isDark) {
@@ -75,6 +85,11 @@ class MainActivity : FragmentActivity(), PlatformActions {
         super.onNewIntent(intent)
         setIntent(intent)
         handleShareIntent(intent)
+        handleShortcutIntent(intent)
+    }
+
+    private fun handleShortcutIntent(intent: Intent) {
+        if (intent.action == ACTION_OPEN_HOST) intent.getStringExtra(EXTRA_HOST_ID)?.let { serverShortcuts.trySend(it) }
     }
 
     private fun handleShareIntent(intent: Intent?) {
@@ -159,5 +174,16 @@ class MainActivity : FragmentActivity(), PlatformActions {
 
     override fun exitApp() {
         finish()
+    }
+
+    companion object {
+        private const val ACTION_OPEN_HOST = "sh.portus.action.OPEN_HOST"
+        private const val EXTRA_HOST_ID = "sh.portus.extra.HOST_ID"
+
+        fun openHostIntent(context: Context, hostId: HostId): Intent =
+            Intent(context, MainActivity::class.java)
+                .setAction(ACTION_OPEN_HOST)
+                .putExtra(EXTRA_HOST_ID, hostId.value)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
 }

@@ -166,6 +166,9 @@ sealed interface HostsIntent {
      */
     data object AppEntered : HostsIntent
 
+    /** Asked for from the app icon: connects to [hostId] and opens its last folder. */
+    data class OpenFromShortcut(val hostId: String) : HostsIntent
+
     /** The app is still on screen: look at what the open sessions' links already know (free). */
     data object CheckConnections : HostsIntent
     data object AcceptTofuAndConnect : HostsIntent

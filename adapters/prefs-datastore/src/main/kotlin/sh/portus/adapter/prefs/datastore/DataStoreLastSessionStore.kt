@@ -6,10 +6,12 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.LastSession
 import sh.portus.domain.model.LastSessionState
+import sh.portus.domain.model.RemotePath
 import sh.portus.domain.port.outbound.LastSessionStore
 
 /**
@@ -25,6 +27,21 @@ class DataStoreLastSessionStore(
 
     override suspend fun update(transform: (LastSession?) -> LastSession?) {
         dataStore.editIfWritable { mutable -> mutable.write(transform(mutable.toLastSession())) }
+    }
+
+    override suspend fun lastPathOf(hostId: HostId): RemotePath? {
+        return dataStore.readOrEmpty().first()[pathKey(hostId)]?.let(RemotePath::of)
+    }
+
+    override suspend fun recordPath(hostId: HostId, path: RemotePath) {
+        dataStore.editIfWritable { mutable -> mutable[pathKey(hostId)] = path.value }
+    }
+
+    override suspend fun keepPathsOf(saved: Set<HostId>) {
+        val keep = saved.map(::pathKey).toSet()
+        dataStore.editIfWritable { mutable ->
+            mutable.asMap().keys.filter { it.name.startsWith(PATH_PREFIX) && it !in keep }.forEach { mutable.remove(it) }
+        }
     }
 
     private fun Preferences.toLastSession(): LastSession? {
@@ -46,5 +63,7 @@ class DataStoreLastSessionStore(
     private companion object {
         val KEY_HOST_ID = stringPreferencesKey("host_id")
         val KEY_STATE = stringPreferencesKey("state")
+        const val PATH_PREFIX = "last_path_"
+        fun pathKey(hostId: HostId) = stringPreferencesKey(PATH_PREFIX + hostId.value)
     }
 }

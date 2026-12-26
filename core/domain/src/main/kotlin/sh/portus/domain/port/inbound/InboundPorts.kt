@@ -104,6 +104,9 @@ interface ManageSessionsUseCase {
     /** The last server connected to and how its session stands, kept between launches. */
     fun observeLastSession(): Flow<LastSession?>
 
+    /** The last folder open on [hostId], kept between launches. */
+    suspend fun lastPathOf(hostId: HostId): RemotePath?
+
     /**
      * The server that entering the app (launch or return) brings back by itself: the last
      * session's, if it was left open or dropped, still exists and is not up already.

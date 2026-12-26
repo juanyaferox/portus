@@ -307,6 +307,8 @@ class SessionCoordinator(
         }
     }
 
+    suspend fun lastPathOf(hostId: HostId): RemotePath? = lastSessionStore.lastPathOf(hostId)
+
     suspend fun disconnect(hostId: HostId): Unit = withContext(dispatchers.io) {
         _explicitDisconnects.tryEmit(hostId)
         lastSessionStore.update { it.after(hostId, LastSessionState.CLOSED_BY_USER) }

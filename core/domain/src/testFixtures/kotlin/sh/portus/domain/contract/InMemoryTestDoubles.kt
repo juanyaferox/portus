@@ -167,9 +167,17 @@ class FakePreferencesRepository(initial: UserPreferences = UserPreferences()) : 
 /** The last session, as a new launch would find it: seed [record] to stand for an earlier run. */
 class FakeLastSessionStore(initial: LastSession? = null) : LastSessionStore {
     val record = MutableStateFlow(initial)
+    private val paths = mutableMapOf<HostId, RemotePath>()
     override fun observe(): Flow<LastSession?> = record
     override suspend fun update(transform: (LastSession?) -> LastSession?) {
         record.update(transform)
+    }
+    override suspend fun lastPathOf(hostId: HostId): RemotePath? = paths[hostId]
+    override suspend fun recordPath(hostId: HostId, path: RemotePath) {
+        paths[hostId] = path
+    }
+    override suspend fun keepPathsOf(saved: Set<HostId>) {
+        paths.keys.retainAll(saved)
     }
 }
 
