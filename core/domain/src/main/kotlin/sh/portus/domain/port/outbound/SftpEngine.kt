@@ -183,8 +183,8 @@ interface SftpTransferOps {
 
     /**
      * Creates [files], many of them in the round trips of one, and returns the destinations of the ones
-     * that are whole and in place. Any other may have left its temporary file behind: [uploadFrom] takes
-     * it or says why not. A destination that is taken counts among those, on servers that keep to SFTP.
+     * that are whole and in place. Any other leaves nothing behind, if the server can still be asked:
+     * [uploadFrom] takes it or says why not. On servers that keep to SFTP, a name that is taken is one of those.
      */
     suspend fun writeSmallFiles(
         files: List<SmallUpload>,

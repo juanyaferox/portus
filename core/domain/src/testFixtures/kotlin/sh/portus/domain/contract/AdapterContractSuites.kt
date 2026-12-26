@@ -457,6 +457,8 @@ object SftpTransferOpsContractSuite {
         contractCheck(ops.writeSmallFiles(listOf(upload(folder.resolve("late"), ByteArray(3)))) { true }.isEmpty()) {
             "A cancelled writeSmallFiles must place nothing"
         }
+        val after = (session.listDirectory(folder) as DomainResult.Success).value.map { it.path }
+        contractCheck(after.toSet() == contents.keys) { "What is not placed must leave nothing behind, got $after" }
         contractCheck(session.delete(folder, recursive = true).isSuccess) { "Cleanup failed" }
     }
 

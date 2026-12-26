@@ -553,11 +553,15 @@ class FakeSftpSession(
             if (!fs.smallFilesAtOnce || !alive) return emptySet()
             val created = files.filter { it.temporary.parent() in nodes }
             created.forEach { fs.putFile(it.temporary, it.contents) }
-            fs.chunkGate?.invoke(files.first().temporary, 0L)
-            if (isCancelled()) return emptySet()
-            return created.filter { it.temporary !in fs.unwritable && it.destination !in nodes && rename(it.temporary, it.destination) is DomainResult.Success }
-                .mapTo(HashSet()) { it.destination }
-                .also { fs.filesAtOnce += it.size }
+            try {
+                fs.chunkGate?.invoke(files.first().temporary, 0L)
+                if (isCancelled()) return emptySet()
+                return created.filter { it.temporary !in fs.unwritable && it.destination !in nodes && rename(it.temporary, it.destination) is DomainResult.Success }
+                    .mapTo(HashSet()) { it.destination }
+                    .also { fs.filesAtOnce += it.size }
+            } finally {
+                if (alive) created.forEach { delete(it.temporary, recursive = false) }
+            }
         }
 
         override suspend fun readRange(

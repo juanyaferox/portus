@@ -2,6 +2,7 @@ package sh.portus.adapter.sftp.jsch
 
 import com.jcraft.jsch.Session
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -42,7 +43,21 @@ internal class SmallFileTransfers(
         (0 until file.sizeBytes step READ_BYTES).map { SftpRequest.read(handle, it.toLong(), minOf(READ_BYTES, file.sizeBytes - it)) } +
             SftpRequest.read(handle, file.sizeBytes.toLong(), 1)
 
-    suspend fun write(files: List<SmallUpload>, isCancelled: () -> Boolean): Set<RemotePath> =
+    suspend fun write(files: List<SmallUpload>, isCancelled: () -> Boolean): Set<RemotePath> {
+        var placed = emptySet<RemotePath>()
+        try {
+            placed = place(files, isCancelled)
+            return placed
+        } finally {
+            val left = files.filter { it.destination !in placed }
+            // Also when its coroutine is cancelled, which is what cancelling an upload does.
+            if (left.isNotEmpty()) withContext(NonCancellable) {
+                atOnce(isCancelled = { false }, CLEANUP_MILLIS) { ask(left.map { SftpRequest.remove(it.temporary) }) }
+            }
+        }
+    }
+
+    private suspend fun place(files: List<SmallUpload>, isCancelled: () -> Boolean): Set<RemotePath> =
         atOnce(isCancelled) {
             val flags = FastSftpDownloader.SSH_FXF_WRITE or FastSftpDownloader.SSH_FXF_CREAT or FastSftpDownloader.SSH_FXF_TRUNC
             val opened = files.withHandles(ask(files.map { SftpRequest.openFile(it.temporary, flags) }))
@@ -58,16 +73,20 @@ internal class SmallFileTransfers(
         zip(answers).mapNotNull { (file, answer) -> answer.handle()?.let { file to it } }
 
     /** What [block] gets from a channel of its own; null when it was cancelled, the server kept silent or anything failed. */
-    private suspend fun <T> atOnce(isCancelled: () -> Boolean, block: SftpBatch.() -> T): T? = withContext(Dispatchers.IO) {
+    private suspend fun <T> atOnce(
+        isCancelled: () -> Boolean,
+        silenceMillis: Int = FastSftpDownloader.CHANNEL_CONNECT_TIMEOUT_MS,
+        block: SftpBatch.() -> T,
+    ): T? = withContext(Dispatchers.IO) {
         val pooled = sessionPool.acquireOrNull()
         var isLinkGood = false
         try {
             val lastSign = AtomicLong(System.nanoTime())
-            fun isSilent() = System.nanoTime() - lastSign.get() > FastSftpDownloader.CHANNEL_CONNECT_TIMEOUT_MS * 1_000_000L
+            fun isSilent() = System.nanoTime() - lastSign.get() > silenceMillis * 1_000_000L
             val batch = SftpBatch(pooled?.session ?: primarySession, onProgress = { lastSign.set(System.nanoTime()) })
             try {
                 cuttable(givesUp = { isCancelled() || isSilent() }, cut = batch::close) {
-                    batch.open(FastSftpDownloader.CHANNEL_CONNECT_TIMEOUT_MS)
+                    batch.open(silenceMillis)
                     batch.block()
                 }.also { isLinkGood = true }
             } finally {
@@ -86,5 +105,8 @@ internal class SmallFileTransfers(
     private companion object {
         /** What every server gives in one answer. */
         const val READ_BYTES = 32 * 1024
+
+        /** Whoever cancelled is waiting: a stuck server keeps its temporary files. */
+        const val CLEANUP_MILLIS = 3_000
     }
 }

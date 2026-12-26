@@ -64,6 +64,7 @@ class SmallFileTransfersTest {
             val placed = session.transferOps!!.writeSmallFiles(uploads)
             assertEquals(uploads.map { it.destination }.toSet() - RemotePath.of("/up-7.bin"), placed)
             assertFalse(Files.exists(server.root.resolve("up-7.bin")))
+            assertFalse(Files.exists(server.root.resolve(".part-7.bin")), "nor leaves its temporary file")
             session.close()
         }
     }
@@ -87,7 +88,7 @@ class SmallFileTransfersTest {
                         assertTrue(running.await().let { it == emptyMap<Any, Any>() || it == emptySet<Any>() })
                     }
                     assertTrue(session.listDirectory(RemotePath.ROOT).isSuccess, "the session goes on")
-                    assertTrue(Files.list(server.root).use { all -> all.noneMatch { it.fileName.toString().startsWith("up-") } }, "nothing in place")
+                    assertTrue(Files.list(server.root).use { all -> all.noneMatch { it.fileName.toString().matches(Regex("(up|.part)-.*")) } }, "nothing in place nor half way")
                     session.close()
                 }
             }
