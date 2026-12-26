@@ -25,6 +25,13 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      # Robolectric downloads whole Android versions by itself, and Maven Central turns runners away
+      # when they ask too often. Only main saves them: one copy, that every pull request can read.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: robolectric-
       - name: Domain, presentation and SFTP
         run: ./gradlew :core:domain:test :core:presentation:test :adapters:sftp-jsch:test
       - name: Android adapters, design system and app
@@ -40,6 +47,11 @@ jobs:
       # Renders every screen with Robolectric: alone and on one worker, it needs the memory.
       - name: Screens
         run: ./gradlew :ui:compose:testDebugUnitTest --max-workers=1
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
       - name: Keep the reports of a failed run
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

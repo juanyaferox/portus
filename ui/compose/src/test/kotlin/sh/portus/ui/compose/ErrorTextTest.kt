@@ -12,7 +12,7 @@ class ErrorTextTest {
     @Test
     fun everyErrorIsAShortSentence() {
         ErrorKind.entries.forEach { kind ->
-            listOf(null, "feroxmain.duckdns.org").forEach { subject ->
+            listOf(null, "servidor1.example.org").forEach { subject ->
                 val text = UiMessage.ConnectionError(kind, subject).toSpanishText()
                 assertTrue("$kind is blank", text.isNotBlank())
                 // Three toast lines at 340 dp hold about 120 characters: stay well inside them.
