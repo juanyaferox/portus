@@ -25,6 +25,8 @@
 | Destructive (delete/error only) | `#FF4B3E` | `color.danger` |
 | Warning (retrying/network) | `#FFB020` | `color.warn` |
 
+On the four themes and with the six accents, text tokens and accents reach 4.5:1 on the canvas and on both surfaces, and an accent never comes close enough to a state colour to be taken for it (`PortusContrastTest`).
+
 ### Typography
 
 - **Display / Dot-Matrix (`Doto` 500/700/900):** Big numbers, brand wordmark (`PORTUS`), folder titles, selection counters, transfer percentage readout, grid-cell glyphs (folder `/`, file type label). Never used for filenames or body prose.
