@@ -121,8 +121,8 @@ class BrowserStore(
     private val externalOpenRequests = ConcurrentHashMap.newKeySet<TransferId>()
     private val seenUploadCompletions = HashSet<TransferId>()
 
-    /** Folders inside the visible one that uploads were seen heading into (refreshed for once). */
-    private val seenNewFolders = HashSet<String>()
+    /** Folder uploads into the visible folder that it was already refreshed for. */
+    private val seenFolderUploads = HashSet<TransferId>()
 
     // Re-projection caches (main thread only, like the rest of the store's mutable state).
     private var sortedSource: List<RemoteNode>? = null
@@ -843,19 +843,16 @@ class BrowserStore(
     }
 
     /**
-     * Refreshes the listing when an upload into the visible directory finishes, and once when uploads
-     * head into a folder inside it that the listing does not show yet (a phone folder being uploaded).
+     * Refreshes the listing when an upload into the visible directory finishes, and once when a phone
+     * folder starts going up into it, which is on the server before its files.
      */
     private fun onTransfersChanged(tasks: List<TransferTask>) {
         val state = _state.value
         var refreshNeeded = false
         for (task in tasks) {
             if (task.purpose != TransferPurpose.UPLOAD) continue
-            if (task.hostId.value == state.activeHostId) {
-                val folder = folderInside(task.remotePath, state.currentPath)
-                if (folder != null && state.items.none { it.fullName == folder } && seenNewFolders.add("${state.activeHostId}:${state.currentPath}/$folder")) {
-                    refreshNeeded = true
-                }
+            if (task.isFolderUpload && task.hostId.value == state.activeHostId && task.remotePath.parent().value == state.currentPath) {
+                if (state.items.none { it.fullName == task.remotePath.name } && seenFolderUploads.add(task.id)) refreshNeeded = true
             }
             val completed = task.state as? TransferState.Completed ?: continue
             if (!seenUploadCompletions.add(task.id)) continue
@@ -1581,17 +1578,6 @@ private fun breadcrumbsOf(path: RemotePath): List<BreadcrumbSegmentUi> {
 
 private val ClipboardUi.hostId: HostId get() = HostId(sourceHostId)
 private val ClipboardUi.sources: List<RemotePath> get() = paths.map { RemotePath.of(it) }
-
-/**
- * The folder directly inside [visible] that [target] lies in, when [target] is deeper than that
- * folder («/srv» and «/srv/fotos/2026/a.jpg» → «fotos»); null otherwise.
- */
-internal fun folderInside(target: RemotePath, visible: String): String? {
-    val prefix = if (visible == "/") "/" else "$visible/"
-    if (!target.value.startsWith(prefix)) return null
-    val rest = target.value.removePrefix(prefix).split('/')
-    return rest.first().takeIf { rest.size >= 2 && it.isNotEmpty() }
-}
 
 /** The folder [path] is in, seen from [visible] («/srv», «/srv/fotos/2024/a.jpg» → «fotos/2024»); null when it is that one. */
 internal fun subfolderOf(path: RemotePath, visible: String): String? =
