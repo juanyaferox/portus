@@ -369,7 +369,7 @@ class BrowserStore(
             BrowserIntent.DismissInspector -> _state.update { it.copy(inspector = null) }
             is BrowserIntent.CopyPath -> scope.launch {
                 _effects.emit(BrowserEffect.CopyToClipboard("Ruta", intent.path))
-                _effects.emit(BrowserEffect.ShowMessage(UiMessage.CopiedToClipboard("Ruta")))
+                _effects.emit(BrowserEffect.ShowMessage(UiMessage.PathCopied))
             }
 
             is BrowserIntent.StageClipboard -> stageClipboard(intent.paths, intent.mode)

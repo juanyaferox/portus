@@ -202,6 +202,7 @@ class PhaseThreeFourStoresTest {
             h.viewer.dispatch(ViewerIntent.CopyPath)
             h.scope.advanceUntilIdle()
             assertTrue(h.viewerEffects.any { it is ViewerEffect.CopyToClipboard && it.text == "/srv/app.log" })
+            assertTrue(ViewerEffect.ShowMessage(UiMessage.PathCopied) in h.viewerEffects)
 
             h.viewer.dispatch(ViewerIntent.Close)
             assertNull(h.viewer.state.value.content)

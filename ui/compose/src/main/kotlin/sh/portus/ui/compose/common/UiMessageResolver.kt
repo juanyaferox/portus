@@ -214,6 +214,7 @@ fun UiMessage.toSpanishText(): String = when (this) {
     is UiMessage.KnownHostRevoked -> "Huella revocada para $host"
     is UiMessage.NoViewerApp -> "No hay ninguna app instalada para abrir «$fileName»"
     is UiMessage.CopiedToClipboard -> "$what copiado al portapapeles"
+    UiMessage.PathCopied -> "Ruta copiada"
     UiMessage.NothingSelectedToUpload -> "No hay archivos que subir"
     UiMessage.DeviceAuthUnavailable -> "Configura una huella, rostro o PIN en el dispositivo para usar el bloqueo"
     is UiMessage.ValidationError -> reason.toSpanishText()

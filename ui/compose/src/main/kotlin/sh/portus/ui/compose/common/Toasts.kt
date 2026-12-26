@@ -1,5 +1,6 @@
 package sh.portus.ui.compose.common
 
+import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -46,6 +47,7 @@ class ToastController {
         private set
 
     fun show(message: UiMessage) {
+        if (message.isShownByAndroid()) return
         current = Toast(message)
     }
 
@@ -53,6 +55,10 @@ class ToastController {
         if (toast != null && current === toast) current = null
     }
 }
+
+/** From Android 13 on, the system shows what was copied: a second notice would say it twice. */
+private fun UiMessage.isShownByAndroid(): Boolean =
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && (this is UiMessage.CopiedToClipboard || this == UiMessage.PathCopied)
 
 /** Draws [toasts] where it is placed (above the dock) and closes each one after its time. */
 @Composable
@@ -125,5 +131,6 @@ fun UiMessage.toastTone(): ToastTone = when (this) {
     is UiMessage.Moved,
     is UiMessage.KnownHostRevoked,
     is UiMessage.CopiedToClipboard,
+    UiMessage.PathCopied,
     -> ToastTone.SUCCESS
 }
