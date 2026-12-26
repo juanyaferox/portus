@@ -20,6 +20,7 @@ import sh.portus.domain.model.ThumbnailMode
 import sh.portus.domain.model.thumbnailKeyOf
 import sh.portus.domain.model.UserPreferences
 import sh.portus.domain.model.HostAddress
+import sh.portus.domain.model.FolderSearch
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.HostProfile
@@ -38,6 +39,7 @@ import sh.portus.domain.model.SortField
 import sh.portus.domain.model.ThemeMode
 import sh.portus.domain.model.TransferPurpose
 import sh.portus.domain.model.TransferTask
+import sh.portus.domain.model.TreeSize
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.BrowseRemoteUseCase
 import sh.portus.domain.port.inbound.DirectoryListing
@@ -233,6 +235,56 @@ class BrowseRemoteService(
         coordinator.withActiveSession(hostId) { session ->
             session.stat(path)
         }
+
+    override suspend fun measure(
+        hostId: HostId,
+        nodes: List<RemoteNode>,
+        onProgress: (TreeSize) -> Unit,
+    ): DomainResult<TreeSize, SftpError> =
+        coordinator.withActiveSession(hostId) { session ->
+            var size = TreeSize()
+            fun count(found: List<RemoteNode>) {
+                val files = found.filterNot { it.isNavigableDirectory }
+                size = size.copy(
+                    files = size.files + files.size,
+                    bytes = size.bytes + files.sumOf { it.sizeBytes.coerceAtLeast(0L) },
+                )
+                onProgress(size)
+            }
+            count(nodes)
+            // A link to a folder is followed only when it is what was asked for.
+            session.walkFolders(
+                folders = nodes.filter { it.isNavigableDirectory }.map { it.path },
+                onUnreadable = { size = size.copy(unreadableFolders = size.unreadableFolders + 1) },
+            ) {
+                count(it)
+                true
+            }.map { size }
+        }
+
+    override suspend fun find(
+        hostId: HostId,
+        folder: RemotePath,
+        query: String,
+        preferences: UserPreferences,
+        onProgress: (FolderSearch) -> Unit,
+    ): DomainResult<FolderSearch, SftpError> =
+        coordinator.withConnectedSession(hostId) { session ->
+            var search = FolderSearch()
+            session.walkFolders(
+                folders = listOf(folder),
+                hiddenToo = preferences.showDotfiles,
+                onUnreadable = { search = search.copy(unreadableFolders = search.unreadableFolders + 1) },
+            ) { nodes ->
+                val found = search.found + NodeSorter.filterAndSort(nodes, preferences, query)
+                search = search.copy(found = found.take(FolderSearch.LIMIT), isCut = found.size > FolderSearch.LIMIT)
+                onProgress(search)
+                !search.isCut
+            }.map { search }
+        }
+
+    override suspend fun freeBytes(hostId: HostId, path: RemotePath): Long? =
+        coordinator.withConnectedSession(hostId) { session -> DomainResult.ok(session.freeBytes(path)) }.getOrNull()
 }
 
 class MutateRemoteNodeService(

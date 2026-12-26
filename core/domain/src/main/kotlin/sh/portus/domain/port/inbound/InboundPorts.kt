@@ -15,6 +15,7 @@ import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.FolderUpload
 import sh.portus.domain.model.GridColumns
 import sh.portus.domain.model.HostAddress
+import sh.portus.domain.model.FolderSearch
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.HostProfile
@@ -41,6 +42,7 @@ import sh.portus.domain.model.ThumbnailKind
 import sh.portus.domain.model.ThumbnailMode
 import sh.portus.domain.model.TransferId
 import sh.portus.domain.model.TransferTask
+import sh.portus.domain.model.TreeSize
 import sh.portus.domain.model.UploadPlan
 import sh.portus.domain.model.UserPreferences
 import sh.portus.domain.model.thumbnailKeyOf
@@ -126,6 +128,31 @@ interface ManageSessionsUseCase {
 interface BrowseRemoteUseCase {
     suspend fun listDirectory(hostId: HostId, path: RemotePath): DomainResult<DirectoryListing, SftpError>
     suspend fun stat(hostId: HostId, path: RemotePath): DomainResult<RemoteNode, SftpError>
+
+    /**
+     * Counts what [nodes] take, going through every folder; [onProgress] tells how much so far.
+     * Cancelling it stops at the folder being listed.
+     */
+    suspend fun measure(
+        hostId: HostId,
+        nodes: List<RemoteNode>,
+        onProgress: (TreeSize) -> Unit,
+    ): DomainResult<TreeSize, SftpError>
+
+    /**
+     * Looks in [folder] and all inside it for what the filter of the listing would show for [query] with
+     * [preferences]; [onProgress] tells what there is so far. Never reconnects.
+     */
+    suspend fun find(
+        hostId: HostId,
+        folder: RemotePath,
+        query: String,
+        preferences: UserPreferences,
+        onProgress: (FolderSearch) -> Unit,
+    ): DomainResult<FolderSearch, SftpError>
+
+    /** Bytes left on the disk of [path], or null if the server does not say. Never reconnects. */
+    suspend fun freeBytes(hostId: HostId, path: RemotePath): Long?
 }
 
 /**

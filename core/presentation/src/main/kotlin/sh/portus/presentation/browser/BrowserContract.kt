@@ -61,6 +61,8 @@ data class FileItemUi(
     val isSelected: Boolean,
     /** Local path of a cached thumbnail (images and PDFs), when thumbnails are enabled. */
     val thumbnailPath: String? = null,
+    /** Only for what a search found in a subfolder: which one, from the open folder («2024/enero»). */
+    val subfolder: String? = null,
 )
 
 data class ChmodEditorUi(
@@ -80,6 +82,10 @@ data class ChmodEditorUi(
     val directoryPaths: Set<String> = emptySet(),
     /** Mode applied to folders when [directoryPaths] is non-empty and differs from [octalDisplay]. */
     val directoryOctalDisplay: String? = null,
+    /** There are folders among [targetPaths]: what they take has to be counted, on request. */
+    val hasFolders: Boolean = false,
+    /** That count, once asked for. */
+    val folderSize: FolderSizeUi? = null,
 ) {
     fun hasBit(scopeRow: Int, permCol: Int): Boolean {
         val shift = when (scopeRow) {
@@ -95,6 +101,25 @@ data class ChmodEditorUi(
         return (modeBits and (mask shl shift)) != 0
     }
 }
+
+/** A search in the open folder and all inside it. */
+data class SubfolderSearchUi(
+    val isRunning: Boolean,
+    /** Folders that could not be opened to look into. */
+    val unreadableFolders: Int = 0,
+    /** There are more than the ones listed. */
+    val isCut: Boolean = false,
+)
+
+/** What the inspected items take, folders with all there is inside them. */
+data class FolderSizeUi(
+    val size: String,
+    val files: Int,
+    /** Folders that could not be opened: what they hold is not in [size]. */
+    val unreadableFolders: Int,
+    /** It is still going up. */
+    val isCounting: Boolean,
+)
 
 enum class ClipboardMode {
     COPY,
@@ -127,12 +152,15 @@ data class PasteSheetUi(
     val destination: String,
     val names: String,
     val total: String,
+    /** What is left on the server's disk, when the files alone do not fit in it. */
+    val shortOfSpace: String? = null,
 )
 
-fun pasteSheetOf(clipboard: ClipboardUi, hostName: String, folder: String): PasteSheetUi {
+fun pasteSheetOf(clipboard: ClipboardUi, hostName: String, folder: String, freeBytes: Long? = null): PasteSheetUi {
     val files = clipboard.items.filterNot { it.isDirectory }
     val folders = clipboard.items.count { it.isDirectory }
-    val bytes = ByteSizeFormatter.format(files.sumOf { it.sizeBytes.coerceAtLeast(0L) })
+    val fileBytes = files.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+    val bytes = ByteSizeFormatter.format(fileBytes)
     val total = when {
         folders == 0 -> bytes
         files.isEmpty() -> countLabel(folders, "carpeta", "carpetas")
@@ -144,6 +172,7 @@ fun pasteSheetOf(clipboard: ClipboardUi, hostName: String, folder: String): Past
         destination = "$hostName:$folder",
         names = clipboard.items.joinToString(" · ") { it.name },
         total = total,
+        shortOfSpace = freeBytes?.takeIf { clipboard.mode == ClipboardMode.COPY && fileBytes > it }?.let(ByteSizeFormatter::format),
     )
 }
 
@@ -236,6 +265,8 @@ data class BrowserState(
     val sortLabel: SortLabel = SortLabel.NAME_ASC,
     val searchOpen: Boolean = false,
     val searchQuery: String = "",
+    /** [searchQuery] is being looked for (or was) in the subfolders too, and [items] is what there is of it. */
+    val subfolderSearch: SubfolderSearchUi? = null,
     val selectionMode: Boolean = false,
     /** The «+» bar holds the dock (Subir · Carpeta · Pegar · Más); never together with selection. */
     val addBarOpen: Boolean = false,
@@ -256,7 +287,10 @@ data class BrowserState(
     val openingPath: String? = null,
     val errorMessage: UiMessage? = null,
     val link: SessionLinkUi = SessionLinkUi.Connected,
+    /** What is left on the disk of the open folder; null while unknown or if the server does not say. */
+    val freeBytes: Long? = null,
 ) {
+    val freeSpace: String? get() = freeBytes?.let(ByteSizeFormatter::format)
     val hasActiveSession: Boolean get() = activeHostId != null
 
     /** There is a tab and its server is connected: its folder can be shown and acted on. */
@@ -266,7 +300,7 @@ data class BrowserState(
 
     /** The paste sheet, while it is open and there is something to paste here. */
     val pasteSheet: PasteSheetUi?
-        get() = clipboard?.takeIf { pasteSheetOpen && canPasteHere }?.let { pasteSheetOf(it, activeHostName ?: "", currentPath) }
+        get() = clipboard?.takeIf { pasteSheetOpen && canPasteHere }?.let { pasteSheetOf(it, activeHostName ?: "", currentPath, freeBytes) }
     val isAtDefaultPath: Boolean get() = currentPath == defaultPath
 
     /** The folder above exists: false only at the root. */
@@ -330,6 +364,12 @@ sealed interface BrowserIntent {
     data class UpdateSearchQuery(val query: String) : BrowserIntent
     data object ClearSearch : BrowserIntent
 
+    /** Looks for the query in all the folders inside the open one too. */
+    data object SearchSubfolders : BrowserIntent
+
+    /** Leaves that search at what it has found. */
+    data object StopSubfolderSearch : BrowserIntent
+
     data object ToggleDotfiles : BrowserIntent
     data object CycleSort : BrowserIntent
     data class SelectSort(val sort: SortLabel) : BrowserIntent
@@ -369,6 +409,9 @@ sealed interface BrowserIntent {
     data class ToggleChmodBit(val scopeRow: Int, val permCol: Int) : BrowserIntent
     data object ApplyChmod : BrowserIntent
     data object DismissInspector : BrowserIntent
+
+    /** «Calcular»: counts what the inspected folders take until it ends or the sheet closes. */
+    data object MeasureInspected : BrowserIntent
     data class CopyPath(val path: String) : BrowserIntent
 
     data class StageClipboard(val paths: List<String>, val mode: ClipboardMode) : BrowserIntent

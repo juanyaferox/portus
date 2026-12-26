@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -40,6 +42,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items as lazyListItems
 import androidx.compose.foundation.lazy.itemsIndexed as lazyListItemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -65,6 +68,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -104,8 +108,10 @@ import sh.portus.presentation.browser.BrowserState
 import sh.portus.presentation.browser.ChmodEditorUi
 import sh.portus.presentation.browser.ClipboardMode
 import sh.portus.presentation.browser.FileItemUi
+import sh.portus.presentation.browser.FolderSizeUi
 import sh.portus.presentation.browser.SelectionThumbnails
 import sh.portus.presentation.browser.SessionLinkUi
+import sh.portus.presentation.browser.SubfolderSearchUi
 import sh.portus.presentation.common.FileVisualKind
 import sh.portus.presentation.browser.HostPickUi
 import sh.portus.presentation.common.SortLabel
@@ -181,6 +187,7 @@ fun BrowserScreen(
                     query = state.searchQuery,
                     onQueryChange = { onIntent(BrowserIntent.UpdateSearchQuery(it)) },
                     onClose = { onIntent(BrowserIntent.ClearSearch) },
+                    onSearchSubfolders = { onIntent(BrowserIntent.SearchSubfolders) }.takeIf { state.subfolderSearch == null },
                 )
             }
             PortusAppear(visible = transfers.summary != null) {
@@ -267,7 +274,7 @@ private fun ColumnScope.BrowserFolderBody(state: BrowserState, onIntent: (Browse
             // A new folder slides in from the side it was reached from; a new layout fades in place.
             PortusScreenSwitch(
                 targetState = state,
-                contentKey = { it.currentPath to (it.gridColumns <= 1) },
+                contentKey = { it.currentPath to it.showsList },
                 direction = { from, to -> to.currentPath.depth().compareTo(from.currentPath.depth()) },
                 label = "folder",
                 modifier = Modifier.fillMaxSize(),
@@ -279,7 +286,7 @@ private fun ColumnScope.BrowserFolderBody(state: BrowserState, onIntent: (Browse
                         }
                     }
                     shown.items.isEmpty() -> EmptyFolder(state = shown, onIntent = onIntent)
-                    shown.gridColumns <= 1 -> InstrumentFileList(state = shown, onIntent = onIntent)
+                    shown.showsList -> InstrumentFileList(state = shown, onIntent = onIntent)
                     else -> FileGrid(state = shown, onIntent = onIntent)
                 }
             }
@@ -383,6 +390,7 @@ private fun BrowserTopBar(
                 PortusMenu(
                     expanded = moreOpen,
                     onDismissRequest = { moreOpen = false },
+                    title = state.freeSpace?.takeIf { state.canBrowse }?.let { "Libre $it" },
                 ) {
                     if (state.canBrowse) BrowserFolderMenuActions(
                         state = state,
@@ -602,30 +610,47 @@ private fun InlineSearchBar(
     query: String,
     onQueryChange: (String) -> Unit,
     onClose: () -> Unit,
+    /** Null once it has been asked for. */
+    onSearchSubfolders: (() -> Unit)?,
 ) {
     val colors = PortusThemeTokens.colors
-    val mono = PortusThemeTokens.mono
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-    ) {
-        PortusTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            label = null,
-            placeholder = "Filtrar en esta carpeta…",
-            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
-            modifier = Modifier.weight(1f),
-        )
-        PortusCircleButton(
-            icon = PortusIcons.Close,
-            contentDescription = "Cerrar búsqueda",
-            containerColor = colors.surfaceElevated,
-            onClick = onClose,
-        )
+    val keyboard = LocalSoftwareKeyboardController.current
+    val searchSubfolders = {
+        keyboard?.hide()
+        if (query.isNotBlank()) onSearchSubfolders?.invoke()
+    }
+    Column {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+        ) {
+            PortusTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                label = null,
+                placeholder = "Filtrar en esta carpeta…",
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
+                onKeyboardAction = { searchSubfolders() },
+                modifier = Modifier.weight(1f),
+            )
+            PortusCircleButton(
+                icon = PortusIcons.Close,
+                contentDescription = "Cerrar búsqueda",
+                containerColor = colors.surfaceElevated,
+                onClick = onClose,
+            )
+        }
+        PortusAppear(visible = onSearchSubfolders != null && query.isNotBlank()) {
+            PortusMiniPill(
+                label = "Buscar también en subcarpetas",
+                active = false,
+                onClick = searchSubfolders,
+                modifier = Modifier.padding(start = 20.dp, bottom = 10.dp),
+            )
+        }
     }
 }
 
@@ -637,6 +662,7 @@ private fun InstrumentControlStrip(
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
     val dot = PortusThemeTokens.dot
+    val search = state.subfolderSearch
     var sortMenu by remember { mutableStateOf(false) }
     val controlsScroll = rememberScrollState()
 
@@ -657,6 +683,8 @@ private fun InstrumentControlStrip(
         Crossfade(targetState = state.selectionMode, label = "controls", modifier = Modifier.fillMaxWidth()) { selecting ->
         if (selecting) {
             SelectionControls(state = state, onIntent = onIntent)
+        } else if (search != null) {
+            SubfolderSearchStrip(search, state.totalCount, onStop = { onIntent(BrowserIntent.StopSubfolderSearch) })
         } else Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -748,6 +776,46 @@ private fun InstrumentControlStrip(
 /** Both strip variants share this height, so switching between them moves nothing. */
 private val STRIP_HEIGHT = 48.dp
 
+/** Takes the place of the sort controls: what is found stays in the order it was found. */
+@Composable
+private fun SubfolderSearchStrip(search: SubfolderSearchUi, count: Int, onStop: () -> Unit) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = Modifier.fillMaxWidth().height(STRIP_HEIGHT).padding(horizontal = 20.dp),
+    ) {
+        val unreadable = search.unreadableFolders
+        Text(
+            text = when {
+                search.isRunning -> "BUSCANDO…"
+                search.isCut -> "HAY MÁS: ESCRIBE ALGO MÁS DEL NOMBRE"
+                unreadable > 0 -> "SIN MIRAR ${countLabel(unreadable, "CARPETA CERRADA", "CARPETAS CERRADAS")}"
+                else -> "EN SUBCARPETAS"
+            },
+            style = mono.micro,
+            color = if (search.isRunning) colors.textPrimary else colors.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (search.isRunning) {
+            Text(
+                text = "PARAR",
+                style = mono.micro,
+                color = colors.accent,
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .clickable(role = Role.Button, onClick = onStop)
+                    .padding(horizontal = 8.dp)
+                    .wrapContentHeight(),
+            )
+        }
+        Text(text = count.toString(), style = PortusThemeTokens.dot.counter, color = colors.textPrimary)
+    }
+}
+
 @Composable
 private fun SelectionControls(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
     val colors = PortusThemeTokens.colors
@@ -794,6 +862,9 @@ private fun SelectionControls(state: BrowserState, onIntent: (BrowserIntent) -> 
     }
 }
 
+/** What a search finds is always a list: a cell has no room to say in which folder. */
+private val BrowserState.showsList: Boolean get() = gridColumns <= 1 || subfolderSearch != null
+
 /** Folder depth of a POSIX path: "/" = 0, "/srv" = 1, "/srv/app" = 2. */
 private fun String.depth(): Int = split('/').count { it.isNotEmpty() }
 
@@ -839,6 +910,7 @@ private fun InstrumentFileList(state: BrowserState, onIntent: (BrowserIntent) ->
                 showTopDivider = idx > 0,
                 dividerVisible = !prevSelected,
                 thumbnail = thumbnail,
+                location = item.subfolder,
                 density = tileDensity,
                 onClick = { onIntent(BrowserIntent.ClickItem(item.path)) },
                 onLongClick = { onIntent(BrowserIntent.LongPressItem(item.path)) },
@@ -931,7 +1003,11 @@ private fun EmptyFolder(state: BrowserState, onIntent: (BrowserIntent) -> Unit) 
             )
             Spacer(Modifier.height(8.dp))
             PortusMicroLabel(
-                text = if (state.searchQuery.isNotBlank()) "sin coincidencias" else "carpeta vacía",
+                text = when {
+                    state.subfolderSearch?.isRunning == true -> "nada todavía"
+                    state.searchQuery.isNotBlank() -> "sin coincidencias"
+                    else -> "carpeta vacía"
+                },
             )
             state.errorMessage?.let { err ->
                 Spacer(Modifier.height(10.dp))
@@ -1069,7 +1145,8 @@ internal fun FileInspectorSheetContent(
             null
         },
     )
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+    // A folder's inspector is taller than a small phone.
+    Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         inspector.symlinkTarget?.let { target ->
             Text(text = "→ $target", style = mono.meta, color = colors.accent)
             Spacer(Modifier.height(12.dp))
@@ -1079,7 +1156,7 @@ internal fun FileInspectorSheetContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                MetaKvTile("TAMAÑO", inspector.sizeFormatted.orEmpty(), Modifier.weight(1f))
+                if (!inspector.hasFolders) MetaKvTile("TAMAÑO", inspector.sizeFormatted.orEmpty(), Modifier.weight(1f))
                 MetaKvTile("OWNER", inspector.ownerDisplay.orEmpty(), Modifier.weight(1f))
                 MetaKvTile("MODO", inspector.octalDisplay, Modifier.weight(1f))
             }
@@ -1087,6 +1164,13 @@ internal fun FileInspectorSheetContent(
                 Spacer(Modifier.height(8.dp))
                 MetaKvTile("MODIFICADO", formatTimestamp(modified), Modifier.fillMaxWidth())
             }
+            Spacer(Modifier.height(if (inspector.hasFolders) 8.dp else 14.dp))
+        }
+        if (inspector.hasFolders) {
+            FolderSizeTile(inspector.folderSize, onMeasure = { onIntent(BrowserIntent.MeasureInspected) })
+            Spacer(Modifier.height(14.dp))
+        } else if (!inspector.isSingleItem) {
+            MetaKvTile("TAMAÑO", inspector.sizeFormatted.orEmpty(), Modifier.fillMaxWidth())
             Spacer(Modifier.height(14.dp))
         }
 
@@ -1161,8 +1245,46 @@ internal fun FileInspectorSheetContent(
     }
 }
 
+/** What folders take: nothing is counted until the tile is pressed, as it can mean listing half a disk. */
 @Composable
-private fun MetaKvTile(label: String, value: String, modifier: Modifier = Modifier) {
+private fun FolderSizeTile(size: FolderSizeUi?, onMeasure: () -> Unit) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+    if (size == null) {
+        val shape = RoundedCornerShape(14.dp)
+        MetaKvTile(
+            label = "TAMAÑO",
+            value = "Calcular",
+            valueColor = colors.accent,
+            modifier = Modifier.fillMaxWidth().portusPressable(shape, onClick = onMeasure, pressedScale = 0.98f),
+        )
+        return
+    }
+    val files = countLabel(size.files, "archivo", "archivos")
+    MetaKvTile(
+        label = if (size.isCounting) "CALCULANDO…" else "TAMAÑO",
+        value = "${size.size} · $files",
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        if (size.unreadableFolders > 0) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = "Sin contar ${countLabel(size.unreadableFolders, "carpeta que no se puede abrir", "carpetas que no se pueden abrir")}",
+                style = mono.meta,
+                color = colors.textMuted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetaKvTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    valueColor: Color = PortusThemeTokens.colors.textPrimary,
+    note: @Composable ColumnScope.() -> Unit = {},
+) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
     Column(
@@ -1172,7 +1294,8 @@ private fun MetaKvTile(label: String, value: String, modifier: Modifier = Modifi
     ) {
         PortusMicroLabel(text = label, color = colors.textDim, tight = true)
         Spacer(Modifier.height(3.dp))
-        Text(value, style = mono.code.copy(fontSize = 12.sp), color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(value, style = mono.code.copy(fontSize = 12.sp), color = valueColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        note()
     }
 }
 
