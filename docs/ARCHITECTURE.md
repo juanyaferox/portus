@@ -99,6 +99,7 @@ La mayor fuga de las apps Android es meter toda la lógica de pantalla dentro de
   * Las conexiones de transferencia (`TransferSessionPool`) se abren de dos en dos y se cierran tras un minuto sin uso. Si el servidor rechaza una, no se le piden más de las que ya habían funcionado a la vez.
 * Navegar, borrar, copiar y renombrar van por canales SFTP de la conexión principal (`BrowseChannels`): uno por operación, para que ninguna espere a otra, y si el servidor no admite más, por turnos.
   * Se corta la operación que pasa 30 s sin señales del servidor (5 min si cambia algo: borrar un archivo enorme es una sola respuesta) o cuya corrutina se cancela. JSch solo suelta el hilo al cerrar el canal, y eso hace `cuttable`; la sesión sigue viva.
+  * Lo que son muchas preguntas iguales va junto por un segundo canal (`SftpBatch`), cien por ida y vuelta: borrar los archivos de una carpeta, saber adónde llevan sus enlaces y, pasados los primeros 500 nombres, listar una carpeta grande. Sin sitio para ese canal, o si algo sale mal, se pregunta de una en una como siempre, y de ahí salen los errores.
 
 ### 3. Separación estricta de Driven Adapters
 Cada tecnología externa vive en su propio módulo implementando **solo sus puertos**:
