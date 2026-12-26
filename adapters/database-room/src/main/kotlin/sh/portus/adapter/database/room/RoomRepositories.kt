@@ -21,7 +21,6 @@ object PortusDatabaseFactory {
     fun create(context: Context, name: String = "portus.db"): PortusDatabase =
         Room.databaseBuilder(context.applicationContext, PortusDatabase::class.java, name)
             .addMigrations(*PortusDatabase.MIGRATIONS)
-            .fallbackToDestructiveMigration(dropAllTables = false)
             .build()
 }
 

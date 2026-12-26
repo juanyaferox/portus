@@ -101,7 +101,7 @@ Cada tecnología externa vive en su propio módulo implementando **solo sus puer
 * `:adapter-sftp-jsch` → `SftpEngine` (`SftpBrowserOps` + `SftpTransferOps` + `ServerShellOps`)
   * `ServerShellOps` ejecuta comandos en el servidor por un canal `exec` de la misma conexión SSH (hoy solo `cp`, para «copiar en el servidor»). Solo cuenta como prueba lo que el comando imprime: una cuenta forzada a SFTP (`ForceCommand internal-sftp`) acepta cualquier comando, lo ignora y sale con 0. Las rutas van siempre entre comillas simples escapadas.
 * `:adapter-database-room` → `HostRepository`, `BookmarkRepository`, `KnownHostRepository`
-  * Todo cambio de esquema lleva su `Migration` en `PortusDatabase.MIGRATIONS`: el builder cae a una migración destructiva, que borraría los servidores guardados. `PortusDatabaseMigrationTest` abre una base de la versión 1 tal como la creaba Room.
+  * Todo cambio de esquema lleva su `Migration` en `PortusDatabase.MIGRATIONS`: sin ella la app no abre la base de datos (tampoco si la escribió una versión más nueva), porque lo contrario sería borrar los servidores guardados. `PortusDatabaseMigrationTest` abre una base de la versión 1 tal como la creaba Room.
   * Guardar un servidor usa `@Upsert`, nunca `REPLACE`: SQLite borraría la fila antigua y con ella, en cascada, sus accesos rápidos.
 * `:adapter-prefs-datastore` → `PreferencesRepository`, `LastSessionStore` (cada uno en su archivo)
   * Un archivo dañado se cambia por uno vacío y uno ilegible cuenta como vacío: la app arranca con los valores por defecto, nunca se cierra.
