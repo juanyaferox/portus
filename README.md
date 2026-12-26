@@ -29,7 +29,7 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * El «atrás» del sistema tiene al explorador como casa: desde Servidores o Ajustes lleva siempre al explorador.
   * En el explorador, el «atrás» del sistema vuelve a la carpeta abierta antes (también si la repites: X → Y → X vuelve a Y y luego a X), hasta la carpeta en la que empezó la sesión. Solo cuenta lo que llegó a abrirse.
   * Cada carpeta se queda donde la dejaste: al volver a ella, la lista está a la misma altura. Una carpeta nueva empieza arriba. Se recuerdan las últimas 50.
-  * Si una carpeta tarda en abrirse, cuatro píxeles corren en la fila que tocaste, o en la ruta si no está en la lista.
+  * Si una carpeta tarda en abrirse, cuatro píxeles corren en la fila que tocaste, o en la ruta si no está en la lista. Un doble toque no abre lo que aparece debajo del dedo.
   * La flecha junto a la ruta sube a la carpeta superior en la jerarquía, sin mirar el historial. En `/` se queda en su sitio, atenuada e inactiva, sin mensaje.
   * «Ir a ruta» solo abre carpetas. Si la ruta escrita es un archivo, el explorador se queda donde estaba y avisa: «archivo.jpg» es un archivo, no una carpeta.
   * Solo en vertical: la app no gira aunque el móvil tenga la rotación automática activada.

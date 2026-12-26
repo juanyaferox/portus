@@ -57,6 +57,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -73,6 +74,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -294,11 +296,12 @@ private fun ColumnScope.BrowserFolderBody(state: BrowserState, places: FolderPla
                 modifier = Modifier.fillMaxSize(),
             ) { shown ->
                 places.Keep(shown.placeKey) {
+                    val onItemIntent = rememberAimedTaps(onIntent)
                     when {
                         shown.items.isEmpty() && shown.openingPath == shown.currentPath -> OpeningFolder(shown)
                         shown.items.isEmpty() -> EmptyFolder(state = shown, onIntent = onIntent)
-                        shown.gridColumns <= 1 -> InstrumentFileList(state = shown, onIntent = onIntent)
-                        else -> FileGrid(state = shown, onIntent = onIntent)
+                        shown.gridColumns <= 1 -> InstrumentFileList(state = shown, onIntent = onItemIntent)
+                        else -> FileGrid(state = shown, onIntent = onItemIntent)
                     }
                 }
             }
@@ -333,6 +336,22 @@ private fun rememberFolderPlaces(): FolderPlaces {
     val holder = rememberSaveableStateHolder()
     val recent = rememberSaveable { ArrayList<String>() }
     return remember(holder, recent) { FolderPlaces(holder, recent) }
+}
+
+/**
+ * A folder that has just come up opens nothing for as long as a double tap lasts: a tap that quick
+ * was meant for the folder before, not for what appeared under the finger.
+ */
+@Composable
+private fun rememberAimedTaps(onIntent: (BrowserIntent) -> Unit): (BrowserIntent) -> Unit {
+    val latest by rememberUpdatedState(onIntent)
+    val doubleTapMillis = LocalViewConfiguration.current.doubleTapTimeoutMillis
+    var settled by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(doubleTapMillis)
+        settled = true
+    }
+    return remember { { intent -> if (settled || intent !is BrowserIntent.ClickItem) latest(intent) } }
 }
 
 /** The folder being opened, once it takes long enough to need saying; a quick one shows no sign. */

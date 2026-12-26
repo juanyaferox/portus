@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
@@ -187,6 +188,23 @@ class ExplorerPlaceTest {
         restoration.emulateSavedInstanceStateRestore()
         goTo(srv)
         assertEquals(place, top("dir20/"), 1f)
+    }
+
+    @Test
+    fun aSecondTapMeantForTheFolderBeforeOpensNothingInTheNewOne() {
+        show(srv)
+        intents.clear()
+        compose.mainClock.autoAdvance = false
+        state = sub
+        pass(100)
+        compose.onNodeWithText("file12").performClick()
+        pass(100)
+        assertEquals("nobody has had time to aim at it", emptyList<BrowserIntent>(), intents)
+
+        pass(300)
+        compose.onNodeWithText("file12").performClick()
+        pass(100)
+        assertEquals(listOf<BrowserIntent>(BrowserIntent.ClickItem("/srv/dir40/file12")), intents)
     }
 
     @Test
