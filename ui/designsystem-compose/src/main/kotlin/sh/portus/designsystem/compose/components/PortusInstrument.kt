@@ -409,6 +409,8 @@ fun PortusFileRow(
     gutterWidth: Dp = MinRowGutter,
     /** How [meta] is shortened when no form of it fits: a link's target keeps its start and end. */
     metaOverflow: TextOverflow = TextOverflow.Ellipsis,
+    /** The folder the file is in, under its name, when the list mixes several. */
+    location: String? = null,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
@@ -494,30 +496,32 @@ fun PortusFileRow(
                 }
             }
 
-            PortusFileName(
-                fullName = fullName,
-                isDirectory = isDirectory,
-                isSymlink = isSymlink,
-                style = TextStyle(
-                    fontFamily = InstrumentSansFamily,
-                    fontSize = 16.5.sp,
-                    lineHeight = 21.sp,
-                    letterSpacing = (-0.15).sp,
-                    // Over the photo's fading end, a halo in the canvas colour keeps the name legible.
-                    shadow = if (thumbnail != null && selection < 1f) {
-                        Shadow(colors.canvas.copy(alpha = 0.9f * (1f - selection)), blurRadius = 12f)
-                    } else {
-                        null
-                    },
-                ),
-                maxLines = 1,
-                primaryInk = primaryInk,
-                mutedInk = mutedInk,
-                slashColor = slashColor,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 10.dp),
-            )
+            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                PortusFileName(
+                    fullName = fullName,
+                    isDirectory = isDirectory,
+                    isSymlink = isSymlink,
+                    style = TextStyle(
+                        fontFamily = InstrumentSansFamily,
+                        fontSize = 16.5.sp,
+                        lineHeight = 21.sp,
+                        letterSpacing = (-0.15).sp,
+                        // Over the photo's fading end, a halo in the canvas colour keeps the name legible.
+                        shadow = if (thumbnail != null && selection < 1f) {
+                            Shadow(colors.canvas.copy(alpha = 0.9f * (1f - selection)), blurRadius = 12f)
+                        } else {
+                            null
+                        },
+                    ),
+                    maxLines = 1,
+                    primaryInk = primaryInk,
+                    mutedInk = mutedInk,
+                    slashColor = slashColor,
+                )
+                if (location != null) {
+                    Text(location, style = mono.meta, color = mutedInk, maxLines = 1, overflow = TextOverflow.StartEllipsis)
+                }
+            }
 
             if (meta.isNotEmpty()) {
                 PortusFittedLine(

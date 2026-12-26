@@ -61,6 +61,8 @@ data class FileItemUi(
     val isSelected: Boolean,
     /** Local path of a cached thumbnail (images and PDFs), when thumbnails are enabled. */
     val thumbnailPath: String? = null,
+    /** Only for what a search found in a subfolder: which one, from the open folder («2024/enero»). */
+    val subfolder: String? = null,
 )
 
 data class ChmodEditorUi(
@@ -99,6 +101,15 @@ data class ChmodEditorUi(
         return (modeBits and (mask shl shift)) != 0
     }
 }
+
+/** A search in the open folder and all inside it. */
+data class SubfolderSearchUi(
+    val isRunning: Boolean,
+    /** Folders that could not be opened to look into. */
+    val unreadableFolders: Int = 0,
+    /** There are more than the ones listed. */
+    val isCut: Boolean = false,
+)
 
 /** What the inspected items take, folders with all there is inside them. */
 data class FolderSizeUi(
@@ -254,6 +265,8 @@ data class BrowserState(
     val sortLabel: SortLabel = SortLabel.NAME_ASC,
     val searchOpen: Boolean = false,
     val searchQuery: String = "",
+    /** [searchQuery] is being looked for (or was) in the subfolders too, and [items] is what there is of it. */
+    val subfolderSearch: SubfolderSearchUi? = null,
     val selectionMode: Boolean = false,
     /** The «+» bar holds the dock (Subir · Carpeta · Pegar · Más); never together with selection. */
     val addBarOpen: Boolean = false,
@@ -350,6 +363,12 @@ sealed interface BrowserIntent {
     data object ToggleSearch : BrowserIntent
     data class UpdateSearchQuery(val query: String) : BrowserIntent
     data object ClearSearch : BrowserIntent
+
+    /** Looks for the query in all the folders inside the open one too. */
+    data object SearchSubfolders : BrowserIntent
+
+    /** Leaves that search at what it has found. */
+    data object StopSubfolderSearch : BrowserIntent
 
     data object ToggleDotfiles : BrowserIntent
     data object CycleSort : BrowserIntent
