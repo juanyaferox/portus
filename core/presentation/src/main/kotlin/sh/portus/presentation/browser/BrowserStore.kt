@@ -505,6 +505,7 @@ class BrowserStore(
                 isRefreshing = false,
                 openingPath = null,
                 errorMessage = null,
+                freeBytes = null,
             )
         }
     }
@@ -735,7 +736,7 @@ class BrowserStore(
                             isRefreshing = false,
                             openingPath = null,
                             errorMessage = null,
-                            freeBytes = null,
+                            freeBytes = if (moved) null else it.freeBytes,
                         )
                     }
                     reprojectState()
