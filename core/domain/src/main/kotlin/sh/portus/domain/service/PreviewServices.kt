@@ -318,13 +318,7 @@ class ThumbnailService(
 
     override fun request(hostId: HostId, nodes: List<RemoteNode>) {
         batchJob?.cancel()
-        val prefs = prefs
-        if (prefs.thumbnailMode == ThumbnailMode.NEVER) return
-        val candidates = nodes.mapNotNull { node ->
-            PreviewClassifier.thumbnailKindOf(node, maxSourceBytes)
-                ?.takeIf { kind -> prefs.showsThumbnailsOf(kind) && !prefs.hidesThumbnailOf(hostId, node.path) }
-                ?.let { kind -> node to kind }
-        }
+        val candidates = nodes.mapNotNull { node -> shownKindOf(hostId, node)?.let { kind -> node to kind } }
         if (candidates.isEmpty()) return
 
         batchHost = hostId
@@ -348,38 +342,53 @@ class ThumbnailService(
                     launch {
                         limiter.withPermit {
                             if (!mayFetch()) return@withPermit
-                            val stored = store.store(cacheKey, kind) { out ->
-                                val limit = BoundedOutputStream(out, maxSourceBytes)
-                                // Never reconnect for a thumbnail: a closed session must stay closed.
-                                val downloaded = try {
-                                    coordinator.withConnectedSession(hostId) { session ->
-                                        session.transferOps?.downloadTo(
-                                            path = node.path,
-                                            destination = limit,
-                                            isCancelled = { limit.exceeded },
-                                        ) ?: DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
-                                    }
-                                } catch (_: ThumbnailLimitExceeded) {
-                                    DomainResult.err(SftpError.Unknown("Miniatura demasiado grande"))
-                                }
-                                if (limit.exceeded) {
-                                    DomainResult.err(SftpError.Unknown("Miniatura demasiado grande"))
-                                } else {
-                                    downloaded
-                                }
-                            }
-                            when (stored) {
-                                is DomainResult.Success -> publish(mapOf(ThumbnailUseCase.keyOf(hostId, node.path) to stored.value))
-                                is DomainResult.Failure -> {
-                                    val transient = stored.error is SftpError.Cancelled || stored.error is SftpError.Disconnected
-                                    if (!transient) failedKeys += cacheKey
-                                }
-                            }
+                            fetch(hostId, node, kind, cacheKey)?.let { publish(mapOf(ThumbnailUseCase.keyOf(hostId, node.path) to it)) }
                         }
                     }
                 }
             }
         }
+    }
+
+    /** Absolute path of the thumbnail of [node], fetched now if need be; null if it has none or it may not be fetched. */
+    suspend fun thumbnailOf(hostId: HostId, node: RemoteNode): String? {
+        val kind = shownKindOf(hostId, node) ?: return null
+        val cacheKey = cacheKeyOf(hostId, node)
+        store.lookup(cacheKey)?.let { return it }
+        return if (cacheKey in failedKeys || !mayFetch()) null else fetch(hostId, node, kind, cacheKey)
+    }
+
+    /** What kind of thumbnail [node] has, if the user wants to see it. */
+    private fun shownKindOf(hostId: HostId, node: RemoteNode): ThumbnailKind? {
+        val prefs = prefs
+        return PreviewClassifier.thumbnailKindOf(node, maxSourceBytes)
+            ?.takeIf { kind -> prefs.showsThumbnailsOf(kind) && !prefs.hidesThumbnailOf(hostId, node.path) }
+    }
+
+    private suspend fun fetch(hostId: HostId, node: RemoteNode, kind: ThumbnailKind, cacheKey: String): String? {
+        val stored = store.store(cacheKey, kind) { out ->
+            val limit = BoundedOutputStream(out, maxSourceBytes)
+            // Never reconnect for a thumbnail: a closed session must stay closed.
+            val downloaded = try {
+                coordinator.withConnectedSession(hostId) { session ->
+                    session.transferOps?.downloadTo(
+                        path = node.path,
+                        destination = limit,
+                        isCancelled = { limit.exceeded },
+                    ) ?: DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
+                }
+            } catch (_: ThumbnailLimitExceeded) {
+                DomainResult.err(SftpError.Unknown("Miniatura demasiado grande"))
+            }
+            if (limit.exceeded) {
+                DomainResult.err(SftpError.Unknown("Miniatura demasiado grande"))
+            } else {
+                downloaded
+            }
+        }
+        val error = stored.errorOrNull() ?: return stored.getOrNull()
+        if (error !is SftpError.Cancelled && error !is SftpError.Disconnected) failedKeys += cacheKey
+        return null
     }
 
     override fun cancelPending() {
