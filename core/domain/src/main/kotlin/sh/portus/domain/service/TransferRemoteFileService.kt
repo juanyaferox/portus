@@ -1455,7 +1455,7 @@ class TransferRemoteFileService(
         private const val FOLDER_WALK_BUFFER = 64
 
         /** Hidden sibling the upload is written to before the atomic rename. */
-        fun uploadTempPathFor(finalPath: RemotePath, number: Int): RemotePath =
+        fun uploadTempPathFor(finalPath: RemotePath, number: Int = 1): RemotePath =
             finalPath.parent().resolve(if (number == 1) ".${finalPath.name}.portus-part" else ".${finalPath.name}.$number.portus-part")
 
         /** Remote file names cannot contain '/' or NUL; keep everything else (UTF-8 is fine on Linux). */
