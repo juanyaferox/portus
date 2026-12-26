@@ -145,6 +145,12 @@ interface LocalSourceGateway {
     /** Writes [text] to a file of Portus's own called [name], to upload it like any other until [releaseAccess]. */
     suspend fun saveText(name: String, text: String): DomainResult<LocalSourceInfo, SftpError>
 
+    /** A file of Portus's own called [name], with what [writer] puts in it, to change it and upload it like any other until [releaseAccess]. */
+    suspend fun newFile(
+        name: String,
+        writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
+    ): DomainResult<OwnFile, SftpError>
+
     /** The picked folder [folderRef]'s own name; null when it can not be read. */
     suspend fun folderName(folderRef: String): String?
 
@@ -156,6 +162,9 @@ interface LocalSourceGateway {
     fun walkFolder(folderRef: String): Flow<LocalFolderEntry>
 }
 
+/** A file at [absolutePath] in Portus's own storage, uploaded by [ref]. */
+data class OwnFile(val ref: String, val absolutePath: String)
+
 object NoLocalSourceGateway : LocalSourceGateway {
     override suspend fun describe(refs: List<String>): List<LocalSourceInfo> = emptyList()
     override suspend fun open(ref: String): DomainResult<UploadSource, SftpError> =
@@ -164,6 +173,10 @@ object NoLocalSourceGateway : LocalSourceGateway {
     override suspend fun releaseAccess(ref: String) = Unit
     override suspend fun saveText(name: String, text: String): DomainResult<LocalSourceInfo, SftpError> =
         DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
+    override suspend fun newFile(
+        name: String,
+        writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
+    ): DomainResult<OwnFile, SftpError> = DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
     override suspend fun folderName(folderRef: String): String? = null
     override fun walkFolder(folderRef: String): Flow<LocalFolderEntry> = flow { throw java.io.IOException("No folders here") }
 }
@@ -222,7 +235,7 @@ object NoOpTransferBackgroundBridge : TransferBackgroundBridge {
     override fun onTransferFailed(task: TransferTask, error: SftpError) = Unit
 }
 
-interface ClockPort {
+fun interface ClockPort {
     fun nowEpochMillis(): Long
 }
 

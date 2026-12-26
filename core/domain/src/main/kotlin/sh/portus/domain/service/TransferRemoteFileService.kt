@@ -536,7 +536,7 @@ class TransferRemoteFileService(
     // Execution
     // ---------------------------------------------------------------------------------------------
 
-    private fun newTask(
+    private suspend fun newTask(
         hostId: HostId,
         remotePath: RemotePath,
         purpose: TransferPurpose,
@@ -550,7 +550,7 @@ class TransferRemoteFileService(
     ): TransferTask = TransferTask(
         id = TransferId(idGenerator.nextId()),
         hostId = hostId,
-        hostName = coordinator.sessions.value[hostId]?.hostName ?: hostId.value,
+        hostName = coordinator.nameOf(hostId),
         remotePath = remotePath,
         fileName = if (isArchive) FolderArchive.fileNameFor(remotePath) else remotePath.name,
         purpose = purpose,

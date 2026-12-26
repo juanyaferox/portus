@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.withLock
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.SftpError
+import sh.portus.domain.port.inbound.DocumentReader
 
 /**
  * A file of a server, [sizeBytes] long, for a reader that asks for a little at a time and anywhere in
@@ -18,10 +19,10 @@ import sh.portus.domain.model.SftpError
  * in order gets the next block, twice as big, before it needs it.
  */
 class RemoteFileReader(
-    val sizeBytes: Long,
+    override val sizeBytes: Long,
     scope: CoroutineScope,
     private val fetch: suspend (offset: Long, length: Int) -> DomainResult<ByteArray, SftpError>,
-) {
+) : DocumentReader {
     private class Block(val start: Long, val length: Int, val bytes: Deferred<DomainResult<ByteArray, SftpError>>) {
         val end: Long get() = start + length
         operator fun contains(position: Long): Boolean = position in start until end
@@ -33,8 +34,7 @@ class RemoteFileReader(
     /** The last ones used or asked for, the newest at the end. */
     private val blocks = ArrayDeque<Block>()
 
-    /** Fills [buffer] with up to [length] bytes from [position]; hands back how many, fewer only at the end of the file. */
-    suspend fun readAt(position: Long, buffer: ByteArray, length: Int): DomainResult<Int, SftpError> = turn.withLock {
+    override suspend fun readAt(position: Long, buffer: ByteArray, length: Int): DomainResult<Int, SftpError> = turn.withLock {
         var done = 0
         while (done < length && position + done < sizeBytes) {
             val at = position + done
@@ -56,7 +56,7 @@ class RemoteFileReader(
         DomainResult.ok(done)
     }
 
-    fun close() = scope.cancel()
+    override fun close() = scope.cancel()
 
     private fun keep(block: Block) {
         blocks.remove(block)
