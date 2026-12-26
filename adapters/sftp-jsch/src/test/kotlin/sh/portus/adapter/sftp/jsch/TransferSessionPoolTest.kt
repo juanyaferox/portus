@@ -13,6 +13,8 @@ import kotlinx.coroutines.runBlocking
 import org.apache.sshd.common.session.Session
 import org.apache.sshd.common.session.SessionListener
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
@@ -166,5 +168,38 @@ class TransferSessionPoolTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `One connection that fails does not make the pool forget how many had worked`(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        TestServer(tempDir).use { server ->
+            var refuses = false
+            val pool = TransferSessionPool(opener = {
+                if (refuses) throw JSchException("timeout: socket is not established")
+                openRawLink(server.port, scope)
+            })
+            val before = List(3) { pool.acquireOrNull()!! }
+            before.drop(1).forEach(pool::discard)
+
+            refuses = true
+            assertNull(pool.acquireOrNull())
+            refuses = false
+
+            assertEquals(3, 1 + List(4) { pool.acquireOrNull() }.count { it != null })
+            pool.close()
+        }
+        scope.cancel()
+    }
+
+    @Test
+    fun `A second big download gets connections of its own while the first one has all of them`(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        TestServer(tempDir).use { server ->
+            val pool = TransferSessionPool(opener = { openRawLink(server.port, scope) })
+            repeat(TransferSessionPool.DEFAULT_MAX_POOLED + 2) { assertNotNull(pool.acquireOrNull(), "connection $it") }
+            pool.close()
+        }
+        scope.cancel()
     }
 }

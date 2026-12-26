@@ -136,7 +136,7 @@ internal class PortusSocketFactory(
  *
  * - Limits simultaneous SSH handshakes ([maxConcurrentOpens]) so `MaxStartups` / `ufw limit`
  *   servers do not drop a burst of connections.
- * - Remembers the highest working count for the session when the server rejects extra connections.
+ * - Once the server rejects a connection, asks for no more than the most that had worked at the same time.
  * - Closes idle pooled connections after [idleTimeoutMillis] of inactivity.
  */
 internal class TransferSessionPool(
@@ -154,7 +154,10 @@ internal class TransferSessionPool(
     private val inUse = LinkedHashSet<SshLink>()
     private val openPermits = Semaphore(maxConcurrentOpens.coerceAtLeast(1), true)
     private var inFlightOpens = 0
-    private var cap = maxPooled.coerceAtLeast(1)
+
+    /** The most connections open at once so far, and how many to ask for: all that is wanted until one is rejected. */
+    private var mostOpen = 0
+    private var cap = Int.MAX_VALUE
     private var sweeper: Job? = null
 
     @Volatile
@@ -212,10 +215,7 @@ internal class TransferSessionPool(
                 synchronized(lock) {
                     inFlightOpens--
                     reserved = false
-                    val active = inUse.size + idle.size
-                    if (active > 0) {
-                        cap = minOf(cap, active)
-                    }
+                    if (mostOpen > 0) cap = mostOpen
                 }
                 return null
             }
@@ -227,7 +227,8 @@ internal class TransferSessionPool(
                     shouldCut = true
                 } else {
                     inUse.add(opened)
-                    cap = maxOf(cap, minOf(maxPooled, inUse.size + idle.size))
+                    mostOpen = maxOf(mostOpen, inUse.size + idle.size)
+                    cap = maxOf(cap, mostOpen)
                 }
             }
             if (shouldCut) {
@@ -247,7 +248,7 @@ internal class TransferSessionPool(
         var shouldDisconnect = false
         synchronized(lock) {
             inUse.remove(link)
-            if (closed || !link.isConnected || idle.size >= minOf(maxPooled, cap) || idleTimeoutMillis <= 0L) {
+            if (closed || !link.isConnected || idle.size >= maxPooled || idleTimeoutMillis <= 0L) {
                 shouldDisconnect = true
             } else {
                 idle.addLast(IdleEntry(link, nowNanos()))
