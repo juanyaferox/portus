@@ -163,6 +163,9 @@ class TransferRemoteFileService(
     private val permits = AdjustablePermits(maxConcurrentTransfers)
     private val controls = ConcurrentHashMap<TransferId, TaskControl>()
     private val jobs = ConcurrentHashMap<TransferId, Job>()
+
+    /** Those asked to start over whose new run is not among [jobs] yet. */
+    private val retrying = ConcurrentHashMap.newKeySet<TransferId>()
     private val uploadSources = ConcurrentHashMap<TransferId, UploadSource>()
     private val folderMemories = ConcurrentHashMap<TransferId, FolderUploadMemory>()
     private val bridgeLock = Any()
@@ -466,8 +469,10 @@ class TransferRemoteFileService(
     override fun retryTransfer(transferId: TransferId) {
         val task = taskById(transferId) ?: return
         if (task.state !is TransferState.Failed && task.state !is TransferState.Cancelled) return
-        if (jobs.containsKey(transferId)) return
+        if (!retrying.add(transferId)) return
         managerScope.launch(dispatchers.io) {
+            // The run that failed or was cancelled may still be tidying up on the server.
+            jobs[transferId]?.join()
             var source: UploadSource? = null
             if (task.isUpload && !task.isFolderUpload) {
                 val ref = task.localSourceRef
@@ -490,7 +495,7 @@ class TransferRemoteFileService(
             updateTaskState(transferId, TransferState.Queued)
             notifyBridgeActive()
             launchJob(transferId, control)
-        }
+        }.invokeOnCompletion { retrying.remove(transferId) }
     }
 
     override fun cancelTransfer(transferId: TransferId) {
