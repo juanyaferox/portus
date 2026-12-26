@@ -2,6 +2,7 @@ package sh.portus.ui.compose
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.view.KeyEvent
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
@@ -27,6 +28,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -237,6 +239,37 @@ class AccessibilitySweepTest {
         val lit = (0 until picture.width).count { picture.getPixel(it, 40) == Color.Red.toArgb() }
         assertTrue("$lit of ${picture.width} px lit", lit in picture.width / 10..picture.width * 9 / 10)
     }
+
+    /** Tab goes down the screen and lights what it is on, as a finger does. */
+    @Test
+    fun aKeyboardLightsTheControlItIsOn() {
+        val dark = mutableListOf<String>()
+        val walked = setOf("servidores", "lista", "cuadricula-3", "seleccion", "ajustes", "visor-texto", "bloqueo")
+        eachOf(screens().filter { it.name in walked }) { screen ->
+            val decor = compose.activity.window.decorView
+            compose.runOnUiThread { decor.requestFocusFromTouch() }
+            repeat(20) {
+                settle()
+                val control = compose.onNode(isFocused()).fetchSemanticsNode()
+                val on = screenshot()
+                compose.runOnUiThread {
+                    decor.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB))
+                    decor.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_TAB))
+                }
+                settle()
+                val after = compose.onAllNodes(SemanticsMatcher("the one it was on") { it.id == control.id }).fetchSemanticsNodes().singleOrNull()
+                // Unless the screen moved or there is nowhere else to go, only the light can have changed.
+                val comparable = after != null && after.boundsInRoot == control.boundsInRoot && !after.config[SemanticsProperties.Focused]
+                if (comparable && control.isControl && on.within(control.boundsInRoot).sameAs(screenshot().within(control.boundsInRoot))) {
+                    dark += "${screen.name}: ${control.label}"
+                }
+            }
+        }
+        assertEquals(emptyList<String>(), dark.distinct())
+    }
+
+    private fun Bitmap.within(bounds: Rect): Bitmap =
+        Bitmap.createBitmap(this, bounds.left.toInt(), bounds.top.toInt(), bounds.width.toInt(), bounds.height.toInt())
 
     /** A screen as the app shows it; [open] taps what brings up its menu. */
     private class Screen(val name: String, val open: () -> Unit = {}, val content: @Composable () -> Unit)
