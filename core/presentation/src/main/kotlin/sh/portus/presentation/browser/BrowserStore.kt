@@ -559,6 +559,8 @@ class BrowserStore(
     private fun navigateTo(path: RemotePath, pushHistory: Boolean, popHistory: Boolean = false) {
         if (!_state.value.canBrowse) return
         val hostId = _state.value.activeHostId ?: return
+        // Tapped again while it opens: it is on its way, and starting over would only take longer.
+        if (_state.value.openingPath == path.value) return
         val cameFrom = RemotePath.of(_state.value.currentPath).takeIf { pushHistory && folderOpened }
         val hadSelection = _state.value.selectionMode || _state.value.selectedPaths.isNotEmpty()
         _state.update {

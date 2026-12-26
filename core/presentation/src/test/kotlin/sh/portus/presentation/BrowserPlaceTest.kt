@@ -835,4 +835,21 @@ class BrowserPlaceTest {
         assertEquals(setOf("/srv/b.txt"), h.state.selectedPaths)
         assertEquals(listOf("b.txt"), h.state.items.filter { it.isSelected }.map { it.fullName })
     }
+
+    @Test
+    fun `Tapping again the folder that is opening does not start it over`() = browse { h ->
+        h.openBoth()
+        var listings = 0
+        val answer = CompletableDeferred<Unit>()
+        h.alfa.fs.listGate = { listings++; answer.await() }
+
+        h.send(BrowserIntent.ClickItem("/srv/www"), BrowserIntent.ClickItem("/srv/www"), BrowserIntent.ClickItem("/srv/www"))
+        assertEquals(1, listings)
+
+        answer.complete(Unit)
+        h.scope.advanceUntilIdle()
+        assertEquals("alfa:/srv/www [index.html]", h.state.place())
+        h.send(BrowserIntent.NavigateBack)
+        assertEquals("alfa:/srv [www, a.txt]", h.state.place())
+    }
 }
