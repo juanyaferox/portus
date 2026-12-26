@@ -643,7 +643,6 @@ class BrowserStore(
                 isLoading = mode == LoadMode.OPEN,
                 isRefreshing = mode == LoadMode.PULL_REFRESH,
                 openingPath = path.value.takeIf { mode == LoadMode.OPEN },
-                errorMessage = null,
             )
         }
         loadJob = scope.launch {
@@ -697,7 +696,8 @@ class BrowserStore(
                             isLoading = false,
                             isRefreshing = false,
                             openingPath = null,
-                            errorMessage = msg,
+                            // Of the folder on screen: another one that did not open leaves it as it was.
+                            errorMessage = if (folderOpened && path.value != it.currentPath) it.errorMessage else msg,
                         )
                     }
                     _effects.emit(BrowserEffect.ShowMessage(msg))

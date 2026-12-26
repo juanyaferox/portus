@@ -30,7 +30,9 @@ import sh.portus.presentation.browser.BrowserIntent
 import sh.portus.presentation.browser.BrowserState
 import sh.portus.presentation.browser.FileItemUi
 import sh.portus.presentation.browser.SessionTabUi
+import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.FileVisualKind
+import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.transfers.TransfersState
 import sh.portus.ui.compose.browser.BrowserScreen
 
@@ -146,7 +148,8 @@ class ExplorerPlaceTest {
         state = srv.copy(activeHostId = "2", items = emptyList(), isLoading = true, openingPath = "/srv")
         pass(600)
         compose.onNodeWithText("ABRIENDO CARPETA").assertIsDisplayed()
-        compose.onNodeWithText("CARPETA VACÍA").assertDoesNotExist()
+        compose.onNodeWithText("NO SE PUDO ABRIR").assertDoesNotExist()
+        compose.onNodeWithText("0").assertDoesNotExist()
     }
 
     @Test
@@ -158,5 +161,14 @@ class ExplorerPlaceTest {
         val sign = compose.onNodeWithContentDescription("Abriendo", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val crumb = compose.onNodeWithText("srv", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         assertTrue("$sign level with $crumb", sign.center.y in crumb.top..crumb.bottom)
+    }
+
+    @Test
+    fun aFolderThatCouldNotBeReadSaysSoInsteadOfEmpty() {
+        show(folder("/srv", emptyList()).copy(errorMessage = UiMessage.ConnectionError(ErrorKind.PERMISSION_DENIED, "srv")))
+        compose.onNodeWithText("CARPETA VACÍA").assertDoesNotExist()
+        compose.onNodeWithText("00").assertDoesNotExist()
+        compose.onNodeWithText("0").assertDoesNotExist()
+        compose.onNodeWithText("Reintentar").assertIsDisplayed()
     }
 }

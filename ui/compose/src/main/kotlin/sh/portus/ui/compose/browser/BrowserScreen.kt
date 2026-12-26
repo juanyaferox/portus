@@ -288,6 +288,10 @@ private fun ColumnScope.BrowserFolderBody(state: BrowserState, onIntent: (Browse
     }
 }
 
+/** Nothing is listed because nothing has been read, yet or at all: this is no empty folder. */
+private val BrowserState.isUnread: Boolean
+    get() = items.isEmpty() && searchQuery.isBlank() && (errorMessage != null || openingPath == currentPath)
+
 /** The folder being opened, once it takes long enough to need saying; a quick one shows no sign. */
 @Composable
 private fun slowlyOpening(state: BrowserState): String? {
@@ -777,7 +781,7 @@ private fun InstrumentControlStrip(
 
             Spacer(Modifier.width(12.dp))
             Text(
-                text = state.totalCount.toString(),
+                text = if (state.isUnread) "--" else state.totalCount.toString(),
                 style = dot.counter,
                 color = colors.textPrimary,
             )
@@ -971,13 +975,17 @@ private fun EmptyFolder(state: BrowserState, onIntent: (BrowserIntent) -> Unit) 
                 .padding(bottom = 96.dp),
         ) {
             Text(
-                text = "00",
+                text = if (state.isUnread) "--" else "00",
                 style = dot.stat,
                 color = colors.border,
             )
             Spacer(Modifier.height(8.dp))
             PortusMicroLabel(
-                text = if (state.searchQuery.isNotBlank()) "sin coincidencias" else "carpeta vacía",
+                text = when {
+                    state.isUnread -> "no se pudo abrir"
+                    state.searchQuery.isNotBlank() -> "sin coincidencias"
+                    else -> "carpeta vacía"
+                },
             )
             state.errorMessage?.let { err ->
                 Spacer(Modifier.height(10.dp))
