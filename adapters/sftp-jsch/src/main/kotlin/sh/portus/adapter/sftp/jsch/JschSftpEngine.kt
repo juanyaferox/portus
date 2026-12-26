@@ -327,7 +327,7 @@ internal class JschSftpSession(
             val transferChannel = openTransferChannel()
             try {
                 val buffer = ByteArray(chunkSizeBytes.coerceIn(4096, 256 * 1024))
-                transferChannel.get(path.value).use { input ->
+                transferChannel.get(path.quoted).use { input ->
                     while (true) {
                         val read = input.read(buffer)
                         if (read <= 0) break
@@ -350,7 +350,7 @@ internal class JschSftpSession(
             try {
                 transferChannel = openTransferChannel()
                 var written = 0L
-                transferChannel.put(path.value, ChannelSftp.OVERWRITE).use { output ->
+                transferChannel.put(path.quoted, ChannelSftp.OVERWRITE).use { output ->
                     chunks.collect { bytes ->
                         output.write(bytes)
                         written += bytes.size
@@ -480,28 +480,27 @@ internal class JschSftpSession(
     }
 
     override suspend fun listDirectory(path: RemotePath): DomainResult<List<RemoteNode>, SftpError> = execute(path) {
-        val entries = channel.ls(path.value)
+        val entries = channel.ls(path.quoted)
         // JSch answers `ls` of a plain file with that file alone (it globs the parent folder for its
         // name), which would read as a folder holding itself. Only that shape costs an extra stat.
         val single = entries.singleOrNull() as? ChannelSftp.LsEntry
-        if (single != null && single.filename == path.name && !channel.stat(path.value).isDir) {
+        if (single != null && single.filename == path.name && !channel.stat(path.quoted).isDir) {
             throw ExpectedFailure(SftpError.NotADirectory(path))
         }
         val result = ArrayList<RemoteNode>(entries.size)
         for (raw in entries) {
             val entry = raw as? ChannelSftp.LsEntry ?: continue
             val name = entry.filename
-            if (name == "." || name == "..") continue
+            val childPath = path.entry(name) ?: continue
             val attrs = entry.attrs
-            val childPath = path.resolve(name)
             val (owner, group) = parseOwnerGroup(entry.longname, attrs.uId, attrs.gId)
             val perms = PosixPermissions.fromRawMode(attrs.permissions)
             val modifiedMillis = attrs.mTime.toLong() * 1000L
 
             val node: RemoteNode = when {
                 attrs.isLink -> {
-                    val linkTarget = runCatching { channel.readlink(childPath.value) }.getOrDefault("")
-                    val targetIsDir = runCatching { channel.stat(childPath.value).isDir }.getOrDefault(false)
+                    val linkTarget = runCatching { channel.readlink(childPath.quoted) }.getOrDefault("")
+                    val targetIsDir = runCatching { channel.stat(childPath.quoted).isDir }.getOrDefault(false)
                     RemoteNode.Symlink(
                         name = name,
                         path = childPath,
@@ -535,19 +534,20 @@ internal class JschSftpSession(
             }
             result += node
         }
-        result
+        // Names that are not UTF-8 can decode to the same text; a path stands for one item only.
+        result.distinctBy { it.path }
     }
 
     override suspend fun stat(path: RemotePath): DomainResult<RemoteNode, SftpError> = execute(path) {
-        val attrs = channel.lstat(path.value)
+        val attrs = channel.lstat(path.quoted)
         val perms = PosixPermissions.fromRawMode(attrs.permissions)
         val modifiedMillis = attrs.mTime.toLong() * 1000L
         val owner = attrs.uId.toString()
         val group = attrs.gId.toString()
         when {
             attrs.isLink -> {
-                val linkTarget = runCatching { channel.readlink(path.value) }.getOrDefault("")
-                val targetIsDir = runCatching { channel.stat(path.value).isDir }.getOrDefault(false)
+                val linkTarget = runCatching { channel.readlink(path.quoted) }.getOrDefault("")
+                val targetIsDir = runCatching { channel.stat(path.quoted).isDir }.getOrDefault(false)
                 RemoteNode.Symlink(
                     name = path.name,
                     path = path,
@@ -588,17 +588,17 @@ internal class JschSftpSession(
     override suspend fun createFile(path: RemotePath): DomainResult<Unit, SftpError> = execute(path) {
         // SFTP v3 through JSch has no exclusive create: look first, and never write over a name.
         val taken = try {
-            channel.lstat(path.value)
+            channel.lstat(path.quoted)
             true
         } catch (e: SftpException) {
             if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) false else throw e
         }
         if (taken) throw ExpectedFailure(SftpError.AlreadyExists(path))
-        channel.put(ByteArrayInputStream(ByteArray(0)), path.value, ChannelSftp.OVERWRITE)
+        channel.put(ByteArrayInputStream(ByteArray(0)), path.quoted, ChannelSftp.OVERWRITE)
     }
 
     override suspend fun rename(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> = execute(to) {
-        channel.rename(from.value, to.value)
+        channel.rename(from.quoted, to.quoted)
     }
 
     override suspend fun delete(path: RemotePath, recursive: Boolean): DomainResult<Unit, SftpError> = execute(path) {
@@ -609,7 +609,7 @@ internal class JschSftpSession(
         path: RemotePath,
         permissions: PosixPermissions,
     ): DomainResult<Unit, SftpError> = execute(path) {
-        channel.chmod(permissions.mode, path.value)
+        channel.chmod(permissions.mode, path.quoted)
     }
 
     override suspend fun copy(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> = execute(to) {
@@ -627,41 +627,40 @@ internal class JschSftpSession(
     }
 
     private fun deleteRecursive(path: RemotePath, recursive: Boolean) {
-        val attrs = channel.lstat(path.value)
+        val attrs = channel.lstat(path.quoted)
         if (!attrs.isDir || attrs.isLink) {
-            channel.rm(path.value)
+            channel.rm(path.quoted)
             return
         }
         if (recursive) {
-            val entries = channel.ls(path.value)
+            val entries = channel.ls(path.quoted)
             for (raw in entries) {
                 val entry = raw as? ChannelSftp.LsEntry ?: continue
-                if (entry.filename == "." || entry.filename == "..") continue
-                deleteRecursive(path.resolve(entry.filename), recursive = true)
+                deleteRecursive(path.entry(entry.filename) ?: continue, recursive = true)
             }
         }
-        channel.rmdir(path.value)
+        channel.rmdir(path.quoted)
     }
 
     private fun copyRecursive(from: RemotePath, to: RemotePath) {
-        val attrs = channel.lstat(from.value)
+        val attrs = channel.lstat(from.quoted)
         if (attrs.isDir && !attrs.isLink) {
             channel.mkdir(to.value)
-            val entries = channel.ls(from.value)
+            val entries = channel.ls(from.quoted)
             for (raw in entries) {
                 val entry = raw as? ChannelSftp.LsEntry ?: continue
-                if (entry.filename == "." || entry.filename == "..") continue
-                copyRecursive(from.resolve(entry.filename), to.resolve(entry.filename))
+                val child = from.entry(entry.filename) ?: continue
+                copyRecursive(child, to.resolve(child.name))
             }
-            runCatching { channel.chmod(attrs.permissions and 0x1FF, to.value) }
+            runCatching { channel.chmod(attrs.permissions and 0x1FF, to.quoted) }
         } else {
             val writeChannel = (session.openChannel("sftp") as ChannelSftp).apply {
                 connect(10_000)
             }
             try {
                 val buf = ByteArray(64 * 1024)
-                channel.get(from.value).use { input ->
-                    writeChannel.put(to.value, ChannelSftp.OVERWRITE).use { output ->
+                channel.get(from.quoted).use { input ->
+                    writeChannel.put(to.quoted, ChannelSftp.OVERWRITE).use { output ->
                         while (true) {
                             val read = input.read(buf)
                             if (read <= 0) break
@@ -672,7 +671,7 @@ internal class JschSftpSession(
             } finally {
                 runCatching { writeChannel.disconnect() }
             }
-            runCatching { channel.chmod(attrs.permissions and 0x1FF, to.value) }
+            runCatching { channel.chmod(attrs.permissions and 0x1FF, to.quoted) }
         }
     }
 
@@ -729,6 +728,13 @@ internal class JschSftpSession(
 
     /** Ends an [execute] block with a domain error the block found itself. */
     private class ExpectedFailure(val error: SftpError) : Exception()
+
+    /**
+     * This path for every [ChannelSftp] call but `mkdir` and `realpath`: JSch reads `*` and `?` in the
+     * others as a pattern and drops each `\`, so «a\b.txt» would reach «ab.txt». Those two send it as it is.
+     */
+    private val RemotePath.quoted: String
+        get() = value.replace("\\", "\\\\").replace("*", "\\*").replace("?", "\\?")
 
     private fun parseOwnerGroup(longname: String?, uid: Int, gid: Int): Pair<String, String> {
         if (longname.isNullOrBlank()) return uid.toString() to gid.toString()
