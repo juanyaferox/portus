@@ -45,12 +45,21 @@ interface KnownHostRepository {
     suspend fun revoke(host: String, port: Int)
 }
 
-/** Keeps the [LastSession] between launches; absent until a first connection. */
+/** Keeps the [LastSession] and per-host last visited folders between launches. */
 interface LastSessionStore {
     fun observe(): Flow<LastSession?>
 
     /** Replaces the record with what [transform] makes of it, in one step. */
     suspend fun update(transform: (LastSession?) -> LastSession?)
+
+    /** Last browsed remote folder for [hostId], remembered across launches; null until visited. */
+    suspend fun lastPathOf(hostId: HostId): RemotePath? = null
+
+    /** Remembers [path] as the last visited folder of [hostId]. */
+    suspend fun recordPath(hostId: HostId, path: RemotePath) = Unit
+
+    /** Forgets the remembered folder of a deleted host. */
+    suspend fun clearPath(hostId: HostId) = Unit
 }
 
 interface PreferencesRepository {

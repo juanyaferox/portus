@@ -48,8 +48,12 @@ import sh.portus.domain.model.map
 import kotlin.coroutines.cancellation.CancellationException
 import sh.portus.domain.port.outbound.IdGenerator
 import sh.portus.domain.port.outbound.KnownHostRepository
+import sh.portus.domain.port.outbound.LastSessionStore
+import sh.portus.domain.port.outbound.NoOpServerShortcuts
 import sh.portus.domain.port.outbound.PreferencesRepository
 import sh.portus.domain.port.outbound.SecretVault
+import sh.portus.domain.port.outbound.ServerShortcuts
+import sh.portus.domain.port.outbound.syncServerShortcuts
 
 class ManageHostsService(
     private val hostRepository: HostRepository,
@@ -57,6 +61,8 @@ class ManageHostsService(
     private val secretVault: SecretVault,
     private val sessionCoordinator: SessionCoordinator,
     private val idGenerator: IdGenerator,
+    private val serverShortcuts: ServerShortcuts = NoOpServerShortcuts,
+    private val lastSessionStore: LastSessionStore? = null,
 ) : ManageHostsUseCase {
 
     override fun observeHosts(): Flow<List<HostWithBookmarks>> =
@@ -121,6 +127,7 @@ class ManageHostsService(
             copyOnServer = request.copyOnServer,
         )
         hostRepository.upsert(profile)
+        syncServerShortcuts(hostRepository, serverShortcuts)
         return DomainResult.ok(profile)
     }
 
@@ -148,6 +155,9 @@ class ManageHostsService(
             }
         }
         hostRepository.delete(hostId)
+        lastSessionStore?.clearPath(hostId)
+        serverShortcuts.disableDeleted(hostId)
+        syncServerShortcuts(hostRepository, serverShortcuts)
     }
 
     override suspend fun addBookmark(hostId: HostId, label: String, path: RemotePath): Bookmark {
@@ -187,6 +197,8 @@ class ManageSessionsService(
     override suspend fun disconnect(hostId: HostId) = coordinator.disconnect(hostId)
 
     override fun observeLastSession(): Flow<LastSession?> = coordinator.lastSession
+
+    override suspend fun lastPathOf(hostId: HostId): RemotePath? = coordinator.lastPathOf(hostId)
 
     override suspend fun sessionToResume(): HostId? = coordinator.sessionToResume()
 

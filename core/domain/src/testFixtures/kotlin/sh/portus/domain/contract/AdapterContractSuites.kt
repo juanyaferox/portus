@@ -283,6 +283,17 @@ object LastSessionStoreContractSuite {
 
         store.update { null }
         contractCheck(store.observe().first() == null) { "update to null must clear it" }
+
+        val hostA = HostId("host-nas")
+        val hostB = HostId("host-vps")
+        contractCheck(store.lastPathOf(hostA) == null) { "Fresh host must have no remembered path" }
+        store.recordPath(hostA, RemotePath.of("/srv/photos"))
+        store.recordPath(hostB, RemotePath.of("/var/log"))
+        contractCheck(store.lastPathOf(hostA) == RemotePath.of("/srv/photos")) { "recordPath did not persist for hostA" }
+        contractCheck(store.lastPathOf(hostB) == RemotePath.of("/var/log")) { "recordPath did not persist for hostB" }
+        store.clearPath(hostA)
+        contractCheck(store.lastPathOf(hostA) == null) { "clearPath did not clear hostA" }
+        contractCheck(store.lastPathOf(hostB) == RemotePath.of("/var/log")) { "clearPath touched another host" }
     }
 }
 
