@@ -239,6 +239,7 @@ fun PortusMenu(
     anchorInset: Dp = 2.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (LocalPortusWindowsHidden.current) return
     val visible = remember { MutableTransitionState(false) }
     visible.targetState = expanded
     if (!visible.currentState && !visible.targetState) return

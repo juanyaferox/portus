@@ -1,5 +1,6 @@
 package sh.portus.ui.compose
 
+import android.content.ActivityNotFoundException
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
@@ -20,8 +21,8 @@ import org.robolectric.annotation.Config
 
 /**
  * The system pickers behind «Subir» and «Subir carpeta»: what is picked lands in the server and folder
- * the picker was opened for, a cancelled pick uploads nothing, and the app lock is told before the
- * app is left for the picker.
+ * the picker was opened for, a cancelled pick uploads nothing, and the app lock is told only about a
+ * picker that did open.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w384dp-h832dp-xxhdpi")
@@ -32,6 +33,9 @@ class UploadPickersTest {
 
     private val log = mutableListOf<String>()
 
+    /** Whether the phone has no app to pick with. */
+    private var missing = false
+
     /** A picker that does not open: it notes what it was asked for and answers when the test says. */
     private val launches = mutableListOf<Pair<Int, ActivityResultContract<*, *>>>()
     private val registry = object : ActivityResultRegistry() {
@@ -41,6 +45,7 @@ class UploadPickersTest {
             input: I,
             options: ActivityOptionsCompat?,
         ) {
+            if (missing) throw ActivityNotFoundException()
             log += "abre " + if (input is Array<*>) input.joinToString() else input.toString()
             launches += requestCode to contract
         }
@@ -55,7 +60,7 @@ class UploadPickersTest {
         compose.setContent {
             CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
                 pickers = rememberUploadPickers(
-                    beforeLeaving = { log += "bloqueo avisado" },
+                    onLeaving = { log += "bloqueo avisado" },
                     onFiles = { host, folder, refs -> log += "sube $refs a $host:$folder" },
                     onFolder = { host, folder, ref -> log += "sube carpeta $ref a $host:$folder" },
                 )
@@ -77,7 +82,7 @@ class UploadPickersTest {
         assertTrue(launches.single().second is ActivityResultContracts.OpenDocumentTree)
         answer(Uri.parse("content://docs/tree/vacaciones"))
         assertEquals(
-            listOf("bloqueo avisado", "abre null", "sube carpeta content://docs/tree/vacaciones a h1:/srv/fotos"),
+            listOf("abre null", "bloqueo avisado", "sube carpeta content://docs/tree/vacaciones a h1:/srv/fotos"),
             log.toList(),
         )
     }
@@ -89,7 +94,7 @@ class UploadPickersTest {
         assertTrue(launches.single().second is ActivityResultContracts.OpenMultipleDocuments)
         answer(listOf(Uri.parse("content://docs/a.jpg"), Uri.parse("content://docs/b.jpg")))
         assertEquals(
-            listOf("bloqueo avisado", "abre */*", "sube [content://docs/a.jpg, content://docs/b.jpg] a h1:/srv/fotos"),
+            listOf("abre */*", "bloqueo avisado", "sube [content://docs/a.jpg, content://docs/b.jpg] a h1:/srv/fotos"),
             log.toList(),
         )
     }
@@ -101,7 +106,18 @@ class UploadPickersTest {
         answer(null)
         compose.runOnUiThread { pickers.pickFiles("h1", "/srv") }
         answer(emptyList<Uri>())
-        assertEquals(listOf("bloqueo avisado", "abre null", "bloqueo avisado", "abre */*"), log.toList())
+        assertEquals(listOf("abre null", "bloqueo avisado", "abre */*", "bloqueo avisado"), log.toList())
+    }
+
+    @Test
+    fun aPickerThatDoesNotOpenIsNotAnnouncedToTheLock() {
+        launch()
+        missing = true
+        compose.runOnUiThread {
+            pickers.pickFiles("h1", "/srv")
+            pickers.pickFolder("h1", "/srv")
+        }
+        assertEquals(emptyList<String>(), log.toList())
     }
 
     @Test

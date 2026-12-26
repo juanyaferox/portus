@@ -3,6 +3,7 @@ package sh.portus.ui.compose
 import androidx.compose.runtime.CompositionLocalProvider
 import sh.portus.designsystem.compose.components.portusMenuBackdropSource
 import sh.portus.designsystem.compose.components.LocalPortusMenuBackdrop
+import sh.portus.designsystem.compose.components.LocalPortusWindowsHidden
 import sh.portus.designsystem.compose.components.PortusMenuBackdrop
 import sh.portus.designsystem.compose.components.DockClearance
 import sh.portus.designsystem.compose.components.PortusSheet
@@ -16,6 +17,7 @@ import android.graphics.drawable.ColorDrawable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalView
 import sh.portus.designsystem.compose.components.portusBackdrop
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -37,7 +39,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -143,8 +148,8 @@ fun PortusAppRoot(
         if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             return
         }
-        lockViewModel.dispatch(LockIntent.ExpectExternalActivity)
         if (platform.openLocalFile(path, name, mime)) {
+            lockViewModel.dispatch(LockIntent.ExpectExternalActivity)
             browserViewModel.dispatch(BrowserIntent.LocalFileOpened(path))
         } else {
             browserViewModel.dispatch(BrowserIntent.LocalFileOpened(path))
@@ -154,7 +159,7 @@ fun PortusAppRoot(
 
     // --- The «+» bar's system pickers: files, or a whole folder ---
     val uploadPickers = rememberUploadPickers(
-        beforeLeaving = { lockViewModel.dispatch(LockIntent.ExpectExternalActivity) },
+        onLeaving = { lockViewModel.dispatch(LockIntent.ExpectExternalActivity) },
         onFiles = { host, folder, refs -> transfersViewModel.dispatch(TransfersIntent.UploadFiles(host, folder, refs)) },
         onFolder = { host, folder, ref -> transfersViewModel.dispatch(TransfersIntent.UploadFolder(host, folder, ref)) },
     )
@@ -168,6 +173,8 @@ fun PortusAppRoot(
                     lockViewModel.dispatch(LockIntent.AppBackgrounded)
                 }
                 Lifecycle.Event.ON_START -> lockViewModel.dispatch(LockIntent.AppForegrounded)
+                // A share sheet closed without choosing never stops the app: it only comes back in front.
+                Lifecycle.Event.ON_RESUME -> lockViewModel.dispatch(LockIntent.ExternalActivityOver)
                 else -> Unit
             }
         }
@@ -184,7 +191,6 @@ fun PortusAppRoot(
             showMessage(UiMessage.DeviceAuthUnavailable)
         } else {
             lockViewModel.dispatch(LockIntent.AuthenticationStarted)
-            lockViewModel.dispatch(LockIntent.ExpectExternalActivity)
             auth.authenticate("Desbloquear Portus", "Confirma que eres tú") { result ->
                 when (result) {
                     AuthResult.Success -> lockViewModel.dispatch(LockIntent.AuthenticationSucceeded)
@@ -199,11 +205,13 @@ fun PortusAppRoot(
         if (auth == null || !auth.isAvailable()) {
             if (!enable) settingsViewModel.dispatch(SettingsIntent.SetAppLock(false)) else showMessage(UiMessage.DeviceAuthUnavailable)
         } else {
+            // Older phones ask for the PIN in an activity of its own.
             lockViewModel.dispatch(LockIntent.ExpectExternalActivity)
             auth.authenticate(
                 title = if (enable) "Activar bloqueo" else "Desactivar bloqueo",
                 subtitle = "Confirma con tu huella, rostro o PIN",
             ) { result ->
+                lockViewModel.dispatch(LockIntent.ExternalActivityOver)
                 if (result == AuthResult.Success) settingsViewModel.dispatch(SettingsIntent.SetAppLock(enable))
             }
         }
@@ -291,8 +299,9 @@ fun PortusAppRoot(
             when (effect) {
                 is ViewerEffect.OpenLocalFile -> openExternally(effect.absolutePath, effect.fileName, effect.mimeType)
                 is ViewerEffect.ShareLocalFile -> {
-                    lockViewModel.dispatch(LockIntent.ExpectExternalActivity)
-                    if (!platform.shareLocalFile(effect.absolutePath, effect.fileName, effect.mimeType)) {
+                    if (platform.shareLocalFile(effect.absolutePath, effect.fileName, effect.mimeType)) {
+                        lockViewModel.dispatch(LockIntent.ExpectExternalActivity)
+                    } else {
                         showMessage(UiMessage.NoViewerApp(effect.fileName))
                     }
                 }
@@ -321,14 +330,39 @@ fun PortusAppRoot(
             view.context.findActivity()?.window?.setBackgroundDrawable(ColorDrawable(colors.canvas.toArgb()))
         }
 
+        val focusManager = LocalFocusManager.current
+        LaunchedEffect(lockState.isLocked) {
+            if (lockState.isLocked) focusManager.clearFocus(force = true)
+        }
+
         val menuBackdrop = remember { PortusMenuBackdrop() }
-        CompositionLocalProvider(LocalPortusMenuBackdrop provides menuBackdrop) {
+        CompositionLocalProvider(
+            LocalPortusMenuBackdrop provides menuBackdrop,
+            LocalPortusWindowsHidden provides lockState.isLocked,
+        ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .portusMenuBackdropSource(menuBackdrop)
                 .portusBackdrop(),
         ) {
+            // Until the settings are read nobody knows if there is a lock: nothing shows behind it for a moment.
+            if (!lockState.preferencesLoaded) return@Box
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    // Out of reach while locked: for TalkBack and for the Tab key of a keyboard.
+                    .then(
+                        if (lockState.isLocked) {
+                            Modifier
+                                .clearAndSetSemantics {}
+                                .focusProperties { onEnter = { cancelFocusChange() } }
+                                .focusGroup()
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -457,6 +491,7 @@ fun PortusAppRoot(
                     onTrust = { hostsViewModel.dispatch(HostsIntent.AcceptTofuAndConnect) },
                     onDismiss = { hostsViewModel.dispatch(HostsIntent.DismissTofu) },
                 )
+            }
             }
 
             // The lock covers at once (nothing may show through) and lifts away with a fade.
