@@ -64,45 +64,35 @@ class JschSftpEngine(
         var pendingHostKeyError: SftpError? = null
         var verifiedFingerprint: HostKeyFingerprint? = null
 
-        val customRepo = object : HostKeyRepository {
-            override fun check(host: String, key: ByteArray): Int {
-                val fingerprint = computeFingerprint(key)
-                val verification = runBlocking {
-                    hostKeyVerifier.verify(target.address.normalizedHost, target.address.port, fingerprint)
+        val trustedKey = hostKeyVerifier.trustedKey(target.address.normalizedHost, target.address.port)
+        jsch.hostKeyRepository = ServerKeyCheck(trustedKey) { fingerprint ->
+            val verification = runBlocking {
+                hostKeyVerifier.verify(target.address.normalizedHost, target.address.port, fingerprint)
+            }
+            when (verification) {
+                HostKeyVerificationResult.Trusted -> {
+                    verifiedFingerprint = fingerprint
+                    HostKeyRepository.OK
                 }
-                return when (verification) {
-                    HostKeyVerificationResult.Trusted -> {
-                        verifiedFingerprint = fingerprint
-                        HostKeyRepository.OK
-                    }
-                    is HostKeyVerificationResult.Unknown -> {
-                        pendingHostKeyError = SftpError.HostKeyUnknown(
-                            host = target.address.normalizedHost,
-                            port = target.address.port,
-                            fingerprint = verification.fingerprint,
-                        )
-                        HostKeyRepository.NOT_INCLUDED
-                    }
-                    is HostKeyVerificationResult.Mismatch -> {
-                        pendingHostKeyError = SftpError.HostKeyChanged(
-                            host = target.address.normalizedHost,
-                            port = target.address.port,
-                            expected = verification.expected,
-                            actual = verification.actual,
-                        )
-                        HostKeyRepository.CHANGED
-                    }
+                is HostKeyVerificationResult.Unknown -> {
+                    pendingHostKeyError = SftpError.HostKeyUnknown(
+                        host = target.address.normalizedHost,
+                        port = target.address.port,
+                        fingerprint = verification.fingerprint,
+                    )
+                    HostKeyRepository.NOT_INCLUDED
+                }
+                is HostKeyVerificationResult.Mismatch -> {
+                    pendingHostKeyError = SftpError.HostKeyChanged(
+                        host = target.address.normalizedHost,
+                        port = target.address.port,
+                        expected = verification.expected,
+                        actual = verification.actual,
+                    )
+                    HostKeyRepository.CHANGED
                 }
             }
-
-            override fun add(hostkey: HostKey?, ui: UserInfo?) = Unit
-            override fun remove(host: String?, type: String?) = Unit
-            override fun remove(host: String?, type: String?, key: ByteArray?) = Unit
-            override fun getKnownHostsRepositoryID(): String = "portus-tofu"
-            override fun getHostKey(): Array<HostKey> = emptyArray()
-            override fun getHostKey(host: String?, type: String?): Array<HostKey> = emptyArray()
         }
-        jsch.hostKeyRepository = customRepo
 
         var session: Session? = null
         var channel: ChannelSftp? = null
@@ -152,23 +142,12 @@ class JschSftpEngine(
         timeoutMs: Int,
     ): Session {
         val jsch = JSch()
-        jsch.hostKeyRepository = object : HostKeyRepository {
-            override fun check(host: String, key: ByteArray): Int {
-                if (pinnedFingerprint == null) return HostKeyRepository.NOT_INCLUDED
-                val actual = computeFingerprint(key)
-                return if (actual == pinnedFingerprint) {
-                    HostKeyRepository.OK
-                } else {
-                    HostKeyRepository.CHANGED
-                }
+        jsch.hostKeyRepository = ServerKeyCheck(pinnedFingerprint) { actual ->
+            when (pinnedFingerprint) {
+                null -> HostKeyRepository.NOT_INCLUDED
+                actual -> HostKeyRepository.OK
+                else -> HostKeyRepository.CHANGED
             }
-
-            override fun add(hostkey: HostKey?, ui: UserInfo?) = Unit
-            override fun remove(host: String?, type: String?) = Unit
-            override fun remove(host: String?, type: String?, key: ByteArray?) = Unit
-            override fun getKnownHostsRepositoryID(): String = "portus-pinned"
-            override fun getHostKey(): Array<HostKey> = emptyArray()
-            override fun getHostKey(host: String?, type: String?): Array<HostKey> = emptyArray()
         }
         addCredentialsIdentity(jsch, credentials)
         val workerSession = buildTunedSession(jsch, target, credentials, timeoutMs)
@@ -181,16 +160,49 @@ class JschSftpEngine(
         }
     }
 
+    /**
+     * Judges the key a server shows with [check]. JSch asks the server first for the algorithms of the
+     * keys this repository lists (`prefer_known_host_key_types`), so it lists the [trusted] one.
+     */
+    private inner class ServerKeyCheck(
+        private val trusted: HostKeyFingerprint?,
+        private val check: (HostKeyFingerprint) -> Int,
+    ) : HostKeyRepository {
+        override fun check(host: String, key: ByteArray): Int = check(computeFingerprint(key))
+
+        override fun getHostKey(host: String?, type: String?): Array<HostKey> {
+            if (trusted == null) return emptyArray()
+            return arrayOf(object : HostKey(host, UNKNOWN, ByteArray(0)) {
+                override fun getType(): String = trusted.algorithm
+            })
+        }
+
+        override fun getHostKey(): Array<HostKey> = emptyArray()
+        override fun add(hostkey: HostKey?, ui: UserInfo?) = Unit
+        override fun remove(host: String?, type: String?) = Unit
+        override fun remove(host: String?, type: String?, key: ByteArray?) = Unit
+        override fun getKnownHostsRepositoryID(): String = "portus-tofu"
+    }
+
     private fun addCredentialsIdentity(jsch: JSch, credentials: ResolvedCredentials) {
         when (credentials) {
             is ResolvedCredentials.Password -> Unit
             is ResolvedCredentials.SshKey -> {
                 val keyBytes = credentials.privateKeyPem.toByteArray(StandardCharsets.UTF_8)
                 val passBytes = credentials.passphrase?.toByteArray(StandardCharsets.UTF_8)
-                jsch.addIdentity("portus-key", keyBytes, null, passBytes)
+                try {
+                    jsch.addIdentity("portus-key", keyBytes, null, null)
+                } catch (e: JSchException) {
+                    throw UnusableKeyException(FailureReason.PRIVATE_KEY_INVALID, e)
+                }
+                val key = jsch.identityRepository.identities.single()
+                if (!key.setPassphrase(passBytes)) throw UnusableKeyException(FailureReason.KEY_PASSPHRASE_REJECTED)
             }
         }
     }
+
+    /** The saved private key cannot sign, whatever the server says: [reason] tells why. */
+    private class UnusableKeyException(val reason: FailureReason, cause: Throwable? = null) : Exception(cause)
 
     private fun buildTunedSession(
         jsch: JSch,
@@ -252,6 +264,7 @@ class JschSftpEngine(
         val msg = error.message.orEmpty()
         val cause = generateSequence(error) { it.cause }.toList()
         return when {
+            error is UnusableKeyException -> SftpError.Failed(error.reason)
             cause.any {
                 it is UnknownHostException ||
                     it is ConnectException ||
@@ -587,7 +600,7 @@ internal class JschSftpSession(
     }
 
     override suspend fun freeBytes(path: RemotePath): Long? {
-        val disk = execute(path) { channel.statVFS(path.value) }.getOrNull() ?: return null
+        val disk = execute(path) { channel.statVFS(path.quoted) }.getOrNull() ?: return null
         // Some virtual disks answer with everything at zero.
         return if (disk.blocks > 0L) disk.fragmentSize * disk.availBlocks else null
     }

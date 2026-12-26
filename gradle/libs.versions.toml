@@ -11,6 +11,7 @@ coreKtx = "1.18.0"
 activityCompose = "1.13.1"
 lifecycle = "2.10.0"
 jsch = "2.28.10"
+bouncycastle = "1.87"
 sshd = "2.21.0"
 slf4j = "2.0.17"
 junit5 = "5.14.5"
@@ -37,6 +38,7 @@ koin-test = { module = "io.insert-koin:koin-test", version.ref = "koin" }
 
 # SFTP Engine (mwiede/jsch)
 jsch = { module = "com.github.mwiede:jsch", version.ref = "jsch" }
+bouncycastle-bcprov = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }
 
 # Persistence (Room & DataStore)
 room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }

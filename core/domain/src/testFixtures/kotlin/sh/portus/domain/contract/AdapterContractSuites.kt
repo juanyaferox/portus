@@ -424,6 +424,41 @@ object SftpEngineContractSuite {
         }
         contractCheck(session.delete(box, recursive = true).isSuccess) { "delete($box) failed" }
     }
+
+    /**
+     * For a server with one key per algorithm ([serverKeys], all of them): whichever was trusted, the
+     * server is still known, while another key of that algorithm, or one it no longer has, is a change.
+     */
+    suspend fun verifyTrustedKeyIsAskedFor(
+        engine: SftpEngine,
+        target: ConnectionTarget,
+        credentials: ResolvedCredentials,
+        serverKeys: List<HostKeyFingerprint>,
+    ) {
+        for (key in serverKeys) {
+            val known = engine.connect(target, credentials, Trusting(key))
+            contractCheck(known is DomainResult.Success) { "A server trusted by its ${key.algorithm} key must connect, got $known" }
+            (known as DomainResult.Success).value.close()
+
+            val before = key.copy(sha256 = "SHA256:the-key-it-had-before")
+            val changed = engine.connect(target, credentials, Trusting(before))
+            contractCheck(changed == DomainResult.err(SftpError.HostKeyChanged(target.address.normalizedHost, target.address.port, before, key))) {
+                "Another ${key.algorithm} key must be refused as changed, got $changed"
+            }
+        }
+        val dropped = HostKeyFingerprint("ecdsa-sha2-nistp521", "SHA256:a-key-it-no-longer-has")
+        val gone = engine.connect(target, credentials, Trusting(dropped))
+        contractCheck(gone is DomainResult.Failure && gone.error is SftpError.HostKeyChanged) {
+            "A server without the trusted ${dropped.algorithm} key must be refused as changed, got $gone"
+        }
+    }
+
+    private class Trusting(private val key: HostKeyFingerprint) : HostKeyVerifier {
+        override suspend fun verify(host: String, port: Int, fingerprint: HostKeyFingerprint): HostKeyVerificationResult =
+            if (fingerprint == key) HostKeyVerificationResult.Trusted else HostKeyVerificationResult.Mismatch(key, fingerprint)
+
+        override suspend fun trustedKey(host: String, port: Int): HostKeyFingerprint = key
+    }
 }
 
 object HostRepositoryContractSuite {

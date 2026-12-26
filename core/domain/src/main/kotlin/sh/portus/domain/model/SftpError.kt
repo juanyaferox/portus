@@ -116,6 +116,12 @@ enum class FailureReason {
     /** The phone could not encrypt and keep a password or key (its Keystore fails). */
     SECRET_NOT_STORED,
 
+    /** The saved private key cannot be read: cut short, not a private key, or of an unknown kind. */
+    PRIVATE_KEY_INVALID,
+
+    /** The private key is encrypted and its passphrase is missing or wrong. */
+    KEY_PASSPHRASE_REJECTED,
+
     /** The server form reached the domain with fields missing or an invalid port. */
     INCOMPLETE_HOST,
 }

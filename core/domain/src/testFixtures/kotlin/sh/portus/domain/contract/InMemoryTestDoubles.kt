@@ -787,6 +787,9 @@ class FakeSftpEngine(
     /** Runs before every connect answers; tests change the server here while its link is opening. */
     var beforeAnswer: (suspend () -> Unit)? = null
 
+    /** The server's keys of other algorithms: shown only to a client that asks for theirs first. */
+    var otherServerKeys: List<HostKeyFingerprint> = emptyList()
+
     /** False while the server is down (or the VPN off): every connect fails as unreachable. */
     var reachable: Boolean = true
 
@@ -799,7 +802,9 @@ class FakeSftpEngine(
         lastTarget = target
         beforeAnswer?.invoke()
         if (!reachable) return DomainResult.err(SftpError.Unreachable(target.address.normalizedHost, target.address.port))
-        when (val verify = hostKeyVerifier.verify(target.address.normalizedHost, target.address.port, serverFingerprint)) {
+        val trusted = hostKeyVerifier.trustedKey(target.address.normalizedHost, target.address.port)
+        val shown = otherServerKeys.firstOrNull { it.algorithm == trusted?.algorithm } ?: serverFingerprint
+        when (val verify = hostKeyVerifier.verify(target.address.normalizedHost, target.address.port, shown)) {
             HostKeyVerificationResult.Trusted -> Unit
             is HostKeyVerificationResult.Unknown -> {
                 return DomainResult.err(

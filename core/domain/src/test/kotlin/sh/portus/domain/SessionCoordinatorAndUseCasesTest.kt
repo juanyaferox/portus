@@ -21,11 +21,14 @@ import sh.portus.domain.contract.FakeSftpEngine
 import sh.portus.domain.contract.FakeSftpSession
 import sh.portus.domain.contract.FakeSecretVault
 import sh.portus.domain.contract.SequentialIdGenerator
+import sh.portus.domain.contract.SftpEngineContractSuite
 import sh.portus.domain.contract.TestDispatcherProvider
 import sh.portus.domain.model.ActiveSessionInfo
 import sh.portus.domain.model.ChmodReport
+import sh.portus.domain.model.ConnectionTarget
 import sh.portus.domain.model.DeleteReport
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.LastSession
@@ -34,6 +37,7 @@ import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.PasteReport
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.ResolvedCredentials
 import sh.portus.domain.model.SessionStatus
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.map
@@ -202,6 +206,27 @@ class SessionCoordinatorAndUseCasesTest {
             }
             return losses
         }
+    }
+
+    @Test
+    fun `A known server that now prefers a key of another type is still known`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.saveHost("nas", "10.8.0.5")
+        rig.engine.otherServerKeys = listOf(rig.engine.serverFingerprint)
+        rig.engine.serverFingerprint = HostKeyFingerprint("ecdsa-sha2-nistp256", "SHA256:anotherKeyOfTheSameServer")
+
+        assertTrue(rig.manageSessions.connect(id) is DomainResult.Success)
+    }
+
+    @Test
+    fun `The fake engine asks for the trusted host key like the real one`() = runTest {
+        val keys = listOf("ssh-ed25519", "ecdsa-sha2-nistp256", "ssh-rsa").map { HostKeyFingerprint(it, "SHA256:key-$it") }
+        SftpEngineContractSuite.verifyTrustedKeyIsAskedFor(
+            engine = FakeSftpEngine(serverFingerprint = keys.first()).apply { otherServerKeys = keys.drop(1) },
+            target = ConnectionTarget(HostId("fake"), HostAddress("10.8.0.5", 22), "ferox"),
+            credentials = ResolvedCredentials.Password("secret"),
+            serverKeys = keys,
+        )
     }
 
     @Test
