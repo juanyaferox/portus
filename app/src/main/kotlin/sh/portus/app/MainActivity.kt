@@ -10,10 +10,13 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.View
+import android.view.ViewTreeObserver
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StyleRes
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
@@ -21,6 +24,7 @@ import androidx.core.net.toUri
 import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
+import sh.portus.presentation.common.ThemeVariant
 import sh.portus.ui.compose.PortusAppRoot
 import sh.portus.ui.compose.common.PlatformActions
 import java.io.File
@@ -42,6 +46,8 @@ class MainActivity : FragmentActivity(), PlatformActions {
 
     private lateinit var authenticator: BiometricDeviceAuthenticator
 
+    private var themeKnown = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         authenticator = BiometricDeviceAuthenticator(this)
@@ -59,16 +65,32 @@ class MainActivity : FragmentActivity(), PlatformActions {
                 deviceAuthenticator = authenticator,
                 incomingShares = incomingSharesFlow,
                 appVersion = version,
-                onDarkThemeChanged = { isDark ->
+                onThemeChanged = { theme, isDark ->
                     val style = if (isDark) {
                         SystemBarStyle.dark(Color.TRANSPARENT)
                     } else {
                         SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                     }
                     enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) splashScreen.setSplashScreenTheme(launchTheme(theme))
+                    themeKnown = true
                 },
             )
         }
+        holdFirstFrameUntilThemeIsKnown()
+    }
+
+    /** The launch screen stays until the saved theme is read, so the wrong palette is never drawn first. */
+    private fun holdFirstFrameUntilThemeIsKnown() {
+        val content = findViewById<View>(android.R.id.content)
+        content.viewTreeObserver.addOnPreDrawListener(
+            object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    if (themeKnown) content.viewTreeObserver.removeOnPreDrawListener(this)
+                    return themeKnown
+                }
+            },
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -166,4 +188,12 @@ class MainActivity : FragmentActivity(), PlatformActions {
     override fun exitApp() {
         finish()
     }
+}
+
+/** What Android shows while the app starts the next time; it remembers it (from Android 12). */
+@StyleRes
+internal fun launchTheme(theme: ThemeVariant): Int = when (theme) {
+    ThemeVariant.LIGHT -> R.style.Theme_Portus_Light
+    ThemeVariant.SYSTEM -> R.style.Theme_Portus_Auto
+    ThemeVariant.CARBON, ThemeVariant.SLATE, ThemeVariant.OLED -> R.style.Theme_Portus
 }

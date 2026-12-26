@@ -150,6 +150,7 @@ sealed interface UiMessage {
     data class KnownHostRevoked(val host: String) : UiMessage
     data class NoViewerApp(val fileName: String) : UiMessage
     data class CopiedToClipboard(val what: String) : UiMessage
+    data object PathCopied : UiMessage
     data object NothingSelectedToUpload : UiMessage
     data object DeviceAuthUnavailable : UiMessage
     data class ValidationError(val reason: ValidationReason) : UiMessage

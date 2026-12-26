@@ -173,7 +173,7 @@ class HostsStore(
             return
         }
         val hostId = form.editingHostId
-        val hostName = hostId?.let { id -> _state.value.hosts.find { it.id == id }?.name } ?: form.name.ifBlank { "el servidor" }
+        val hostName = hostId?.let { id -> _state.value.hosts.find { it.id == id }?.name } ?: form.name
         scope.launch {
             if (hostId == null) {
                 _effects.emit(HostsEffect.ShowMessage(UiMessage.ServerCopyNeedsConnection(hostName)))

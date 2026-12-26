@@ -56,6 +56,7 @@ import sh.portus.designsystem.compose.theme.PortusThemeTokens
 import sh.portus.presentation.browser.BrowserEffect
 import sh.portus.presentation.browser.BrowserIntent
 import sh.portus.presentation.browser.ViewerRequest
+import sh.portus.presentation.common.ThemeVariant
 import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.hosts.HostsEffect
 import sh.portus.presentation.hosts.HostsIntent
@@ -101,7 +102,7 @@ fun PortusAppRoot(
     deviceAuthenticator: DeviceAuthenticator?,
     incomingShares: Flow<List<String>>,
     appVersion: String,
-    onDarkThemeChanged: (Boolean) -> Unit = {},
+    onThemeChanged: (theme: ThemeVariant, isDark: Boolean) -> Unit = { _, _ -> },
     hostsViewModel: HostsViewModel = koinViewModel(),
     browserViewModel: BrowserViewModel = koinViewModel(),
     settingsViewModel: SettingsViewModel = koinViewModel(),
@@ -209,8 +210,8 @@ fun PortusAppRoot(
         }
     }
 
-    LaunchedEffect(themeStyle) {
-        onDarkThemeChanged(themeStyle != PortusThemeStyle.LIGHT)
+    LaunchedEffect(settingsState.preferencesLoaded, settingsState.themeVariant, themeStyle) {
+        if (settingsState.preferencesLoaded) onThemeChanged(settingsState.themeVariant, themeStyle != PortusThemeStyle.LIGHT)
     }
 
     // Each time the app comes to the front (the launch too) the open sessions must answer their
@@ -431,14 +432,15 @@ fun PortusAppRoot(
                     .padding(start = 16.dp, end = 16.dp, bottom = DockClearance + 12.dp),
             )
 
-            if (transfersState.sheetOpen) {
-                PortusSheet(onDismissRequest = { transfersViewModel.dispatch(TransfersIntent.DismissSheet) }) {
-                    TransfersSheetContent(
-                        state = transfersState,
-                        onIntent = transfersViewModel::dispatch,
-                        onClose = { transfersViewModel.dispatch(TransfersIntent.DismissSheet) },
-                    )
-                }
+            PortusSheet(
+                transfersState.takeIf { it.sheetOpen },
+                onDismissRequest = { transfersViewModel.dispatch(TransfersIntent.DismissSheet) },
+            ) { shown ->
+                TransfersSheetContent(
+                    state = shown,
+                    onIntent = transfersViewModel::dispatch,
+                    onClose = { transfersViewModel.dispatch(TransfersIntent.DismissSheet) },
+                )
             }
 
             BrowserPasteSheet(state = browserState, onIntent = browserViewModel::dispatch)

@@ -104,7 +104,7 @@ class ViewerStore(
             ViewerIntent.Download -> download()
             ViewerIntent.Share -> share()
             ViewerIntent.CopyPath -> _state.value.content?.let { content ->
-                copy("Ruta", content.remotePath)
+                copy("Ruta", content.remotePath, done = UiMessage.PathCopied)
             }
             ViewerIntent.CopyContent -> (_state.value.content as? ViewerContentUi.Text)?.let { content ->
                 if (!content.isBinary && rawText.isNotEmpty()) copy(content.fileName, rawText)
@@ -300,10 +300,10 @@ class ViewerStore(
         scope.launch { _effects.emit(ViewerEffect.ShareLocalFile(path, media.fileName, media.mimeType)) }
     }
 
-    private fun copy(label: String, text: String) {
+    private fun copy(label: String, text: String, done: UiMessage = UiMessage.CopiedToClipboard(label)) {
         scope.launch {
             _effects.emit(ViewerEffect.CopyToClipboard(label, text))
-            _effects.emit(ViewerEffect.ShowMessage(UiMessage.CopiedToClipboard(label)))
+            _effects.emit(ViewerEffect.ShowMessage(done))
         }
     }
 

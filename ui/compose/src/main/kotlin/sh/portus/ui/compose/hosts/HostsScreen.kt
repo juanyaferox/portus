@@ -1,13 +1,15 @@
 package sh.portus.ui.compose.hosts
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.unit.DpSize
 import sh.portus.designsystem.compose.components.PortusMenuDivider
 import sh.portus.designsystem.compose.components.PortusMenuItem
 import sh.portus.designsystem.compose.components.PortusMenu
 import sh.portus.designsystem.compose.components.DockClearance
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,11 +32,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -62,6 +61,8 @@ import sh.portus.designsystem.compose.components.PortusDialog
 import sh.portus.designsystem.compose.components.PortusDialogText
 import sh.portus.designsystem.compose.components.PortusFieldError
 import sh.portus.designsystem.compose.components.PortusFieldLabel
+import sh.portus.designsystem.compose.components.PortusSpinner
+import sh.portus.designsystem.compose.components.PortusSwitch
 import sh.portus.designsystem.compose.components.PortusWordButton
 import sh.portus.designsystem.compose.components.PortusSheet
 import sh.portus.designsystem.compose.components.PortusSheetHeader
@@ -131,7 +132,6 @@ fun HostsScreen(
         pendingShare?.let { pending ->
             PendingShareBanner(
                 pending = pending,
-                destinationLabel = null,
                 isBusy = false,
                 onUploadHere = null,
                 onDiscard = onDiscardShare,
@@ -203,17 +203,15 @@ fun HostsScreen(
         }
     }
 
-    state.editor?.let { editor ->
-        PortusSheet(onDismissRequest = { onIntent(HostsIntent.DismissEditor) }) {
-            HostEditorSheetContent(form = editor, onIntent = onIntent)
-        }
+    PortusSheet(state.editor, onDismissRequest = { onIntent(HostsIntent.DismissEditor) }) { editor ->
+        HostEditorSheetContent(form = editor, onIntent = onIntent)
     }
 
     bookmarkToDelete?.let { bookmark ->
         PortusDialog(
             onDismissRequest = { bookmarkToDelete = null },
-            title = "¿Eliminar este acceso rápido?",
-            confirmLabel = "Eliminar",
+            title = "¿Borrar este acceso rápido?",
+            confirmLabel = "Borrar",
             onConfirm = {
                 onIntent(HostsIntent.DeleteBookmark(bookmark.id))
                 bookmarkToDelete = null
@@ -236,9 +234,9 @@ fun HostsScreen(
         ) {
             PortusDialogText(
                 if (pending.activeTransfers == 1) {
-                    "Hay 1 transferencia en curso con este servidor; se cancelará."
+                    "Hay 1 descarga o subida en curso con este servidor; se cancelará."
                 } else {
-                    "Hay ${pending.activeTransfers} transferencias en curso con este servidor; se cancelarán."
+                    "Hay ${pending.activeTransfers} descargas o subidas en curso con este servidor; se cancelarán."
                 },
             )
         }
@@ -247,8 +245,8 @@ fun HostsScreen(
     state.deletingHost?.let { target ->
         PortusDialog(
             onDismissRequest = { onIntent(HostsIntent.DismissDeleteHost) },
-            title = "¿Eliminar «${target.name}»?",
-            confirmLabel = "Eliminar",
+            title = "¿Borrar «${target.name}»?",
+            confirmLabel = "Borrar",
             onConfirm = { onIntent(HostsIntent.ConfirmDeleteHost) },
             tone = DialogTone.DANGER,
         ) {
@@ -326,9 +324,9 @@ private fun HostModuleWidget(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .portusPressable(RoundedCornerShape(30.dp), onClick = onConnect, pressedScale = 0.98f)
             .clip(RoundedCornerShape(30.dp))
-            .background(colors.surface)
-            .clickable(onClick = onConnect),
+            .background(colors.surface),
     ) {
         Row(
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -347,27 +345,29 @@ private fun HostModuleWidget(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     PortusSignalDot(
-                        active = status.isOpen || status == HostCardStatus.Lost,
+                        active = status == HostCardStatus.Connected || status == HostCardStatus.Lost,
                         activeColor = if (status == HostCardStatus.Lost) colors.warn else hostSignal,
                         size = 8.dp,
+                        warmingUp = status == HostCardStatus.Connecting,
                     )
                     PortusMicroLabel(
                         text = statusLabel,
                         color = when (status) {
-                            HostCardStatus.Connected -> hostSignal
+                            HostCardStatus.Connected -> colors.textPrimary
                             HostCardStatus.Lost -> colors.warn
                             else -> colors.textDim
                         },
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
                     )
-                    Spacer(Modifier.width(4.dp))
                     Box {
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(32.dp)
+                                .portusPressable(CircleShape, onClick = { menuOpen = true })
                                 .clip(CircleShape)
-                                .background(colors.surfaceElevated)
-                                .clickable(role = Role.Button) { menuOpen = true },
+                                .background(colors.surfaceElevated),
                         ) {
                             Icon(
                                 imageVector = PortusIcons.MoreHorizontal,
@@ -438,16 +438,12 @@ private fun HostModuleWidget(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(80.dp)
+                            .portusPressable(CircleShape, onClick = onConnect)
                             .clip(CircleShape)
-                            .background(knobColor)
-                            .clickable(role = Role.Button, onClick = onConnect),
+                            .background(knobColor),
                     ) {
                         if (status == HostCardStatus.Connecting) {
-                            CircularProgressIndicator(
-                                color = colors.accent,
-                                strokeWidth = 2.5.dp,
-                                modifier = Modifier.size(28.dp),
-                            )
+                            PortusSpinner()
                         } else {
                             Icon(
                                 imageVector = when (status) {
@@ -541,7 +537,6 @@ private fun HostTelemetryCell(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun QuickBookmarkRow(
     hostName: String?,
@@ -561,7 +556,13 @@ private fun QuickBookmarkRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 50.dp)
-                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .portusPressable(
+                    RoundedCornerShape(16.dp),
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                    pressedScale = 0.98f,
+                    inset = DpSize(10.dp, 4.dp),
+                )
                 .padding(horizontal = 20.dp, vertical = 10.dp),
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
@@ -614,7 +615,7 @@ private fun EmptyHostsState(
         PortusMicroLabel(text = "sin servidores sftp")
         Spacer(Modifier.height(14.dp))
         Text(
-            text = "Añade tu primer servidor Linux por IP o VPN para empezar.",
+            text = "Añade tu primer servidor para empezar.",
             fontFamily = InstrumentSansFamily,
             fontSize = 14.5.sp,
             color = colors.textMuted,
@@ -669,7 +670,7 @@ internal fun HostEditorSheetContent(
                     PortusTextField(
                         value = form.host,
                         onValueChange = { onIntent(HostsIntent.UpdateHost(it)) },
-                        label = "Host / IP",
+                        label = "Dirección",
                         placeholder = "10.8.0.1",
                         // The message goes under the whole row: the port column is too narrow for it.
                         error = if (invalid == ValidationReason.EMPTY_HOST) "" else null,
@@ -820,9 +821,16 @@ private fun EditorSwitchRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
+            .portusPressable(
+                RoundedCornerShape(16.dp),
+                onClick = { onCheckedChange(!checked) },
+                enabled = enabled,
+                role = Role.Switch,
+                pressedScale = 0.98f,
+            )
+            .semantics { toggleableState = ToggleableState(checked) }
             .clip(RoundedCornerShape(16.dp))
             .background(colors.surface)
-            .clickable(enabled = enabled, role = Role.Switch) { onCheckedChange(!checked) }
             .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -840,18 +848,7 @@ private fun EditorSwitchRow(
                 color = colors.textMuted,
             )
         }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            enabled = enabled,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = colors.onAccent,
-                checkedTrackColor = colors.accent,
-                uncheckedThumbColor = colors.textMuted,
-                uncheckedTrackColor = colors.canvas,
-                uncheckedBorderColor = Color.Transparent,
-            ),
-        )
+        PortusSwitch(checked = checked, enabled = enabled)
     }
 }
 
@@ -880,7 +877,7 @@ private fun LedPicker(selected: String, onSelect: (String) -> Unit) {
             listOf(
                 Triple("emerald", "Señal", colors.accent),
                 Triple("sky", "Cian", colors.info),
-                Triple("amber", "Ámbar", colors.warn),
+                Triple("amber", "Ámbar", hostAccentColor("amber")),
             ).forEach { (key, label, swatch) ->
                 val active = selected == key
                 val shape = RoundedCornerShape(16.dp)

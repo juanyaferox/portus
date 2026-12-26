@@ -244,10 +244,15 @@ private fun rememberEchoAwareState(value: String, onValueChange: (String) -> Uni
 
 /**
  * A word-button: a signal micro label with a full 48 dp touch target and the Instrument press
- * (VER / OCULTAR inside a field's end, a small row action like «limpiar» or «Descartar»).
+ * (VER / OCULTAR inside a field's end, a small row action like «limpiar» or «revocar»).
  */
 @Composable
-fun PortusWordButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun PortusWordButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    color: Color = PortusThemeTokens.colors.accent,
+) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
@@ -255,6 +260,6 @@ fun PortusWordButton(label: String, onClick: () -> Unit, modifier: Modifier = Mo
             .portusPressable(RoundedCornerShape(12.dp), onClick = onClick)
             .padding(horizontal = 12.dp),
     ) {
-        PortusMicroLabel(text = label, color = PortusThemeTokens.colors.accent)
+        PortusMicroLabel(text = label, color = color)
     }
 }

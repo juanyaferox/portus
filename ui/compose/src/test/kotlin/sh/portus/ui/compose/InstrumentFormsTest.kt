@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.hasSetTextAction
@@ -181,9 +182,9 @@ class InstrumentFormsTest {
             ) {
                 PortusDialogPanel(
                     eyebrow = "servidor remoto",
-                    title = "¿Eliminar 3 elementos?",
+                    title = "¿Borrar 3 elementos?",
                     onDismiss = {},
-                    confirmLabel = "Eliminar",
+                    confirmLabel = "Borrar",
                     tone = DialogTone.DANGER,
                 ) {
                     PortusDialogText("Se borran para siempre del servidor: no van a ninguna papelera.")
@@ -195,7 +196,7 @@ class InstrumentFormsTest {
                     dismissLabel = "Seguir conectado",
                     tone = DialogTone.DANGER,
                 ) {
-                    PortusDialogText("Hay 2 transferencias en curso con este servidor. Si cierras la sesión, se cancelarán.")
+                    PortusDialogText("Hay 2 descargas o subidas en curso con este servidor. Si cierras la sesión, se cancelarán.")
                 }
             }
         }
@@ -267,7 +268,7 @@ class InstrumentFormsTest {
         capture("sheet-host-edit-copy-on-server")
         compose.onNodeWithText("Las copias las hace el propio servidor con cp").assertIsDisplayed()
 
-        compose.onNodeWithText("Copiar en el servidor").performClick()
+        compose.onNodeWithText("Copiar en el servidor").assertIsOn().performClick()
         assertEquals(listOf<HostsIntent>(HostsIntent.SetCopyOnServer(false)), intents.toList())
     }
 
@@ -279,6 +280,14 @@ class InstrumentFormsTest {
 
         compose.onNodeWithText("Copiar en el servidor").performClick()
         assertTrue("nothing while the check runs: $intents", intents.isEmpty())
+    }
+
+    @Test
+    fun aPathOverADialogKeepsItsCapitals() {
+        show {
+            PortusDialogPanel(title = "Hay un archivo igual", eyebrow = "/srv/Fotos/2026", confirmLabel = "Seguir", onConfirm = {}, onDismiss = {}) {}
+        }
+        compose.onNodeWithText("/srv/Fotos/2026").assertExists()
     }
 
     @Test
@@ -350,6 +359,6 @@ class InstrumentFormsTest {
             }
         }
         capture("sheet-downloads-empty")
-        compose.onNodeWithText("SIN TRANSFERENCIAS").assertExists()
+        compose.onNodeWithText("SIN DESCARGAS").assertExists()
     }
 }

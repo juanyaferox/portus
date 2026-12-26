@@ -27,4 +27,10 @@ class ErrorTextTest {
         val text = UiMessage.ConnectionError(ErrorKind.UNREACHABLE, "PC").toSpanishText()
         assertTrue(text, text.startsWith("PC no responde"))
     }
+
+    @Test
+    fun aServerWithNoNameYetReadsNaturally() {
+        val text = UiMessage.ServerCopyNeedsConnection("").toSpanishText()
+        assertTrue(text, text.startsWith("Conéctate al servidor para"))
+    }
 }
