@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import sh.portus.domain.model.Bookmark
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostId
@@ -58,6 +59,15 @@ interface LastSessionStore {
 
     /** Forgets the folders of every server that is not in [saved]. */
     suspend fun keepPathsOf(saved: Set<HostId>)
+}
+
+/** For connections that leave no trace in what the app opens next. */
+object NoLastSessionStore : LastSessionStore {
+    override fun observe(): Flow<LastSession?> = flowOf(null)
+    override suspend fun update(transform: (LastSession?) -> LastSession?) = Unit
+    override suspend fun lastPathOf(hostId: HostId): RemotePath? = null
+    override suspend fun recordPath(hostId: HostId, path: RemotePath) = Unit
+    override suspend fun keepPathsOf(saved: Set<HostId>) = Unit
 }
 
 interface PreferencesRepository {
