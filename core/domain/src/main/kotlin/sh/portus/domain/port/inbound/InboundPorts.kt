@@ -12,6 +12,7 @@ import sh.portus.domain.model.ConcurrentTransfers
 import sh.portus.domain.model.ConflictPolicy
 import sh.portus.domain.model.DeleteReport
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.EditableText
 import sh.portus.domain.model.FolderUpload
 import sh.portus.domain.model.GridColumns
 import sh.portus.domain.model.HostAddress
@@ -32,6 +33,7 @@ import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.PreviewWindow
 import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.SaveTextResult
 import sh.portus.domain.model.ServerCopyCheck
 import sh.portus.domain.model.SessionStatus
 import sh.portus.domain.model.SftpError
@@ -335,6 +337,28 @@ interface PreviewRemoteFileUseCase {
     companion object {
         const val DEFAULT_TEXT_PREVIEW_BYTES: Int = 1024 * 1024
     }
+}
+
+interface EditRemoteTextUseCase {
+    /**
+     * Whether the file at [path] can be edited and saved: the server is asked to open it for writing and
+     * to take one more file in its folder, and nothing of it stays. Fails with what the server refuses.
+     */
+    suspend fun checkWritable(hostId: HostId, path: RemotePath): DomainResult<Unit, SftpError>
+
+    /**
+     * Saves [text] in the file at [path], or in the one it links to, written the way it was when
+     * [opened] and with its permissions, and its owner if the server lets. The file is replaced in one
+     * step and goes on as it was if anything fails. When someone else changed it since then it is left
+     * alone ([SaveTextResult.Conflict]), unless told to [replace] whatever there is.
+     */
+    suspend fun saveText(
+        hostId: HostId,
+        path: RemotePath,
+        text: String,
+        opened: EditableText,
+        replace: Boolean = false,
+    ): DomainResult<SaveTextResult, SftpError>
 }
 
 interface ThumbnailUseCase {

@@ -76,6 +76,12 @@ interface SftpBrowserOps {
 
     /** Bytes this account can still write to the disk [path] is on; null when the server does not say. */
     suspend fun freeBytes(path: RemotePath): Long? = null
+
+    /** Whether the server lets the file at [path] be written: opens it to write and closes it, untouched. */
+    suspend fun checkWritable(path: RemotePath): DomainResult<Unit, SftpError>
+
+    /** Gives [to] the owner and the group of [from], each one only if the server lets: most users may not. */
+    suspend fun copyOwnership(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError>
 }
 
 /**

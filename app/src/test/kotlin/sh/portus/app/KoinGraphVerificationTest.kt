@@ -31,6 +31,7 @@ import sh.portus.domain.model.TransferPurpose
 import sh.portus.domain.model.TransferState
 import sh.portus.domain.model.TransferTask
 import sh.portus.domain.port.inbound.BrowseRemoteUseCase
+import sh.portus.domain.port.inbound.EditRemoteTextUseCase
 import sh.portus.domain.port.inbound.ManageHostsUseCase
 import sh.portus.domain.port.inbound.ManagePreferencesUseCase
 import sh.portus.domain.port.inbound.ManageSessionsUseCase
@@ -118,6 +119,7 @@ class KoinGraphVerificationTest {
         assertNotNull(koin.get<TransferRemoteFileUseCase>())
         assertNotNull(koin.get<ManagePreferencesUseCase>())
         assertNotNull(koin.get<PreviewRemoteFileUseCase>())
+        assertNotNull(koin.get<EditRemoteTextUseCase>())
         assertNotNull(koin.get<ThumbnailUseCase>())
         assertNotNull(koin.get<NetworkMonitor>())
         assertNotNull(koin.get<LocalSourceGateway>())

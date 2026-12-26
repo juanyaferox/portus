@@ -314,6 +314,10 @@ fun PortusAppRoot(
                 is ViewerEffect.CopyToClipboard ->
                     showMessage(if (platform.copyToClipboard(effect.label, effect.text)) effect.done else UiMessage.CopyRefused)
                 is ViewerEffect.ScrollToLine -> viewerScrollRequests.tryEmit(effect)
+                is ViewerEffect.FileSaved -> {
+                    browserViewModel.dispatch(BrowserIntent.Refresh)
+                    showMessage(UiMessage.FileSaved(effect.fileName))
+                }
                 is ViewerEffect.ShowMessage -> showMessage(effect.message)
             }
         }

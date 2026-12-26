@@ -1,5 +1,7 @@
 package sh.portus.domain.model
 
+import java.nio.charset.Charset
+
 /** Which slice of a (possibly huge) remote text file is loaded into the viewer. */
 enum class PreviewWindow {
     /** First bytes of the file (configs, code, docs). */
@@ -48,6 +50,49 @@ enum class TextLanguage {
     LOG,
 }
 
+/** The encodings a text file is read and saved in; [mark] is what a file may start with to tell it. */
+enum class TextCharset(val displayName: String, val charset: Charset, internal val mark: ByteArray) {
+    UTF_8("UTF-8", Charsets.UTF_8, byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())),
+    UTF_16_LE("UTF-16", Charsets.UTF_16LE, byteArrayOf(0xFF.toByte(), 0xFE.toByte())),
+    UTF_16_BE("UTF-16", Charsets.UTF_16BE, byteArrayOf(0xFE.toByte(), 0xFF.toByte())),
+    WINDOWS_1252("windows-1252", Charset.forName("windows-1252"), byteArrayOf()),
+}
+
+enum class LineEnding(val characters: String) {
+    LF("\n"),
+    CRLF("\r\n"),
+    CR("\r"),
+}
+
+/** How a file writes its text down: what it must keep when the text is edited. */
+data class TextFileFormat(
+    val charset: TextCharset,
+    val hasMark: Boolean,
+    val lineEnding: LineEnding,
+)
+
+/** The size and date of a file on the server: with either changed, someone wrote to it. */
+data class RemoteFileVersion(
+    val sizeBytes: Long,
+    val modifiedAtEpochMillis: Long,
+)
+
+/** What saving an edited text file needs to know about it as it was read. */
+data class EditableText(
+    val format: TextFileFormat,
+    val version: RemoteFileVersion,
+)
+
+sealed interface SaveTextResult {
+    data object Saved : SaveTextResult
+
+    /** Someone else changed the file since it was read, and it stays as they left it. */
+    data class Conflict(val current: RemoteFileVersion) : SaveTextResult
+}
+
+/** The largest file to edit in the app: beyond it, each key typed is too slow on a phone. */
+const val MAX_EDITABLE_TEXT_BYTES: Long = 256L * 1024
+
 data class TextPreview(
     val path: RemotePath,
     val text: String,
@@ -60,6 +105,8 @@ data class TextPreview(
     val language: TextLanguage,
     val charsetName: String,
     val isBinary: Boolean,
+    /** Null when the file cannot be edited here: too big, or its text does not give its very bytes back. */
+    val editable: EditableText? = null,
 ) {
     /** True when the viewer shows only a slice of the file. */
     val isTruncated: Boolean get() = windowBytes < totalBytes

@@ -54,6 +54,13 @@ private fun ErrorKind.wording(): Wording = when (this) {
     ErrorKind.LOCAL_STORAGE_FULL -> Wording("Sin espacio en el móvil") {
         "No queda espacio en el móvil. Libera algo y vuelve a intentarlo."
     }
+    ErrorKind.REMOTE_STORAGE_FULL -> Wording("Sin espacio en el servidor") { "No queda espacio en el servidor." }
+    ErrorKind.CHARACTER_NOT_IN_ENCODING -> Wording("Carácter no admitido") {
+        "La codificación de este archivo no admite ${if (it != null) "«$it»" else "uno de los caracteres"}."
+    }
+    ErrorKind.FOLDER_NOT_WRITABLE -> Wording("Sin permiso en esa carpeta") {
+        "Para guardar hace falta crear archivos en ${if (it != null) "«$it»" else "esa carpeta"}, y no tienes permiso."
+    }
     ErrorKind.REMOTE_FILE_CHANGED -> Wording("Cambió en el servidor al bajarlo") {
         "El archivo cambió en el servidor mientras se descargaba. Vuelve a descargarlo."
     }

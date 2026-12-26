@@ -162,6 +162,7 @@ Cada adaptador Android declara **sus propios permisos** en su `AndroidManifest.x
 `:domain` expone suites de tests abstractas para cada puerto de salida:
 * `SftpEngineContractSuite`
 * `SftpTransferOpsContractSuite`: subida nueva, lectura por rangos, subida reanudada y descarga solo de huecos.
+* `EditRemoteTextContractSuite`: guardar un texto editado deja lo mismo con y sin posix-rename. También pasa contra el `sftp-server` de OpenSSH si está instalado.
 * `HostRepositoryContractSuite`: incluye que guardar un servidor conserva sus accesos rápidos y borrarlo se los lleva. También la pasan los dobles en memoria.
 * `KnownHostRepositoryContractSuite`
 * `PreferencesRepositoryContractSuite`

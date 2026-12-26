@@ -62,6 +62,48 @@ import kotlin.io.path.readText
 import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
 
+/** A session with a server on the real file system, which runs [commands] and serves [sftp]. */
+internal suspend fun withSession(
+    tempDir: Path,
+    commands: CommandFactory? = null,
+    sftp: SubsystemFactory = SftpSubsystemFactory.Builder().build(),
+    block: suspend (SftpSession) -> Unit,
+) = withServer(tempDir, commands, sftp) { target ->
+    val session = (JschSftpEngine().connect(
+        target = target,
+        credentials = ResolvedCredentials.Password("pw"),
+        hostKeyVerifier = HostKeyVerifier { _, _, _ -> HostKeyVerificationResult.Trusted },
+    ).also { check(it is DomainResult.Success) { "$it" } } as DomainResult.Success).value
+    try {
+        block(session)
+    } finally {
+        session.close()
+    }
+}
+
+private suspend fun withServer(
+    tempDir: Path,
+    commands: CommandFactory?,
+    sftp: SubsystemFactory,
+    block: suspend (ConnectionTarget) -> Unit,
+) {
+    val sshd = SshServer.setUpDefaultServer().apply {
+        host = "127.0.0.1"
+        port = 0
+        keyPairProvider = SimpleGeneratorHostKeyProvider(tempDir.resolve("hostkey.ser"))
+        setPasswordAuthenticator { username, password, _ -> username == "demo" && password == "pw" }
+        subsystemFactories = listOf(sftp)
+        commandFactory = commands
+        CoreModuleProperties.TCP_NODELAY.set(this, true)
+    }
+    sshd.start()
+    try {
+        block(ConnectionTarget(HostId("cp-test"), HostAddress("127.0.0.1", sshd.port), "demo"))
+    } finally {
+        sshd.stop(true)
+    }
+}
+
 /**
  * Copies made by the server itself, against real SSH servers. With `cp` («Copiar en el servidor»): one
  * that runs commands like OpenSSH does, one that only speaks SFTP, and one that forces SFTP on every
@@ -109,47 +151,6 @@ class JschServerCopyTest {
             }
         }
         override fun destroy(channel: ChannelSession) = Unit
-    }
-
-    private suspend fun withSession(
-        tempDir: Path,
-        commands: CommandFactory? = null,
-        sftp: SubsystemFactory = SftpSubsystemFactory.Builder().build(),
-        block: suspend (SftpSession) -> Unit,
-    ) = withServer(tempDir, commands, sftp) { target ->
-        val session = (JschSftpEngine().connect(
-            target = target,
-            credentials = ResolvedCredentials.Password("pw"),
-            hostKeyVerifier = HostKeyVerifier { _, _, _ -> HostKeyVerificationResult.Trusted },
-        ) as DomainResult.Success).value
-        try {
-            block(session)
-        } finally {
-            session.close()
-        }
-    }
-
-    private suspend fun withServer(
-        tempDir: Path,
-        commands: CommandFactory?,
-        sftp: SubsystemFactory,
-        block: suspend (ConnectionTarget) -> Unit,
-    ) {
-        val sshd = SshServer.setUpDefaultServer().apply {
-            host = "127.0.0.1"
-            port = 0
-            keyPairProvider = SimpleGeneratorHostKeyProvider(tempDir.resolve("hostkey.ser"))
-            setPasswordAuthenticator { username, password, _ -> username == "demo" && password == "pw" }
-            subsystemFactories = listOf(sftp)
-            commandFactory = commands
-            CoreModuleProperties.TCP_NODELAY.set(this, true)
-        }
-        sshd.start()
-        try {
-            block(ConnectionTarget(HostId("cp-test"), HostAddress("127.0.0.1", sshd.port), "demo"))
-        } finally {
-            sshd.stop(true)
-        }
     }
 
     /** The embedded server announcing `copy-data` besides its usual rename, as OpenSSH does; [listener] sees every request it gets. */

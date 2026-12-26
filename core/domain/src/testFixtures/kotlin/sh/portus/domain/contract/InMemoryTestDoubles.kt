@@ -27,6 +27,8 @@ import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.LocalFolderFile
 import sh.portus.domain.model.LocalFolderEntry
 import sh.portus.domain.model.LocalSourceInfo
+import sh.portus.domain.model.PermissionBit
+import sh.portus.domain.model.PermissionScope
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
@@ -367,6 +369,12 @@ class FakeRemoteFileSystem(
     val unansweredStats = mutableSetOf<RemotePath>()
     val unansweredRenames = mutableSetOf<RemotePath>()
 
+    /** Whether this account may give files to others, like root. */
+    var canChown: Boolean = false
+
+    /** What happens to the next renames, in order; null for one that goes well. */
+    val renameFaults = ArrayDeque<RenameFault?>()
+
     /** Called before every folder listing; tests suspend here to catch a long listing half way. */
     var listGate: (suspend (path: RemotePath) -> Unit)? = null
 
@@ -391,9 +399,17 @@ class FakeRemoteFileSystem(
         val killSession: Boolean = true,
     )
 
-    fun putFile(path: RemotePath, bytes: ByteArray, mode: PosixPermissions = PosixPermissions.DEFAULT_FILE) {
+    /** [isDone]: the server did rename, and only its answer is lost. */
+    data class RenameFault(val error: SftpError, val isDone: Boolean = false)
+
+    fun putFile(
+        path: RemotePath,
+        bytes: ByteArray,
+        mode: PosixPermissions = PosixPermissions.DEFAULT_FILE,
+        modifiedAtEpochMillis: Long = FakeSftpSession.fileNode(path).modifiedAtEpochMillis,
+    ) {
         contents[path] = bytes
-        nodes[path] = FakeSftpSession.fileNode(path, sizeBytes = bytes.size.toLong(), mode = mode)
+        nodes[path] = FakeSftpSession.fileNode(path, bytes.size.toLong(), mode).copy(modifiedAtEpochMillis = modifiedAtEpochMillis)
     }
 }
 
@@ -561,11 +577,16 @@ class FakeSftpSession(
             var pos = startOffset
             var sentThisAttempt = 0L
             val buffer = ByteArray(CHUNK_BYTES)
-            fs.putFile(destination, out.toByteArray())
+            // Writing in a file that is already there does not change whose it is nor its permissions.
+            val file = nodes[destination] as? RemoteNode.File ?: fileNode(destination)
+            nodes[destination] = file
             // A file deleted while it is being written stays deleted, though the writes go on (as on Linux).
             fun persist() {
-                if (destination in nodes) fs.putFile(destination, out.toByteArray())
+                if (destination !in nodes) return
+                fileContents[destination] = out.toByteArray()
+                nodes[destination] = file.copy(sizeBytes = out.size().toLong())
             }
+            persist()
             while (true) {
                 fs.chunkGate?.invoke(destination, sentThisAttempt)
                 if (isCancelled()) {
@@ -589,7 +610,7 @@ class FakeSftpSession(
             persist()
             // SFTP dates have no milliseconds.
             val date = source.modifiedAtEpochMillis / 1000L * 1000L
-            if (date > 0L) nodes[destination] = (nodes.getValue(destination) as RemoteNode.File).copy(modifiedAtEpochMillis = date)
+            (nodes[destination] as? RemoteNode.File)?.takeIf { date > 0L }?.let { nodes[destination] = it.copy(modifiedAtEpochMillis = date) }
             return DomainResult.ok(pos)
         }
 
@@ -643,7 +664,7 @@ class FakeSftpSession(
         checkFailure()?.let { return DomainResult.err(it) }
         val node = nodes[path] ?: return DomainResult.err(SftpError.NotFound(path))
         return if (node is RemoteNode.Symlink) {
-            DomainResult.ok(RemotePath.of(node.targetPath))
+            DomainResult.ok(path.parent().resolve(node.targetPath))
         } else {
             DomainResult.ok(path)
         }
@@ -680,6 +701,7 @@ class FakeSftpSession(
         checkFailure()?.let { return DomainResult.err(it) }
         if (path in nodes) return DomainResult.err(SftpError.AlreadyExists(path))
         if (path.parent() !in nodes) return DomainResult.err(SftpError.NotFound(path.parent()))
+        if (!isWritable(path.parent())) return DomainResult.err(SftpError.PermissionDenied(path))
         nodes[path] = fileNode(path, sizeBytes = 0)
         fileContents[path] = ByteArray(0)
         return DomainResult.ok(Unit)
@@ -688,6 +710,13 @@ class FakeSftpSession(
     override suspend fun rename(from: RemotePath, to: RemotePath, replace: Boolean): DomainResult<Unit, SftpError> {
         fs.renameGate?.invoke(from, to)
         checkFailure()?.let { return DomainResult.err(it) }
+        val fault = fs.renameFaults.removeFirstOrNull()
+        val renamed = if (fault == null || fault.isDone) renameNow(from, to, replace) else DomainResult.err(fault.error)
+        if (fault?.error is SftpError.Disconnected) alive = false
+        return if (fault == null) renamed else DomainResult.err(fault.error)
+    }
+
+    private fun renameNow(from: RemotePath, to: RemotePath, replace: Boolean): DomainResult<Unit, SftpError> {
         val existing = nodes[from] ?: return DomainResult.err(SftpError.NotFound(from))
         val target = if (fs.ignoresCase) nodes.values.firstOrNull { it.path.value.equals(to.value, ignoreCase = true) } else nodes[to]
         if (target != null && !(replace && target === existing)) {
@@ -740,6 +769,24 @@ class FakeSftpSession(
         fs.copyGate?.invoke(from, to)
         checkFailure()?.let { return DomainResult.err(it) }
         return copyTree(from, to).also { if (it is DomainResult.Success) phoneCopies++ }
+    }
+
+    override suspend fun checkWritable(path: RemotePath): DomainResult<Unit, SftpError> {
+        checkFailure()?.let { return DomainResult.err(it) }
+        if (path !in nodes) return DomainResult.err(SftpError.NotFound(path))
+        return if (isWritable(path)) DomainResult.ok(Unit) else DomainResult.err(SftpError.PermissionDenied(path))
+    }
+
+    /** By the owner's permissions, whoever that is: what this account may do on a real server. */
+    private fun isWritable(path: RemotePath): Boolean =
+        nodes[path]?.permissions?.has(PermissionScope.OWNER, PermissionBit.WRITE) == true
+
+    override suspend fun copyOwnership(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> {
+        checkFailure()?.let { return DomainResult.err(it) }
+        val owned = nodes[from] ?: return DomainResult.err(SftpError.NotFound(from))
+        val given = nodes[to] as? RemoteNode.File ?: return DomainResult.err(SftpError.NotFound(to))
+        if (fs.canChown) nodes[to] = given.copy(owner = owned.owner, group = owned.group)
+        return DomainResult.ok(Unit)
     }
 
     private fun copyTree(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> {

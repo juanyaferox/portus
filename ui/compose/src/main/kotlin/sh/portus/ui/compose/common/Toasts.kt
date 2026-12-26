@@ -124,6 +124,7 @@ fun UiMessage.toastTone(): ToastTone = when (this) {
     is UiMessage.BookmarkAdded,
     is UiMessage.FolderCreated,
     is UiMessage.FileCreated,
+    is UiMessage.FileSaved,
     is UiMessage.Renamed,
     is UiMessage.Deleted,
     is UiMessage.ChmodApplied,

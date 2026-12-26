@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -121,18 +122,62 @@ fun ViewerScreen(
     scrollRequests: Flow<ViewerEffect.ScrollToLine>,
     modifier: Modifier = Modifier,
 ) {
+    // Kept while editing: the editor opens at the first line on screen, and leaving it comes back there.
+    val listState = rememberLazyListState()
+    val editor = (content as? ViewerContentUi.Text)?.editor
+    if (content is ViewerContentUi.Text && editor != null) {
+        TextEditor(content, editor, onIntent, modifier)
+        return
+    }
+
     val searching = content is ViewerContentUi.Text && content.searchOpen
     BackHandler { onIntent(if (searching) ViewerIntent.ToggleSearch else ViewerIntent.Close) }
 
     Column(
         modifier = modifier.fillMaxSize(),
     ) {
-        ViewerTopBar(content = content, onIntent = onIntent)
+        ViewerTopBar(content = content, onIntent = onIntent, onEdit = { onIntent(ViewerIntent.Edit(listState.firstVisibleItemIndex)) })
         PortusDottedDivider(modifier = Modifier.padding(horizontal = 16.dp))
         when (content) {
-            is ViewerContentUi.Text -> TextViewerBody(content, onIntent, scrollRequests)
+            is ViewerContentUi.Text -> TextViewerBody(content, onIntent, scrollRequests, listState)
             is ViewerContentUi.Media -> MediaViewerBody(content, onIntent)
         }
+    }
+}
+
+/** The head of the viewer and of its editor: the way back, whose text it is, and what can be done with it. */
+@Composable
+internal fun ViewerHeader(
+    fileName: String,
+    detail: String,
+    backLabel: String,
+    onBack: () -> Unit,
+    detailColor: Color = PortusThemeTokens.colors.textMuted,
+    actions: @Composable () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        PortusCircleButton(icon = PortusIcons.ArrowLeft, contentDescription = backLabel, onClick = onBack)
+        Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
+            PortusFileName(
+                fullName = fileName,
+                isDirectory = false,
+                style = TextStyle(fontFamily = InstrumentSansFamily, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold),
+                maxLines = 1,
+            )
+            Text(
+                text = detail,
+                style = PortusThemeTokens.mono.meta,
+                color = detailColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        actions()
     }
 }
 
@@ -140,46 +185,34 @@ fun ViewerScreen(
 private fun ViewerTopBar(
     content: ViewerContentUi,
     onIntent: (ViewerIntent) -> Unit,
+    onEdit: () -> Unit,
 ) {
     val colors = PortusThemeTokens.colors
-    val mono = PortusThemeTokens.mono
     var menuOpen by remember { mutableStateOf(false) }
+    val subtitle = when (content) {
+        is ViewerContentUi.Text -> listOfNotNull(
+            content.sizeLabel.takeIf { it.isNotBlank() },
+            content.charset.takeIf { !content.isLoading && !content.isBinary },
+            "${content.lines.size} líneas".takeIf { !content.isLoading && !content.isBinary },
+        ).joinToString(" · ")
+        is ViewerContentUi.Media -> listOfNotNull(
+            "${content.photoIndex + 1}/${content.photos.size}".takeIf { content.photos.size > 1 },
+            content.sizeLabel.takeIf { it.isNotBlank() },
+        ).joinToString(" · ")
+    }
 
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ViewerHeader(
+        fileName = content.fileName,
+        detail = if (subtitle.isBlank()) content.remotePath else "$subtitle · ${content.remotePath}",
+        backLabel = "Cerrar visor",
+        onBack = { onIntent(ViewerIntent.Close) },
     ) {
-        PortusCircleButton(
-            icon = PortusIcons.ArrowLeft,
-            contentDescription = "Cerrar visor",
-            onClick = { onIntent(ViewerIntent.Close) },
-        )
-        Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
-            PortusFileName(
-                fullName = content.fileName,
-                isDirectory = false,
-                style = TextStyle(fontFamily = InstrumentSansFamily, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold),
-                maxLines = 1,
-            )
-            val subtitle = when (content) {
-                is ViewerContentUi.Text -> listOfNotNull(
-                    content.sizeLabel.takeIf { it.isNotBlank() },
-                    content.charset.takeIf { !content.isLoading && !content.isBinary },
-                    "${content.lines.size} líneas".takeIf { !content.isLoading && !content.isBinary },
-                ).joinToString(" · ")
-                is ViewerContentUi.Media -> listOfNotNull(
-                    "${content.photoIndex + 1}/${content.photos.size}".takeIf { content.photos.size > 1 },
-                    content.sizeLabel.takeIf { it.isNotBlank() },
-                ).joinToString(" · ")
-            }
-            Text(
-                text = if (subtitle.isBlank()) content.remotePath else "$subtitle · ${content.remotePath}",
-                style = mono.meta,
-                color = colors.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        if (content is ViewerContentUi.Text && content.canEdit && !content.isLoading) {
+            PortusCircleButton(
+                icon = PortusIcons.Edit,
+                contentDescription = "Editar",
+                enabled = !content.isOpeningEditor,
+                onClick = onEdit,
             )
         }
         if (content is ViewerContentUi.Text && !content.isBinary) {
@@ -189,13 +222,6 @@ private fun ViewerTopBar(
                 containerColor = if (content.searchOpen) colors.accent else colors.surface,
                 contentColor = if (content.searchOpen) colors.onAccent else colors.textPrimary,
                 onClick = { onIntent(ViewerIntent.ToggleSearch) },
-            )
-            PortusCircleButton(
-                icon = PortusIcons.WrapText,
-                contentDescription = "Ajustar líneas",
-                containerColor = if (content.wrapLines) colors.surfaceElevated else colors.surface,
-                contentColor = if (content.wrapLines) colors.accent else colors.textMuted,
-                onClick = { onIntent(ViewerIntent.ToggleWrap) },
             )
         }
         if (content is ViewerContentUi.Media && content.isReady) {
@@ -216,7 +242,16 @@ private fun ViewerTopBar(
                 onDismissRequest = { menuOpen = false },
             ) {
                 if (content is ViewerContentUi.Text && !content.isBinary) {
-                    MenuEntry("Números de línea", PortusIcons.Hash) { menuOpen = false; onIntent(ViewerIntent.ToggleLineNumbers) }
+                    MenuEntry("Ajustar líneas", PortusIcons.WrapText, selected = content.wrapLines) {
+                        menuOpen = false
+                        onIntent(ViewerIntent.ToggleWrap)
+                    }
+                    if (content.canShowLineNumbers) {
+                        MenuEntry("Números de línea", PortusIcons.Hash, selected = content.showLineNumbers) {
+                            menuOpen = false
+                            onIntent(ViewerIntent.ToggleLineNumbers)
+                        }
+                    }
                     MenuEntry("Aumentar texto", PortusIcons.ZoomIn) { onIntent(ViewerIntent.ZoomIn) }
                     MenuEntry("Reducir texto", PortusIcons.ZoomOut) { onIntent(ViewerIntent.ZoomOut) }
                     if (content.canSwitchWindow) {
@@ -244,8 +279,8 @@ private fun ViewerTopBar(
 }
 
 @Composable
-private fun MenuEntry(label: String, icon: ImageVector, onClick: () -> Unit) {
-    PortusMenuItem(label = label, icon = icon, onClick = onClick)
+private fun MenuEntry(label: String, icon: ImageVector, selected: Boolean = false, onClick: () -> Unit) {
+    PortusMenuItem(label = label, icon = icon, selected = selected, onClick = onClick)
 }
 
 @Composable
@@ -253,10 +288,10 @@ private fun TextViewerBody(
     content: ViewerContentUi.Text,
     onIntent: (ViewerIntent) -> Unit,
     scrollRequests: Flow<ViewerEffect.ScrollToLine>,
+    listState: LazyListState,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
-    val listState = rememberLazyListState()
 
     // Kept until the lines are there to be measured: it arrives with the text that is still loading.
     var scrollTarget by remember { mutableStateOf<ViewerEffect.ScrollToLine?>(null) }
@@ -345,19 +380,24 @@ private fun TextViewerBody(
             onSecondary = { onIntent(ViewerIntent.Download) },
         )
         content.lines.isEmpty() || (content.lines.size == 1 && content.lines.first().text.isEmpty()) ->
-            CenteredMessage(title = "Archivo vacío", detail = content.remotePath)
+            CenteredMessage(
+                title = "Archivo vacío",
+                detail = content.remotePath,
+                primaryLabel = "Editar".takeIf { content.canEdit },
+                onPrimary = { onIntent(ViewerIntent.Edit(fromLine = 0)) },
+            )
         else -> TextLines(content, listState, scrollTarget, onScrolled = { scrollTarget = null })
     }
 }
 
 /** Room at both sides of a line; the numbers take the start one when shown. */
-private val UNNUMBERED_START = 12.dp
-private val LINE_END = 10.dp
+internal val UNNUMBERED_START = 12.dp
+internal val LINE_END = 10.dp
 
 @Composable
 private fun TextLines(
     content: ViewerContentUi.Text,
-    listState: androidx.compose.foundation.lazy.LazyListState,
+    listState: LazyListState,
     scrollTarget: ViewerEffect.ScrollToLine?,
     onScrolled: () -> Unit,
 ) {
@@ -391,14 +431,14 @@ private fun TextLines(
         } else {
             val longest = remember(content.lines) { content.lines.maxOfOrNull { it.text.length } ?: 0 }
             val textWidth = with(density) { (charWidthPx * (longest + 2)).toDp() }
-            maxOf(viewportWidth, textWidth + (if (content.showLineNumbers) gutterWidth else 0.dp) + 20.dp)
+            maxOf(viewportWidth, textWidth + (if (content.showsLineNumbers) gutterWidth else 0.dp) + 20.dp)
         }
         val horizontal = rememberScrollState()
         LaunchedEffect(scrollTarget) {
             val target = scrollTarget ?: return@LaunchedEffect
             val line = content.lines.getOrNull(target.line)
             if (line != null) with(density) {
-                val textStart = if (content.showLineNumbers) gutterWidth.roundToPx() else UNNUMBERED_START.roundToPx()
+                val textStart = if (content.showsLineNumbers) gutterWidth.roundToPx() else UNNUMBERED_START.roundToPx()
                 val textWidth = constraints.maxWidth - textStart - LINE_END.roundToPx()
                 val at = measurer.measure(
                     text = line.text,
@@ -432,7 +472,7 @@ private fun TextLines(
                         line = line,
                         language = content.language,
                         matches = matchesByLine[index].orEmpty(),
-                        showNumbers = content.showLineNumbers,
+                        showNumbers = content.showsLineNumbers,
                         gutterWidth = gutterWidth,
                         textStyle = textStyle,
                         gutterStyle = gutterStyle,

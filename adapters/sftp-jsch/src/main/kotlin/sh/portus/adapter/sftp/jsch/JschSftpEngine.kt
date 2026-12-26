@@ -465,14 +465,21 @@ internal class JschSftpSession(
             truncate: Boolean,
             onProgress: (bytesTransferred: Long, totalBytes: Long) -> Unit,
             isCancelled: () -> Boolean,
-        ): DomainResult<Long, SftpError> = fastUploader.upload(
-            destination = destination,
-            source = source,
-            startOffset = startOffset,
-            truncate = truncate,
-            onProgress = onProgress,
-            isCancelled = isCancelled,
-        )
+        ): DomainResult<Long, SftpError> {
+            val uploaded = fastUploader.upload(
+                destination = destination,
+                source = source,
+                startOffset = startOffset,
+                truncate = truncate,
+                onProgress = onProgress,
+                isCancelled = isCancelled,
+            )
+            // OpenSSH calls a full disk just «Failure», like anything else: how much room is left tells it.
+            if (uploaded.errorOrNull() is SftpError.Unknown && freeBytes(destination.parent()).let { it != null && it < source.sizeBytes }) {
+                return DomainResult.err(SftpError.Failed(FailureReason.REMOTE_STORAGE_FULL))
+            }
+            return uploaded
+        }
 
         override suspend fun readRange(
             path: RemotePath,
@@ -685,6 +692,18 @@ internal class JschSftpSession(
     }
 
     override suspend fun copyData(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError>? = dataCopier.copy(from, to)
+
+    override suspend fun checkWritable(path: RemotePath): DomainResult<Unit, SftpError> = execute(path) {
+        channel.put(path.quoted, ChannelSftp.APPEND).close()
+    }
+
+    override suspend fun copyOwnership(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> = change(to) {
+        val wanted = channel.stat(from.quoted)
+        val given = channel.stat(to.quoted)
+        // The group first: once the owner is another, it is no longer ours to change.
+        if (given.gId != wanted.gId) runCatching { channel.chgrp(wanted.gId, to.quoted) }
+        if (given.uId != wanted.uId) runCatching { channel.chown(wanted.uId, to.quoted) }
+    }
 
     override suspend fun close() {
         // It waits for nothing: whatever is going on fails now, instead of holding the user here.
