@@ -10,9 +10,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.DeviceConfigurationOverride
+import androidx.compose.ui.test.WindowInsets
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -20,9 +28,14 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
+import androidx.core.graphics.Insets
+import androidx.core.view.WindowInsetsCompat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -271,6 +284,45 @@ class ExplorerPlaceTest {
         compose.onNodeWithText("0").assertDoesNotExist()
         compose.onNodeWithText("Reintentar").assertIsDisplayed()
         assertPullingRefreshes()
+    }
+
+    @Test
+    fun theSearchFieldTakesTheKeyboardAsItAppearsAndItsKeyGivesItBack() {
+        state = srv
+        compose.setContent {
+            // Unit tests target an Android (< 9) that hands a cleared focus back to the first that can
+            // take it: this, and not the field. The app targets one that leaves it cleared.
+            Box(Modifier.size(1.dp).focusTarget())
+            Screen()
+        }
+        goTo(srv.copy(searchOpen = true))
+        compose.onNode(hasSetTextAction()).assertIsFocused()
+
+        compose.onNode(hasSetTextAction()).performImeAction()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).assertIsNotFocused()
+    }
+
+    @Test
+    fun aSearchLeftOpenDoesNotBringTheKeyboardWhenTheExplorerComesBack() {
+        show(srv.copy(searchOpen = true, searchQuery = "dir"))
+        compose.onNode(hasSetTextAction()).assertIsNotFocused()
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun theLastResultsEndAboveTheKeyboard() {
+        state = srv.copy(searchOpen = true, searchQuery = "dir")
+        val keyboard = WindowInsetsCompat.Builder().setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, 900)).build()
+        compose.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(keyboard)) { Screen() }
+        }
+        compose.waitForIdle()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(srv.items.lastIndex)
+
+        val last = compose.onNodeWithText("dir70/").fetchSemanticsNode().boundsInRoot
+        val screen = compose.onAllNodes(isRoot())[0].fetchSemanticsNode().boundsInRoot
+        assertTrue("$last above the keyboard in $screen", last.bottom <= screen.bottom - 900)
     }
 
     /**

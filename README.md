@@ -18,6 +18,7 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
 * **Explorador en lista o cuadrícula:**
   * **Lista** por defecto, o cuadrícula de **2 a 6** columnas (desde Ajustes, barra rápida y gesto *pinch-to-zoom*).
   * Múltiples pestañas de sesiones activas, *breadcrumbs* interactivos, filtro rápido, toggle `.dotfiles`, carpetas primero y ordenación por nombre/tamaño/fecha/extensión.
+  * El filtro abre el teclado al aparecer; su tecla de buscar lo guarda y deja la lista filtrada a la vista.
   * Deslizar hacia abajo actualiza la carpeta, también si está vacía o no se pudo abrir. Una carpeta que no se pudo leer lo dice; no se presenta como vacía.
   * Con dos dedos solo cambian las columnas: no se cambia de pantalla, ni se selecciona, ni se actualiza.
 * **Navegación predecible:**

@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -75,6 +77,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -194,6 +197,8 @@ fun BrowserScreen(
             if (state.canBrowse) BrowserDirectoryHero(state = state, onIntent = onIntent)
             PortusAppear(visible = state.canBrowse && state.searchOpen) {
                 InlineSearchBar(
+                    // Coming up, not already there as the explorer comes back on screen.
+                    takesFocus = remember { transition.currentState != EnterExitState.Visible },
                     query = state.searchQuery,
                     onQueryChange = { onIntent(BrowserIntent.UpdateSearchQuery(it)) },
                     onClose = { onIntent(BrowserIntent.ClearSearch) },
@@ -270,6 +275,8 @@ private fun ColumnScope.BrowserFolderBody(state: BrowserState, places: FolderPla
         modifier = Modifier
             .weight(1f)
             .fillMaxWidth()
+            // Searching: the last results end above the keyboard, not behind it.
+            .imePadding()
             .pinchGridColumns(
                 onZoomIn = { onIntent(BrowserIntent.PinchZoomIn) },
                 onZoomOut = { onIntent(BrowserIntent.PinchZoomOut) },
@@ -708,12 +715,16 @@ private fun BrowserPathBreadcrumbs(
 
 @Composable
 private fun InlineSearchBar(
+    takesFocus: Boolean,
     query: String,
     onQueryChange: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
+    val focus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(focus) { if (takesFocus) focus.requestFocus() }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -727,6 +738,9 @@ private fun InlineSearchBar(
             label = null,
             placeholder = "Filtrar en esta carpeta…",
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
+            // The list filters as you type: the key only puts the keyboard away to see it.
+            onKeyboardAction = { focusManager.clearFocus() },
+            focusRequester = focus,
             modifier = Modifier.weight(1f),
         )
         PortusCircleButton(
