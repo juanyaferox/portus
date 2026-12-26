@@ -373,6 +373,10 @@ class FakeSftpSession(
     /** The link died without a word: requests get no reply (they hang until cancelled). */
     var stalled: Boolean = false
 
+    /** Whether a request is still waiting for its reply on a [stalled] link. */
+    var isWaiting: Boolean = false
+        private set
+
     private var alive: Boolean = true
     override val isAlive: Boolean get() = alive
 
@@ -610,7 +614,14 @@ class FakeSftpSession(
     }
 
     override suspend fun realPath(path: RemotePath): DomainResult<RemotePath, SftpError> {
-        if (stalled) awaitCancellation()
+        if (stalled) {
+            isWaiting = true
+            try {
+                awaitCancellation()
+            } finally {
+                isWaiting = false
+            }
+        }
         checkFailure()?.let { return DomainResult.err(it) }
         val node = nodes[path] ?: return DomainResult.err(SftpError.NotFound(path))
         return if (node is RemoteNode.Symlink) {
