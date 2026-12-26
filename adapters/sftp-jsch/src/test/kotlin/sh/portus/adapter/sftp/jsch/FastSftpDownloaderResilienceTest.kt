@@ -39,7 +39,8 @@ class FastSftpDownloaderResilienceTest {
 
     @Test
     fun `A parallel download survives connections dying in the middle of a reply`(): Unit = runBlocking {
-        val data = testBytes(16 * 1024 * 1024)
+        // Enough for the other connections to find work, however late they come.
+        val data = testBytes(32 * 1024 * 1024)
         // A reply this long comes in two packets; the cut falls after the first one.
         TestServer(tempDir, maxReadReply = 261_120).use { server ->
             Files.write(server.root.resolve("file.bin"), data)
