@@ -144,7 +144,7 @@ class ViewerStore(
             ViewerIntent.Download -> download()
             ViewerIntent.Share -> share()
             ViewerIntent.CopyPath -> _state.value.content?.let { content ->
-                copy("Ruta", content.remotePath)
+                copy("Ruta", content.remotePath, done = UiMessage.PathCopied)
             }
             ViewerIntent.CopyContent -> (_state.value.content as? ViewerContentUi.Text)?.let { content ->
                 if (!content.isBinary && rawText.isNotEmpty()) copyContent(content)

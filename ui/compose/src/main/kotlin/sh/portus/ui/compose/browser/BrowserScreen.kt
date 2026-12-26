@@ -1,5 +1,6 @@
 package sh.portus.ui.compose.browser
 
+import androidx.compose.ui.unit.DpSize
 import sh.portus.designsystem.compose.components.PortusMenuDivider
 import sh.portus.designsystem.compose.components.PortusMenuItem
 import sh.portus.designsystem.compose.components.PortusMenu
@@ -10,6 +11,7 @@ import sh.portus.designsystem.compose.components.PortusPullPixels
 import sh.portus.designsystem.compose.components.PortusRunningPixels
 import sh.portus.designsystem.compose.components.PortusScreenSwitch
 import sh.portus.designsystem.compose.components.PortusAppear
+import sh.portus.designsystem.compose.components.PortusSpinner
 import sh.portus.designsystem.compose.components.splitFileExtension
 import sh.portus.designsystem.compose.components.topFadingEdge
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -19,7 +21,6 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
@@ -52,7 +53,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -76,7 +76,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -170,7 +169,6 @@ fun BrowserScreen(
             transfers.pendingShare?.let { pending ->
                 PendingShareBanner(
                     pending = pending,
-                    destinationLabel = null,
                     isBusy = false,
                     onUploadHere = null,
                     onDiscard = { onTransfersIntent(TransfersIntent.DiscardStagedFiles) },
@@ -224,7 +222,6 @@ fun BrowserScreen(
             PortusAppear(value = transfers.pendingShare) { pending ->
                 PendingShareBanner(
                     pending = pending,
-                    destinationLabel = if (state.canBrowse) "${state.activeHostName ?: ""}:${state.currentPath}" else null,
                     isBusy = transfers.isPlanningUpload,
                     onUploadHere = if (state.canBrowse) {
                         {
@@ -253,25 +250,19 @@ fun BrowserScreen(
         }
     }
 
-    state.inspector?.let { inspector ->
-        PortusSheet(onDismissRequest = { onIntent(BrowserIntent.DismissInspector) }) {
-            FileInspectorSheetContent(inspector = inspector, onIntent = onIntent)
-        }
+    PortusSheet(state.inspector, onDismissRequest = { onIntent(BrowserIntent.DismissInspector) }) { inspector ->
+        FileInspectorSheetContent(inspector = inspector, onIntent = onIntent)
     }
 
-    state.hostPicker?.let { hosts ->
-        PortusSheet(onDismissRequest = { onIntent(BrowserIntent.DismissHostPicker) }) {
-            HostPickerContent(hosts = hosts, onIntent = onIntent, onManageHosts = {
-                onIntent(BrowserIntent.DismissHostPicker)
-                onGoToHosts()
-            })
-        }
+    PortusSheet(state.hostPicker, onDismissRequest = { onIntent(BrowserIntent.DismissHostPicker) }) { hosts ->
+        HostPickerContent(hosts = hosts, onIntent = onIntent, onManageHosts = {
+            onIntent(BrowserIntent.DismissHostPicker)
+            onGoToHosts()
+        })
     }
 
-    state.bookmarksSheet?.let { sheet ->
-        PortusSheet(onDismissRequest = { onIntent(BrowserIntent.DismissBookmarks) }) {
-            BookmarksSheetContent(sheet = sheet, onIntent = onIntent)
-        }
+    PortusSheet(state.bookmarksSheet, onDismissRequest = { onIntent(BrowserIntent.DismissBookmarks) }) { sheet ->
+        BookmarksSheetContent(sheet = sheet, onIntent = onIntent)
     }
 
     state.dialog?.let { dialog ->
@@ -432,8 +423,7 @@ private fun BrowserTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .weight(1f)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button) { onIntent(BrowserIntent.OpenHostPicker) }
+                    .portusPressable(CircleShape, onClick = { onIntent(BrowserIntent.OpenHostPicker) })
                     .padding(horizontal = 4.dp, vertical = 8.dp),
             ) {
                 PortusSignalDot(
@@ -481,7 +471,7 @@ private fun BrowserTopBar(
             if (transfers.hasAnyTransfer) {
                 PortusCircleButton(
                     icon = PortusIcons.ArrowUpDown,
-                    contentDescription = "Transferencias",
+                    contentDescription = "Descargas",
                     containerColor = if (transfers.activeCount > 0) colors.accent else colors.surface,
                     contentColor = if (transfers.activeCount > 0) colors.onAccent else colors.textPrimary,
                     onClick = { onTransfersIntent(TransfersIntent.OpenSheet) },
@@ -629,7 +619,12 @@ private fun BrowserDirectoryHero(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onIntent(BrowserIntent.OpenEditPath) }
+                        .portusPressable(
+                            RoundedCornerShape(16.dp),
+                            onClick = { onIntent(BrowserIntent.OpenEditPath) },
+                            pressedScale = 0.98f,
+                            inset = DpSize(10.dp, 0.dp),
+                        )
                         .padding(horizontal = 20.dp, vertical = 2.dp),
                 )
             }
@@ -713,8 +708,7 @@ private fun BrowserPathBreadcrumbs(
                     color = ink,
                     maxLines = 1,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable { onIntent(BrowserIntent.NavigateToPath(seg.fullPath)) }
+                        .portusPressable(RoundedCornerShape(6.dp), onClick = { onIntent(BrowserIntent.NavigateToPath(seg.fullPath)) })
                         .padding(vertical = 2.dp),
                 )
             }
@@ -837,8 +831,7 @@ private fun InstrumentControlStrip(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(role = Role.Button) { sortMenu = true }
+                            .portusPressable(RoundedCornerShape(8.dp), onClick = { sortMenu = true })
                             .padding(vertical = 8.dp),
                     ) {
                         Text(
@@ -877,8 +870,7 @@ private fun InstrumentControlStrip(
                     style = mono.micro,
                     color = if (state.showDotfiles) colors.textPrimary else colors.textMuted,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(role = Role.Button) { onIntent(BrowserIntent.ToggleDotfiles) }
+                        .portusPressable(RoundedCornerShape(8.dp), onClick = { onIntent(BrowserIntent.ToggleDotfiles) })
                         .padding(vertical = 8.dp),
                 )
 
@@ -887,8 +879,7 @@ private fun InstrumentControlStrip(
                     style = mono.micro,
                     color = if (state.gridColumns > 1) colors.accent else colors.textMuted,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(role = Role.Button) { onIntent(BrowserIntent.CycleGridColumns) }
+                        .portusPressable(RoundedCornerShape(8.dp), onClick = { onIntent(BrowserIntent.CycleGridColumns) })
                         .padding(vertical = 8.dp),
                 )
             }
@@ -939,7 +930,7 @@ private fun SubfolderSearchStrip(search: SubfolderSearchUi, count: Int, onStop: 
                 color = colors.accent,
                 modifier = Modifier
                     .fillMaxHeight()
-                    .clickable(role = Role.Button, onClick = onStop)
+                    .portusPressable(RoundedCornerShape(8.dp), onClick = onStop)
                     .padding(horizontal = 8.dp)
                     .wrapContentHeight(),
             )
@@ -965,10 +956,10 @@ private fun SelectionControls(state: BrowserState, onIntent: (BrowserIntent) -> 
             style = mono.micro,
             color = colors.textPrimary,
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(role = Role.Button) {
-                    onIntent(if (allSelected) BrowserIntent.ClearSelection else BrowserIntent.SelectAll)
-                }
+                .portusPressable(
+                    RoundedCornerShape(8.dp),
+                    onClick = { onIntent(if (allSelected) BrowserIntent.ClearSelection else BrowserIntent.SelectAll) },
+                )
                 .padding(vertical = 8.dp),
         )
         Spacer(Modifier.weight(1f))
@@ -981,8 +972,7 @@ private fun SelectionControls(state: BrowserState, onIntent: (BrowserIntent) -> 
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(STRIP_HEIGHT)
-                .clip(CircleShape)
-                .clickable(role = Role.Button) { onIntent(BrowserIntent.ClearSelection) },
+                .portusPressable(CircleShape, onClick = { onIntent(BrowserIntent.ClearSelection) }),
         ) {
             Icon(
                 imageVector = PortusIcons.Close,
@@ -1307,7 +1297,7 @@ internal fun FileInspectorSheetContent(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 if (!inspector.hasFolders) MetaKvTile("TAMAÑO", inspector.sizeFormatted.orEmpty(), Modifier.weight(1f))
-                MetaKvTile("OWNER", inspector.ownerDisplay.orEmpty(), Modifier.weight(1f))
+                MetaKvTile("DUEÑO", inspector.ownerDisplay.orEmpty(), Modifier.weight(1f))
                 MetaKvTile("MODO", inspector.octalDisplay, Modifier.weight(1f))
             }
             inspector.modifiedAtEpochMillis?.let { modified ->
@@ -1526,16 +1516,20 @@ internal fun BookmarksSheetContent(
             text = "Guarda carpetas frecuentes (/etc/nginx, /var/log…) para abrirlas en un toque.",
         )
     } else {
-        LazyColumn(modifier = Modifier.heightIn(max = 420.dp).padding(horizontal = 20.dp)) {
+        LazyColumn(modifier = Modifier.heightIn(max = 420.dp).padding(horizontal = 10.dp)) {
             lazyListItemsIndexed(sheet.bookmarks, key = { _, bookmark -> bookmark.id }) { index, bookmark ->
-                if (index > 0) PortusDottedDivider(color = colors.borderSubtle)
+                if (index > 0) PortusDottedDivider(color = colors.borderSubtle, modifier = Modifier.padding(horizontal = 10.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 56.dp)
-                        .clickable { onIntent(BrowserIntent.OpenBookmark(bookmark.path)) }
-                        .padding(vertical = 8.dp),
+                        .portusPressable(
+                            RoundedCornerShape(16.dp),
+                            onClick = { onIntent(BrowserIntent.OpenBookmark(bookmark.path)) },
+                            pressedScale = 0.98f,
+                        )
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -1551,7 +1545,7 @@ internal fun BookmarksSheetContent(
                     }
                     PortusIconButton(
                         icon = PortusIcons.Trash,
-                        contentDescription = "Eliminar favorito",
+                        contentDescription = "Borrar acceso rápido",
                         onClick = { onIntent(BrowserIntent.RemoveBookmark(bookmark.id)) },
                         tint = colors.textDim,
                         size = 44.dp,
@@ -1646,13 +1640,19 @@ private fun BrowserActionDialog(
         is BrowserDialogUi.DeleteConfirm -> PortusDialog(
             onDismissRequest = dismiss,
             eyebrow = "servidor remoto",
-            title = "¿Eliminar ${countLabel(dialog.paths.size, "elemento", "elementos")}?",
-            confirmLabel = "Eliminar",
+            title = dialog.displayNames.singleOrNull()?.let { "¿Borrar «$it»?" } ?: "¿Borrar ${dialog.paths.size} elementos?",
+            confirmLabel = "Borrar",
             onConfirm = confirm,
             tone = DialogTone.DANGER,
         ) {
-            PortusDialogText("Se borran para siempre del servidor: no van a ninguna papelera.")
-            NameList(dialog.displayNames)
+            PortusDialogText(
+                when {
+                    !dialog.hasFolders -> "No se puede deshacer."
+                    dialog.paths.size == 1 -> "Se borra con todo lo que tiene dentro. No se puede deshacer."
+                    else -> "Las carpetas se borran con todo lo que tienen dentro. No se puede deshacer."
+                },
+            )
+            if (dialog.displayNames.size > 1) NameList(dialog.displayNames)
         }
         is BrowserDialogUi.ConfirmDisconnect -> PortusDialog(
             onDismissRequest = dismiss,
@@ -1664,9 +1664,9 @@ private fun BrowserActionDialog(
         ) {
             PortusDialogText(
                 if (dialog.activeTransfers == 1) {
-                    "Hay 1 transferencia en curso con este servidor. Si cierras la sesión, se cancelará."
+                    "Hay 1 descarga o subida en curso con este servidor. Si cierras la sesión, se cancelará."
                 } else {
-                    "Hay ${dialog.activeTransfers} transferencias en curso con este servidor. " +
+                    "Hay ${dialog.activeTransfers} descargas o subidas en curso con este servidor. " +
                         "Si cierras la sesión, se cancelarán."
                 },
             )
@@ -1812,7 +1812,7 @@ private fun SessionOfflineState(
     ) {
         when (link) {
             SessionLinkUi.Connecting -> {
-                CircularProgressIndicator(color = colors.accent, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
+                PortusSpinner()
                 Spacer(Modifier.height(16.dp))
                 PortusMicroLabel(text = "conectando con $hostName")
             }

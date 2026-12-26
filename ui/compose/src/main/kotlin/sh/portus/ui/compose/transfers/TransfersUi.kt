@@ -3,7 +3,6 @@ package sh.portus.ui.compose.transfers
 import androidx.compose.ui.text.TextStyle
 import sh.portus.designsystem.compose.components.PortusFileName
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,7 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -37,10 +35,10 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import sh.portus.designsystem.compose.components.DialogTone
-import sh.portus.designsystem.compose.components.PortusActionBanner
 import sh.portus.designsystem.compose.components.PortusDialog
 import sh.portus.designsystem.compose.components.PortusDialogText
 import sh.portus.designsystem.compose.components.PortusEmptyReadout
+import sh.portus.designsystem.compose.components.PortusIconButton
 import sh.portus.designsystem.compose.components.PortusSheetHeader
 import sh.portus.designsystem.compose.components.PortusWordButton
 import sh.portus.designsystem.compose.components.portusPressable
@@ -83,9 +81,9 @@ fun TransferStrip(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
+            .portusPressable(RoundedCornerShape(18.dp), onClick = onOpen, pressedScale = 0.98f)
             .clip(RoundedCornerShape(18.dp))
-            .background(colors.surface)
-            .clickable(role = Role.Button, onClick = onOpen),
+            .background(colors.surface),
     ) {
         PortusProgressBar(
             progress = state.summaryProgress.takeUnless { state.isWaitingForNetwork },
@@ -181,7 +179,7 @@ fun TransfersSheetContent(
             eyebrow = "descargas y subidas",
             title = state.heroTitle ?: "Descargas",
             onClose = onClose,
-            closeDescription = "Cerrar transferencias",
+            closeDescription = "Cerrar descargas",
         )
 
         LazyColumn(
@@ -236,7 +234,7 @@ fun TransfersSheetContent(
             if (state.items.isEmpty()) {
                 item(key = "empty") {
                     PortusEmptyReadout(
-                        label = "sin transferencias",
+                        label = "sin descargas",
                         text = "Las descargas, subidas y vistas previas aparecerán aquí y seguirán al terminar, hasta que las limpies.",
                     )
                 }
@@ -552,8 +550,7 @@ private fun RowAction(icon: ImageVector, description: String, tint: Color, onCli
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(36.dp)
-            .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick),
+            .portusPressable(CircleShape, onClick = onClick),
     ) {
         Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(16.dp))
     }
@@ -644,30 +641,58 @@ private fun ConflictOption(title: String, subtitle: String, tint: Color, onClick
     }
 }
 
-/** Banner for files shared from another app, waiting for a destination folder. */
+/**
+ * Files shared from another app, waiting for a folder: how many and how big, then the first name
+ * (cut in the middle, so its extension shows) beside the one thing to do. Without a folder open
+ * ([onUploadHere] null) the second line says what is missing.
+ */
 @Composable
 fun PendingShareBanner(
     pending: PendingShareUi,
-    destinationLabel: String?,
     isBusy: Boolean,
     onUploadHere: (() -> Unit)?,
     onDiscard: () -> Unit,
 ) {
-    val names = pending.fileNames.take(2).joinToString(", ") + if (pending.count > 2) " +${pending.count - 2}" else ""
-    val shared = countLabel(pending.count, "archivo compartido", "archivos compartidos")
-    val text = if (destinationLabel != null) {
-        "$shared · ${pending.totalSizeLabel} → $destinationLabel\n$names"
-    } else {
-        "$shared · ${pending.totalSizeLabel}. Conéctate y abre la carpeta destino.\n$names"
-    }
-    PortusActionBanner(text = text, leading = PortusIcons.Upload) {
-        PortusWordButton(label = "Descartar", onClick = onDiscard)
-        if (onUploadHere != null) {
-            PortusMiniPill(
-                label = if (isBusy) "Comprobando…" else "Subir aquí",
-                active = true,
-                onClick = { if (!isBusy) onUploadHere() },
+    val colors = PortusThemeTokens.colors
+    val names = pending.fileNames.firstOrNull().orEmpty() + if (pending.count > 1) " y ${pending.count - 1} más" else ""
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .background(colors.surface, RoundedCornerShape(24.dp))
+            .padding(start = 16.dp, end = 4.dp, top = 2.dp, bottom = 14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "${countLabel(pending.count, "archivo compartido", "archivos compartidos")} · ${pending.totalSizeLabel}",
+                fontFamily = InstrumentSansFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 15.sp,
+                color = colors.textPrimary,
+                modifier = Modifier.weight(1f),
             )
+            PortusIconButton(PortusIcons.Close, "Descartar los archivos compartidos", onDiscard, size = 48.dp, iconSize = 16.dp)
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(end = 12.dp),
+        ) {
+            Text(
+                text = if (onUploadHere != null) names else "Abre antes la carpeta de destino.",
+                style = PortusThemeTokens.mono.meta,
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.MiddleEllipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (onUploadHere != null) {
+                PortusMiniPill(
+                    label = if (isBusy) "Comprobando…" else "Subir aquí",
+                    active = true,
+                    onClick = { if (!isBusy) onUploadHere() },
+                )
+            }
         }
     }
 }

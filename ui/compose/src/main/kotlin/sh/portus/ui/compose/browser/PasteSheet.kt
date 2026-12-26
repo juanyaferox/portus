@@ -105,8 +105,7 @@ internal fun PasteSheetContent(
  */
 @Composable
 internal fun BrowserPasteSheet(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
-    val sheet = state.pasteSheet ?: return
-    PortusSheet(onDismissRequest = { onIntent(BrowserIntent.DismissPasteSheet) }) {
+    PortusSheet(state.pasteSheet, onDismissRequest = { onIntent(BrowserIntent.DismissPasteSheet) }) { sheet ->
         PasteSheetContent(
             sheet = sheet,
             onPaste = { onIntent(BrowserIntent.PasteClipboard) },

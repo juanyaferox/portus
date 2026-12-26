@@ -136,7 +136,7 @@ fun formatRelativeLastConnected(epochMillis: Long?, nowMillis: Long = System.cur
 
 fun ValidationReason.toSpanishText(): String = when (this) {
     ValidationReason.EMPTY_NAME -> "Escribe un nombre para identificar el servidor"
-    ValidationReason.EMPTY_HOST -> "Introduce la IP o hostname del servidor (VPN)"
+    ValidationReason.EMPTY_HOST -> "Escribe la dirección del servidor"
     ValidationReason.INVALID_PORT -> "El puerto debe estar entre 1 y 65535"
     ValidationReason.EMPTY_USERNAME -> "Introduce el usuario Linux"
     ValidationReason.MISSING_PASSWORD -> "Introduce la contraseña del usuario Linux"
@@ -211,17 +211,17 @@ fun UiMessage.toSpanishText(): String = when (this) {
     is UiMessage.HostSaved -> "Servidor «$name» guardado"
     is UiMessage.FileCreated -> "Archivo «$name» creado"
     is UiMessage.FileSaved -> "«$fileName» guardado"
-    is UiMessage.HostDeleted -> "Servidor «$name» eliminado"
-    is UiMessage.BookmarkAdded -> "Favorito «$label» guardado"
-    is UiMessage.BookmarkRemoved -> "Favorito «$label» eliminado"
+    is UiMessage.HostDeleted -> "Servidor «$name» borrado"
+    is UiMessage.BookmarkAdded -> "Acceso rápido «$label» guardado"
+    is UiMessage.BookmarkRemoved -> "Acceso rápido «$label» borrado"
     is UiMessage.Disconnected -> "Desconectado de $hostName"
     is UiMessage.ConnectionLost -> "Se perdió la conexión con $hostName"
-    is UiMessage.ServerCopyNeedsConnection -> "Conéctate a $hostName para comprobar que deja copiar en el servidor"
+    is UiMessage.ServerCopyNeedsConnection -> "Conéctate ${if (hostName.isBlank()) "al servidor" else "a $hostName"} para comprobar que deja copiar en el servidor"
     is UiMessage.ServerCopyNotAllowed -> "$hostName no deja usar cp: las copias seguirán pasando por el móvil"
     is UiMessage.ServerCopyTurnedOff -> "$hostName no pudo copiar con cp: se copió por el móvil y se desactivó «Copiar en el servidor»"
     is UiMessage.FolderCreated -> "Carpeta «$name» creada"
     is UiMessage.Renamed -> "Renombrado: $oldName → $newName"
-    is UiMessage.Deleted -> countLabel(count, "elemento eliminado", "elementos eliminados")
+    is UiMessage.Deleted -> countLabel(count, "elemento borrado", "elementos borrados")
     is UiMessage.ChmodApplied -> {
         val mode = if (directoryOctal != null) "$octal (carpetas $directoryOctal)" else octal
         "chmod $mode aplicado a ${countLabel(count, "elemento", "elementos")}"
@@ -270,6 +270,7 @@ fun UiMessage.toSpanishText(): String = when (this) {
     is UiMessage.CopiedToClipboard -> "$what copiado al portapapeles"
     is UiMessage.CopiedPartly -> "Copiado solo el ${if (isEnd) "final" else "principio"}: no cabe entero"
     UiMessage.CopyRefused -> "No se pudo copiar"
+    UiMessage.PathCopied -> "Ruta copiada"
     UiMessage.NothingSelectedToUpload -> "No hay archivos que subir"
     UiMessage.DeviceAuthUnavailable -> "Configura una huella, rostro o PIN en el dispositivo para usar el bloqueo"
     is UiMessage.ValidationError -> reason.toSpanishText()

@@ -40,7 +40,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,6 +52,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import sh.portus.designsystem.compose.components.PortusSpinner
 import sh.portus.designsystem.compose.components.PortusTextField
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -361,7 +361,7 @@ private fun TextViewerBody(
 
     when {
         content.isLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = colors.accent)
+            PortusSpinner()
         }
         content.error != null -> CenteredMessage(
             title = "No se pudo abrir el archivo",
@@ -661,7 +661,7 @@ private fun MediaPage(
                         modifier = Modifier.width(240.dp),
                     )
                 } else {
-                    CircularProgressIndicator(color = colors.accent)
+                    PortusSpinner()
                 }
                 content.progressLabel?.let {
                     Spacer(Modifier.height(12.dp))
@@ -686,7 +686,7 @@ private fun ZoomableLocalImage(path: String, thumbnail: ImageBitmap?, onZoomed: 
     val image by rememberViewerImage(path)
 
     when (val state = image) {
-        LocalImageState.Loading -> if (thumbnail != null) PhotoThumbnail(thumbnail) else CircularProgressIndicator(color = colors.accent)
+        LocalImageState.Loading -> if (thumbnail != null) PhotoThumbnail(thumbnail) else PortusSpinner()
         LocalImageState.Failed -> CenteredMessage(
             title = "Formato no compatible",
             detail = "Android no puede mostrar esta imagen. Prueba «Abrir con otra app».",

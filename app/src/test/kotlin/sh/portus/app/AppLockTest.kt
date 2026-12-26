@@ -317,12 +317,12 @@ class AppLockTest {
 
         answer(AuthResult.Success)
         compose.onNodeWithText("Borrar").performClick()
-        compose.onNodeWithText("¿Eliminar «casa»?").assertExists()
+        compose.onNodeWithText("¿Borrar «casa»?").assertExists()
 
         leaveAndReturn()
         assertWindows(1)
         answer(AuthResult.Success)
-        compose.onNodeWithText("¿Eliminar «casa»?").assertExists()
+        compose.onNodeWithText("¿Borrar «casa»?").assertExists()
     }
 
     @Test

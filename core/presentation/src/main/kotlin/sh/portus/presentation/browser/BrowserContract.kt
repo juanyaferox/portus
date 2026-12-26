@@ -251,7 +251,12 @@ sealed interface BrowserDialogUi {
     ) : Naming {
         override fun with(isSending: Boolean, error: UiMessage?) = copy(isSending = isSending, error = error)
     }
-    data class DeleteConfirm(val paths: List<String>, val displayNames: List<String>) : BrowserDialogUi
+    data class DeleteConfirm(
+        val paths: List<String>,
+        val displayNames: List<String>,
+        /** Some of them are folders, which go with everything inside. */
+        val hasFolders: Boolean = false,
+    ) : BrowserDialogUi
     data class EditPath(val rawPath: String) : BrowserDialogUi
     data class AddBookmark(val path: String, val label: String) : BrowserDialogUi
 

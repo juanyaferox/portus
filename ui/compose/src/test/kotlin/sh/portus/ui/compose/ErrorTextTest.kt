@@ -62,4 +62,10 @@ class ErrorTextTest {
         assertEquals("2 de 3 elementos copiados a /srv; 1 falló", text(done = 2, failed = 1))
         assertEquals("Carpeta «fotos» copiada a /srv: 12 archivos", text(done = 12, name = "fotos", isFolder = true))
     }
+
+    @Test
+    fun aServerWithNoNameYetReadsNaturally() {
+        val text = UiMessage.ServerCopyNeedsConnection("").toSpanishText()
+        assertTrue(text, text.startsWith("Conéctate al servidor para"))
+    }
 }

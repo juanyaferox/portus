@@ -376,10 +376,11 @@ class BrowserStore(
             is BrowserIntent.OpenDeleteConfirm -> {
                 if (intent.paths.isEmpty()) return
                 val names = intent.paths.map { p -> RemotePath.of(p).name }
+                val hasFolders = shownNodes.any { it is RemoteNode.Directory && it.path.value in intent.paths }
                 _state.update {
                     it.copy(
                         inspector = null,
-                        dialog = BrowserDialogUi.DeleteConfirm(intent.paths, names),
+                        dialog = BrowserDialogUi.DeleteConfirm(intent.paths, names, hasFolders),
                     )
                 }
             }
@@ -394,7 +395,7 @@ class BrowserStore(
             BrowserIntent.MeasureInspected -> measureInspected()
             is BrowserIntent.CopyPath -> scope.launch {
                 _effects.emit(BrowserEffect.CopyToClipboard("Ruta", intent.path))
-                _effects.emit(BrowserEffect.ShowMessage(UiMessage.CopiedToClipboard("Ruta")))
+                _effects.emit(BrowserEffect.ShowMessage(UiMessage.PathCopied))
             }
 
             is BrowserIntent.StageClipboard -> stageClipboard(intent.paths, intent.mode)

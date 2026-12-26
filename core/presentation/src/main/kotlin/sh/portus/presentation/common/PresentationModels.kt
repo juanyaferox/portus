@@ -190,6 +190,7 @@ sealed interface UiMessage {
     data class NoViewerApp(val fileName: String) : UiMessage
     data class LocalFileMissing(val fileName: String) : UiMessage
     data class CopiedToClipboard(val what: String) : UiMessage
+    data object PathCopied : UiMessage
 
     /**
      * [change] was refused: a transfer is using [name], and [others] more of the items it was for.
