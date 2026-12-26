@@ -8,6 +8,7 @@ import org.apache.sshd.server.channel.ChannelSession
 import org.apache.sshd.server.command.Command
 import org.apache.sshd.server.command.CommandFactory
 import org.apache.sshd.server.keyprovider.SimpleGeneratorHostKeyProvider
+import org.apache.sshd.server.subsystem.SubsystemFactory
 import org.apache.sshd.sftp.server.SftpSubsystemFactory
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -33,6 +34,38 @@ import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
+
+/** A session with a server on the real file system, which runs [commands] and serves [sftp]. */
+internal suspend fun withSession(
+    tempDir: Path,
+    commands: CommandFactory?,
+    sftp: SubsystemFactory = SftpSubsystemFactory.Builder().build(),
+    block: suspend (SftpSession) -> Unit,
+) {
+    val sshd = SshServer.setUpDefaultServer().apply {
+        host = "127.0.0.1"
+        port = 0
+        keyPairProvider = SimpleGeneratorHostKeyProvider(tempDir.resolve("hostkey.ser"))
+        setPasswordAuthenticator { username, password, _ -> username == "ferox" && password == "pw" }
+        subsystemFactories = listOf(sftp)
+        commandFactory = commands
+    }
+    sshd.start()
+    try {
+        val session = (JschSftpEngine().connect(
+            target = ConnectionTarget(HostId("real-files"), HostAddress("127.0.0.1", sshd.port), "ferox"),
+            credentials = ResolvedCredentials.Password("pw"),
+            hostKeyVerifier = HostKeyVerifier { _, _, _ -> HostKeyVerificationResult.Trusted },
+        ) as DomainResult.Success).value
+        try {
+            block(session)
+        } finally {
+            session.close()
+        }
+    } finally {
+        sshd.stop(true)
+    }
+}
 
 /**
  * «Copiar en el servidor» against real SSH servers: one that runs commands like OpenSSH does, one that
@@ -78,32 +111,6 @@ class JschServerCopyTest {
             }
         }
         override fun destroy(channel: ChannelSession) = Unit
-    }
-
-    private suspend fun withSession(tempDir: Path, commands: CommandFactory?, block: suspend (SftpSession) -> Unit) {
-        val sshd = SshServer.setUpDefaultServer().apply {
-            host = "127.0.0.1"
-            port = 0
-            keyPairProvider = SimpleGeneratorHostKeyProvider(tempDir.resolve("hostkey.ser"))
-            setPasswordAuthenticator { username, password, _ -> username == "ferox" && password == "pw" }
-            subsystemFactories = listOf(SftpSubsystemFactory.Builder().build())
-            commandFactory = commands
-        }
-        sshd.start()
-        try {
-            val session = (JschSftpEngine().connect(
-                target = ConnectionTarget(HostId("cp-test"), HostAddress("127.0.0.1", sshd.port), "ferox"),
-                credentials = ResolvedCredentials.Password("pw"),
-                hostKeyVerifier = HostKeyVerifier { _, _, _ -> HostKeyVerificationResult.Trusted },
-            ) as DomainResult.Success).value
-            try {
-                block(session)
-            } finally {
-                session.close()
-            }
-        } finally {
-            sshd.stop(true)
-        }
     }
 
     private fun Path.remote() = RemotePath.of(toAbsolutePath().toString())

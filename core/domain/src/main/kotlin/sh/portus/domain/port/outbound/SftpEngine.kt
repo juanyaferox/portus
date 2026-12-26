@@ -56,6 +56,12 @@ interface SftpBrowserOps {
     suspend fun delete(path: RemotePath, recursive: Boolean = true): DomainResult<Unit, SftpError>
     suspend fun chmod(path: RemotePath, permissions: PosixPermissions): DomainResult<Unit, SftpError>
     suspend fun copy(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError>
+
+    /** Whether the server lets the file at [path] be written: opens it to write and closes it, untouched. */
+    suspend fun checkWritable(path: RemotePath): DomainResult<Unit, SftpError>
+
+    /** Gives [to] the owner and the group of [from], each one only if the server lets: most users may not. */
+    suspend fun copyOwnership(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError>
 }
 
 /**

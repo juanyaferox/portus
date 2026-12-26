@@ -92,6 +92,9 @@ private fun FailureReason.toErrorKind(): ErrorKind = when (this) {
     FailureReason.LOCAL_FILE_UNREADABLE -> ErrorKind.LOCAL_FILE_UNREADABLE
     FailureReason.LOCAL_SAVE_FAILED -> ErrorKind.LOCAL_SAVE_FAILED
     FailureReason.LOCAL_STORAGE_FULL -> ErrorKind.LOCAL_STORAGE_FULL
+    FailureReason.REMOTE_STORAGE_FULL -> ErrorKind.REMOTE_STORAGE_FULL
+    FailureReason.CHARACTER_NOT_IN_ENCODING -> ErrorKind.CHARACTER_NOT_IN_ENCODING
+    FailureReason.FOLDER_NOT_WRITABLE -> ErrorKind.FOLDER_NOT_WRITABLE
     FailureReason.REMOTE_FILE_CHANGED -> ErrorKind.REMOTE_FILE_CHANGED
     FailureReason.NOT_RESUMABLE -> ErrorKind.NOT_RESUMABLE
     FailureReason.NOT_SUPPORTED -> ErrorKind.NOT_SUPPORTED

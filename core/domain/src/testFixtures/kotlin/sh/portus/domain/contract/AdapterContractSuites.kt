@@ -1,5 +1,6 @@
 package sh.portus.domain.contract
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import sh.portus.domain.model.AccentColor
 import sh.portus.domain.model.AuthMethod
@@ -9,6 +10,7 @@ import sh.portus.domain.model.CellDensity
 import sh.portus.domain.model.ConcurrentTransfers
 import sh.portus.domain.model.ConnectionTarget
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.GridColumns
 import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostId
@@ -19,9 +21,12 @@ import sh.portus.domain.model.LastSession
 import sh.portus.domain.model.LastSessionState
 import sh.portus.domain.model.LockGracePeriod
 import sh.portus.domain.model.PosixPermissions
+import sh.portus.domain.model.PreviewWindow
+import sh.portus.domain.model.RemoteFileVersion
 import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.ResolvedCredentials
+import sh.portus.domain.model.SaveTextResult
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.SortDirection
 import sh.portus.domain.model.SortField
@@ -40,6 +45,9 @@ import sh.portus.domain.port.outbound.SecretVault
 import sh.portus.domain.port.outbound.SftpEngine
 import sh.portus.domain.port.outbound.SftpSession
 import sh.portus.domain.port.outbound.UploadSource
+import sh.portus.domain.service.EditRemoteTextService
+import sh.portus.domain.service.PreviewRemoteFileService
+import sh.portus.domain.service.SessionCoordinator
 
 private fun contractCheck(condition: Boolean, message: () -> String) {
     if (!condition) throw AssertionError(message())
@@ -389,5 +397,95 @@ object SftpTransferOpsContractSuite {
         override fun writeAt(fileOffset: Long, data: ByteArray, dataOffset: Int, length: Int) {
             System.arraycopy(data, dataOffset, bytes, fileOffset.toInt(), length)
         }
+    }
+}
+
+/**
+ * TCK for editing a text file on a server, seen through [SftpSession] in what ends up on it: servers with
+ * and without posix-rename, and that follow links in `realpath` or not, must leave the same.
+ */
+object EditRemoteTextContractSuite {
+    suspend fun verifyAll(
+        session: SftpSession,
+        writableRoot: RemotePath,
+        makeLink: (link: RemotePath, target: String) -> Unit,
+    ) {
+        val hostId = HostId("tck-edit")
+        val hosts = FakeHostRepository()
+        hosts.upsert(HostProfile(hostId, "tck", HostAddress("192.0.2.10"), "ferox", AuthMethod.Password("secret-1")))
+        val coordinator = SessionCoordinator(
+            sftpEngine = object : SftpEngine {
+                override suspend fun connect(
+                    target: ConnectionTarget,
+                    credentials: ResolvedCredentials,
+                    hostKeyVerifier: HostKeyVerifier,
+                ) = DomainResult.ok(session)
+            },
+            hostRepository = hosts,
+            knownHostRepository = FakeKnownHostRepository(),
+            secretVault = FakeSecretVault().apply { store("secret-1", "pw") },
+            clock = FakeClock(),
+            dispatchers = TestDispatcherProvider(Dispatchers.Unconfined),
+            lastSessionStore = FakeLastSessionStore(),
+        )
+        val preview = PreviewRemoteFileService(coordinator)
+        val edit = EditRemoteTextService(coordinator)
+        val ops = session.transferOps!!
+        val folder = writableRoot.resolve("tck-edit")
+        val config = folder.resolve("app.conf")
+        val alias = folder.resolve("alias.conf")
+
+        suspend fun write(text: String) {
+            contractCheck(ops.uploadFrom(config, ByteArrayUploadSource(text.toByteArray())).isSuccess) { "Could not write $config" }
+        }
+        suspend fun check(expected: String, whenever: String) {
+            val bytes = ops.readRange(config, 0L, 1_000).getOrNull() ?: ByteArray(0)
+            contractCheck(bytes.decodeToString() == expected) { "$whenever: expected «$expected», got «${bytes.decodeToString()}»" }
+            val names = session.listDirectory(folder).getOrNull().orEmpty().map { it.name }.toSet()
+            contractCheck(names == setOf("app.conf", "alias.conf")) { "$whenever: the folder has $names" }
+        }
+
+        contractCheck(session.mkdir(folder).isSuccess) { "Could not make $folder" }
+        val windowsFile = "\uFEFFport=80\r\nname=año"
+        val mode = PosixPermissions.fromOctal("640")!!
+        write(windowsFile)
+        session.chmod(config, mode)
+        makeLink(alias, "app.conf")
+        val written = session.stat(config).getOrNull()
+
+        val read = preview.loadText(hostId, alias, PreviewWindow.HEAD).getOrNull()
+        val opened = read?.editable ?: throw AssertionError("A small text file behind a link must be editable: $read")
+        contractCheck(edit.checkWritable(hostId, alias).isSuccess) { "The file and its folder are ours" }
+        contractCheck(session.stat(config).getOrNull() == written) { "Asking must not touch the file" }
+        check(windowsFile, "Asking whether it can be written")
+
+        val saved = edit.saveText(hostId, alias, "port=443\nname=año", opened)
+        contractCheck(saved == DomainResult.ok(SaveTextResult.Saved)) { "Expected Saved, got $saved" }
+        check("\uFEFFport=443\r\nname=año", "Saving")
+        contractCheck(session.stat(config).getOrNull()?.permissions == mode) { "Saving must keep the permissions" }
+        contractCheck(session.stat(alias).getOrNull() is RemoteNode.Symlink) { "Saving must keep the link" }
+
+        write("port=8080 # someone else")
+        val late = edit.saveText(hostId, alias, "port=1", opened)
+        val theirs = session.stat(config).getOrNull()!!
+        val conflict = SaveTextResult.Conflict(RemoteFileVersion(theirs.sizeBytes, theirs.modifiedAtEpochMillis))
+        contractCheck(late == DomainResult.ok(conflict)) { "Expected $conflict, got $late" }
+        check("port=8080 # someone else", "Finding a conflict")
+        val replaced = edit.saveText(hostId, alias, "port=1", opened, replace = true)
+        contractCheck(replaced == DomainResult.ok(SaveTextResult.Saved)) { "Told to replace, got $replaced" }
+        check("\uFEFFport=1", "Replacing")
+
+        session.chmod(config, PosixPermissions.fromOctal("440")!!)
+        val readOnlyFile = edit.checkWritable(hostId, alias)
+        contractCheck(readOnlyFile.errorOrNull() is SftpError.PermissionDenied) { "A read-only file must be refused, got $readOnlyFile" }
+        session.chmod(config, mode)
+
+        session.chmod(folder, PosixPermissions.fromOctal("555")!!)
+        val closedFolder = DomainResult.err(SftpError.Failed(FailureReason.FOLDER_NOT_WRITABLE, "tck-edit"))
+        val asked = edit.checkWritable(hostId, alias)
+        val refused = edit.saveText(hostId, alias, "port=2", opened, replace = true)
+        session.chmod(folder, PosixPermissions.DEFAULT_DIRECTORY)
+        contractCheck(asked == closedFolder && refused == closedFolder) { "A folder that takes no files: asked $asked, saved $refused" }
+        check("\uFEFFport=1", "Failing to save")
     }
 }

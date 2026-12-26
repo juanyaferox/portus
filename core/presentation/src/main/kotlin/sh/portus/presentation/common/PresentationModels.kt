@@ -82,6 +82,9 @@ enum class ErrorKind {
     LOCAL_FILE_UNREADABLE,
     LOCAL_SAVE_FAILED,
     LOCAL_STORAGE_FULL,
+    REMOTE_STORAGE_FULL,
+    CHARACTER_NOT_IN_ENCODING,
+    FOLDER_NOT_WRITABLE,
     REMOTE_FILE_CHANGED,
     NOT_RESUMABLE,
     NOT_SUPPORTED,
@@ -106,6 +109,7 @@ sealed interface UiMessage {
     data class ChmodApplied(val count: Int, val octal: String) : UiMessage
     data class Copied(val count: Int) : UiMessage
     data class FileCreated(val name: String) : UiMessage
+    data class FileSaved(val fileName: String) : UiMessage
 
     /** «Copiar en el servidor» can only be checked with an open session to [hostName]. */
     data class ServerCopyNeedsConnection(val hostName: String) : UiMessage

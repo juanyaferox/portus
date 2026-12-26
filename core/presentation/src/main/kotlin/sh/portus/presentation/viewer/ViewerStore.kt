@@ -13,14 +13,17 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.EditableText
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.PreviewClassifier
 import sh.portus.domain.model.PreviewWindow
 import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.SaveTextResult
 import sh.portus.domain.model.TextLanguage
 import sh.portus.domain.model.TextPreview
 import sh.portus.domain.model.TransferId
 import sh.portus.domain.model.TransferState
+import sh.portus.domain.port.inbound.EditRemoteTextUseCase
 import sh.portus.domain.port.inbound.PreviewRemoteFileUseCase
 import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
 import sh.portus.domain.port.outbound.DispatcherProvider
@@ -40,9 +43,12 @@ fun interface ViewerStoreFactory {
  * - Text: streamed by byte range (head or tail), searchable, wrap/line-number/zoom toggles.
  * - Image / PDF: cached through the transfer queue with live progress, then shown in-app (zoomable
  *   image or PDF pages rendered by the UI).
+ *
+ * A whole text file can also be edited: its draft stays here until it is saved or discarded.
  */
 class ViewerStore(
     private val preview: PreviewRemoteFileUseCase,
+    private val editText: EditRemoteTextUseCase,
     private val transfers: TransferRemoteFileUseCase,
     private val dispatchers: DispatcherProvider,
     private val scope: CoroutineScope,
@@ -62,6 +68,9 @@ class ViewerStore(
     private var mediaTransferId: TransferId? = null
     private var externalOpenId: TransferId? = null
     private var rawText: String = ""
+
+    /** How [rawText] is written, to save it the same way; null when it cannot be edited. */
+    private var editable: EditableText? = null
 
     init {
         scope.launch {
@@ -108,6 +117,13 @@ class ViewerStore(
                 null -> Unit
             }
 
+            is ViewerIntent.Edit -> openEditor(intent.fromLine)
+            is ViewerIntent.UpdateDraft -> updateEditor { copy(draft = intent.text, cursor = intent.cursor) }
+            is ViewerIntent.SaveDraft -> saveDraft(intent.replace)
+            ViewerIntent.DiscardDraft -> updateText { copy(editor = editor?.takeIf { it.isSaving }) }
+            ViewerIntent.LeaveEditor -> leaveEditor()
+            ViewerIntent.KeepEditing -> updateEditor { copy(prompt = null) }
+
             ViewerIntent.OpenExternally -> openExternally()
             ViewerIntent.Download -> download()
             ViewerIntent.Share -> share()
@@ -138,13 +154,15 @@ class ViewerStore(
 
     private fun loadText(content: ViewerContentUi.Text, window: ViewerWindow) {
         loadJob?.cancel()
-        updateText { copy(isLoading = true, error = null, window = window) }
-        loadJob = scope.launch {
-            val domainWindow = if (window == ViewerWindow.TAIL) PreviewWindow.TAIL else PreviewWindow.HEAD
-            when (val res = preview.loadText(HostId(content.hostId), RemotePath.of(content.remotePath), domainWindow)) {
-                is DomainResult.Failure -> updateText { copy(isLoading = false, error = res.error.toUiMessage()) }
-                is DomainResult.Success -> applyPreview(res.value, previousWindow = content.window)
-            }
+        updateText { copy(isLoading = true, error = null, window = window, isOpeningEditor = false) }
+        loadJob = scope.launch { readText(content, window) }
+    }
+
+    private suspend fun readText(content: ViewerContentUi.Text, window: ViewerWindow) {
+        val domainWindow = if (window == ViewerWindow.TAIL) PreviewWindow.TAIL else PreviewWindow.HEAD
+        when (val res = preview.loadText(HostId(content.hostId), RemotePath.of(content.remotePath), domainWindow)) {
+            is DomainResult.Failure -> updateText { copy(isLoading = false, error = res.error.toUiMessage(), canEdit = false) }
+            is DomainResult.Success -> applyPreview(res.value, previousWindow = content.window)
         }
     }
 
@@ -153,6 +171,7 @@ class ViewerStore(
         val before = _state.value.content as? ViewerContentUi.Text ?: return
         searchJob?.cancel()
         rawText = if (preview.isBinary) "" else preview.text
+        editable = preview.editable
         val window = if (preview.window == PreviewWindow.TAIL) ViewerWindow.TAIL else ViewerWindow.HEAD
         // The end of a file opens at its last line and its beginning at the first; reloading stays in place.
         val landing = when {
@@ -181,6 +200,7 @@ class ViewerStore(
                 matches = emptyList(),
                 currentMatch = -1,
                 error = null,
+                canEdit = preview.editable != null,
             )
         }
         if (landing != null) _effects.emit(ViewerEffect.ScrollToLine(landing))
@@ -209,6 +229,68 @@ class ViewerStore(
         updateText { copy(currentMatch = next) }
         scope.launch { _effects.emit(ViewerEffect.ScrollToLine(text.matches[next].line, text.matches[next].start)) }
     }
+
+    // ------------------------------------------------------------------------------------- editing
+
+    private fun openEditor(fromLine: Int) {
+        val content = _state.value.content as? ViewerContentUi.Text ?: return
+        if (!content.canEdit || content.isLoading || content.isOpeningEditor || content.editor != null) return
+        updateText { copy(isOpeningEditor = true) }
+        loadJob = scope.launch {
+            // Asked before writing anything: a refusal after it would be for nothing.
+            val writable = editText.checkWritable(HostId(content.hostId), RemotePath.of(content.remotePath))
+            updateText { copy(isOpeningEditor = false) }
+            when (writable) {
+                is DomainResult.Failure -> _effects.emit(ViewerEffect.ShowMessage(writable.error.toUiMessage()))
+                is DomainResult.Success -> {
+                    if (content.searchOpen) dispatch(ViewerIntent.ToggleSearch)
+                    updateText { copy(editor = TextEditorUi(original = rawText, cursor = startOf(content.lines, fromLine))) }
+                }
+            }
+        }
+    }
+
+    /** Where the display line [index] starts in [rawText]; the pieces of a long line, where the whole line does. */
+    private fun startOf(lines: List<TextLineUi>, index: Int): Int {
+        val number = lines.take(index + 1).lastOrNull { it.number != null }?.number ?: 1
+        var start = 0
+        repeat(number - 1) { start = rawText.indexOf('\n', start) + 1 }
+        return start
+    }
+
+    private fun saveDraft(replace: Boolean) {
+        val content = _state.value.content as? ViewerContentUi.Text ?: return
+        val editor = content.editor?.takeIf { it.hasChanges && !it.isSaving } ?: return
+        val opened = editable ?: return
+        updateEditor { copy(isSaving = true, saveError = null, prompt = null) }
+        loadJob = scope.launch {
+            val saved = editText.saveText(HostId(content.hostId), RemotePath.of(content.remotePath), editor.draft, opened, replace)
+            when (val result = saved.getOrNull()) {
+                null -> updateEditor { copy(isSaving = false, saveError = saved.errorOrNull()?.toUiMessage()) }
+                is SaveTextResult.Conflict -> updateEditor {
+                    val current = result.current
+                    val conflict = EditorPromptUi.RemoteConflict(ByteSizeFormatter.format(current.sizeBytes), current.modifiedAtEpochMillis)
+                    copy(isSaving = false, prompt = conflict)
+                }
+                SaveTextResult.Saved -> {
+                    _effects.emit(ViewerEffect.FileSaved(content.fileName))
+                    // Read again, not taken from the draft: the next edit starts from what the server has.
+                    readText(content, content.window)
+                    updateText { copy(editor = null) }
+                }
+            }
+        }
+    }
+
+    private fun leaveEditor() = updateText {
+        when {
+            editor == null || editor.isSaving -> this
+            editor.hasChanges -> copy(editor = editor.copy(prompt = EditorPromptUi.UnsavedChanges))
+            else -> copy(editor = null)
+        }
+    }
+
+    private fun updateEditor(block: TextEditorUi.() -> TextEditorUi) = updateText { copy(editor = editor?.block()) }
 
     // ------------------------------------------------------------------------------- image and pdf
 
@@ -335,6 +417,8 @@ class ViewerStore(
     }
 
     private fun close() {
+        val editor = (_state.value.content as? ViewerContentUi.Text)?.editor
+        if (editor != null && (editor.isSaving || editor.hasChanges)) return leaveEditor()
         resetJobs()
         rawText = ""
         _state.value = ViewerState()

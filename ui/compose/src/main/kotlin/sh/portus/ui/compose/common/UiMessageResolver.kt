@@ -171,6 +171,7 @@ private fun UiMessage.TransfersFinished.sentence(): String {
 fun UiMessage.toSpanishText(): String = when (this) {
     is UiMessage.HostSaved -> "Servidor «$name» guardado"
     is UiMessage.FileCreated -> "Archivo «$name» creado"
+    is UiMessage.FileSaved -> "«$fileName» guardado"
     is UiMessage.HostDeleted -> "Servidor «$name» eliminado"
     is UiMessage.BookmarkAdded -> "Favorito «$label» guardado"
     is UiMessage.BookmarkRemoved -> "Favorito «$label» eliminado"
