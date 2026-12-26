@@ -25,6 +25,7 @@ import sh.portus.domain.model.LastSession
 import sh.portus.domain.model.LocalFileRef
 import sh.portus.domain.model.LocalSourceInfo
 import sh.portus.domain.model.LockGracePeriod
+import sh.portus.domain.model.OfferedKey
 import sh.portus.domain.model.PasteConflict
 import sh.portus.domain.model.PasteReport
 import sh.portus.domain.model.PosixPermissions
@@ -53,10 +54,14 @@ sealed interface AuthInput {
         val privateKeyPem: String?,
         val passphrase: String? = null,
     ) : AuthInput
+
+    data object None : AuthInput
 }
 
 data class SaveHostRequest(
     val existingId: HostId? = null,
+    /** A new server made from this one: a secret left empty in [auth] is taken from it. */
+    val copyOf: HostId? = null,
     val name: String,
     val host: String,
     val port: Int = HostAddress.DEFAULT_SSH_PORT,
@@ -308,6 +313,11 @@ interface TransferRemoteFileUseCase {
     /** Removes one finished transfer from the queue (e.g. a preview already shown in the viewer). */
     fun dismissTransfer(transferId: TransferId)
     fun notifyLocalFileOpened(localFilePath: String) = Unit
+}
+
+/** Reads the file the user picks as their private key into memory; it is not kept anywhere. */
+fun interface ReadKeyFileUseCase {
+    suspend fun readKeyFile(ref: String): OfferedKey
 }
 
 interface PreviewRemoteFileUseCase {

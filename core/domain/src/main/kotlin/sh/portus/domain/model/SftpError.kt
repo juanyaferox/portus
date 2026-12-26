@@ -121,6 +121,9 @@ enum class FailureReason {
     /** The server has no stored password or key (for instance after a restore). */
     NO_SAVED_CREDENTIALS,
 
+    /** The server was asked to let the user in without a password, and it wants one (or a key). */
+    PASSWORD_REQUIRED,
+
     /** The phone could not encrypt and keep a password or key (its Keystore fails). */
     SECRET_NOT_STORED,
 

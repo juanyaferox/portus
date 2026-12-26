@@ -51,6 +51,7 @@ import sh.portus.presentation.browser.BookmarkItemUi
 import sh.portus.presentation.browser.BookmarksSheetUi
 import sh.portus.presentation.browser.HostPickUi
 import sh.portus.presentation.common.ValidationReason
+import sh.portus.presentation.hosts.HostAccess
 import sh.portus.presentation.hosts.HostEditorFormUi
 import sh.portus.presentation.transfers.TransfersState
 import sh.portus.ui.compose.browser.BookmarksSheetContent
@@ -259,7 +260,7 @@ class InstrumentFormsTest {
 
     @Test
     fun anotherAddressAsksForThePassphraseAgain() {
-        val saved = savedServer.copy(useSshKey = true, hasSavedPassphrase = true)
+        val saved = savedServer.copy(access = HostAccess.SSH_KEY, hasSavedPassphrase = true)
         val moved = saved.copy(host = "192.0.2.9", saved = saved, validationError = ValidationReason.RETYPE_PASSPHRASE)
         renderEditor("sheet-host-edit-passphrase-again", moved)
         compose.onNodeWithText("Opcional").assertDoesNotExist()

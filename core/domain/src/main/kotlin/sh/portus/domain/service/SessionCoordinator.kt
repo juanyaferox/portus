@@ -398,6 +398,7 @@ class SessionCoordinator(
                 val passphrase = auth.passphraseSecretId?.let { secretVault.retrieve(it) }
                 ResolvedCredentials.SshKey(pem, passphrase)
             }
+            AuthMethod.None -> ResolvedCredentials.None
         }
     }
 

@@ -83,6 +83,7 @@ import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.FileVisualKind
 import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.hosts.BookmarkChipUi
+import sh.portus.presentation.hosts.HostAccess
 import sh.portus.presentation.hosts.HostCardStatus
 import sh.portus.presentation.hosts.HostCardUi
 import sh.portus.presentation.hosts.HostsIntent
@@ -1324,7 +1325,7 @@ class ScreensRenderTest {
                     hosts = listOf(
                         HostCardUi(
                             id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@servidor1.example.org:2222",
-                            username = "ferox", accentKey = "emerald", usesSshKey = false, status = HostCardStatus.Idle,
+                            username = "ferox", accentKey = "emerald", access = HostAccess.PASSWORD, status = HostCardStatus.Idle,
                             initialPath = "~/portus",
                             bookmarks = listOf(
                                 BookmarkChipUi("b1", "portus", "~/portus"),
@@ -1334,7 +1335,7 @@ class ScreensRenderTest {
                         ),
                         HostCardUi(
                             id = "2", name = "nas-casa", initials = "NC", addressDisplay = "ferox@10.8.0.5:22",
-                            username = "ferox", accentKey = "amber", usesSshKey = true, status = HostCardStatus.Connected,
+                            username = "ferox", accentKey = "amber", access = HostAccess.SSH_KEY, status = HostCardStatus.Connected,
                             initialPath = "/srv", bookmarks = emptyList(),
                             lastConnectedAtEpochMillis = System.currentTimeMillis(),
                         ),
@@ -1363,7 +1364,7 @@ class ScreensRenderTest {
                     hosts = listOf(
                         HostCardUi(
                             id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@servidor1.example.org:2222",
-                            username = "ferox", accentKey = "emerald", usesSshKey = false, status = HostCardStatus.Lost,
+                            username = "ferox", accentKey = "emerald", access = HostAccess.PASSWORD, status = HostCardStatus.Lost,
                             initialPath = "~/portus", bookmarks = emptyList(),
                             lastConnectedAtEpochMillis = System.currentTimeMillis() - 600_000L,
                         ),
@@ -1390,7 +1391,7 @@ class ScreensRenderTest {
                     hosts = listOf(
                         HostCardUi(
                             id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@servidor1.example.org:2222",
-                            username = "ferox", accentKey = "emerald", usesSshKey = false, status = HostCardStatus.Closed,
+                            username = "ferox", accentKey = "emerald", access = HostAccess.PASSWORD, status = HostCardStatus.Closed,
                             initialPath = "~/portus", bookmarks = emptyList(),
                             lastConnectedAtEpochMillis = System.currentTimeMillis() - 600_000L,
                         ),
@@ -1445,7 +1446,7 @@ class ScreensRenderTest {
                     hosts = listOf(
                         HostCardUi(
                             id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@servidor1.example.org:2222",
-                            username = "ferox", accentKey = "emerald", usesSshKey = false, status = HostCardStatus.Idle,
+                            username = "ferox", accentKey = "emerald", access = HostAccess.PASSWORD, status = HostCardStatus.Idle,
                             initialPath = "~/portus", bookmarks = emptyList(),
                         ),
                     ),

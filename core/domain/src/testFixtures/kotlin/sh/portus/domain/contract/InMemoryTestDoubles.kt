@@ -800,6 +800,9 @@ class FakeSftpEngine(
     /** False while the server is down (or the VPN off): every connect fails as unreachable. */
     var reachable: Boolean = true
 
+    /** The server knows its users by the network and lets them in without a password. */
+    var acceptsNoPassword: Boolean = false
+
     override suspend fun connect(
         target: ConnectionTarget,
         credentials: ResolvedCredentials,
@@ -832,6 +835,8 @@ class FakeSftpEngine(
         val passOk = when (credentials) {
             is ResolvedCredentials.Password -> credentials.password == expectedPassword
             is ResolvedCredentials.SshKey -> credentials.privateKeyPem.isNotBlank()
+            ResolvedCredentials.None ->
+                if (acceptsNoPassword) true else return DomainResult.err(SftpError.Failed(FailureReason.PASSWORD_REQUIRED))
         }
         if (!passOk) return DomainResult.err(SftpError.AuthFailed(target.username, "Invalid password"))
         val session = sessionFactory()

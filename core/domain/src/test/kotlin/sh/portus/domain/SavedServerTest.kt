@@ -109,6 +109,7 @@ class SavedServerTest {
                 vault.retrieve(auth.privateKeySecretId),
                 auth.passphraseSecretId?.let { vault.retrieve(it) },
             )
+            AuthMethod.None -> emptyList()
         }
     }
 
@@ -153,6 +154,20 @@ class SavedServerTest {
         assertTrue(rig.vault.snapshot().isEmpty(), "left behind: ${rig.vault.snapshot()}")
     }
 
+    @Test
+    fun `A server without password keeps no secret, and says so when it wants one`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.saved(AuthInput.Password("pw"))
+        rig.trust("192.0.2.5")
+
+        assertTrue(rig.save(AuthInput.None, existing = id).isSuccess)
+        assertTrue(rig.vault.snapshot().isEmpty(), "left behind: ${rig.vault.snapshot()}")
+        assertEquals(DomainResult.err(SftpError.Failed(FailureReason.PASSWORD_REQUIRED)), rig.coordinator.connect(id))
+
+        rig.engine.acceptsNoPassword = true
+        assertTrue(rig.coordinator.connect(id).isSuccess)
+    }
+
     private val incomplete = DomainResult.err(SftpError.Failed(FailureReason.INCOMPLETE_HOST))
 
     @Test
@@ -187,6 +202,50 @@ class SavedServerTest {
         // A new key comes with its own passphrase, or none.
         assertTrue(rig.save(AuthInput.SshKey("other key"), existing = locked, host = "192.0.2.7").isSuccess)
         assertEquals(listOf("other key", null), rig.secretsOf(locked))
+    }
+
+    @Test
+    fun `A copy keeps secrets of its own, and the server it came from is untouched`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        for ((auth, empty, secrets) in listOf(
+            Triple(AuthInput.Password("pw"), AuthInput.Password(null), listOf("pw")),
+            Triple(AuthInput.SshKey("key", "phrase"), AuthInput.SshKey(null), listOf("key", "phrase")),
+        )) {
+            val original = rig.saved(auth)
+            val before = rig.hosts.getById(original)
+            val copy = (rig.manageHosts.saveHost(rig.request(empty).copy(name = "nas (copia)", copyOf = original)) as DomainResult.Success).value
+
+            assertEquals(before, rig.hosts.getById(original))
+            assertEquals(secrets, rig.secretsOf(copy.id))
+            rig.manageHosts.deleteHost(original)
+            assertEquals(secrets, rig.secretsOf(copy.id), "its secrets do not go with the other server")
+        }
+    }
+
+    @Test
+    fun `A copy at another address asks for the password or passphrase again, like a move does`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val nas = rig.saved(AuthInput.Password("pw"))
+        val locked = rig.saved(AuthInput.SshKey("key", "phrase"))
+        suspend fun copy(of: HostId, auth: AuthInput) = rig.manageHosts.saveHost(rig.request(auth, host = "192.0.2.6").copy(copyOf = of))
+
+        assertEquals(incomplete, copy(nas, AuthInput.Password(null)))
+        assertEquals(incomplete, copy(locked, AuthInput.SshKey(null)))
+        assertEquals(2, rig.hosts.observeHostsWithBookmarks().first().size)
+
+        val moved = (copy(locked, AuthInput.SshKey(null, "phrase")) as DomainResult.Success).value
+        assertEquals(listOf("key", "phrase"), rig.secretsOf(moved.id))
+    }
+
+    @Test
+    fun `A copy of a server whose password can not be read any more is not saved without it`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val nas = rig.saved(AuthInput.Password("pw"))
+        rig.vault.snapshot().keys.forEach { rig.vault.delete(it) }
+
+        val copy = rig.manageHosts.saveHost(rig.request(AuthInput.Password(null)).copy(copyOf = nas))
+
+        assertEquals(DomainResult.err(SftpError.Failed(FailureReason.NO_SAVED_CREDENTIALS)), copy)
     }
 
     @Test

@@ -62,6 +62,9 @@ enum class ValidationReason {
     EMPTY_USERNAME,
     MISSING_PASSWORD,
     MISSING_SSH_KEY,
+    KEY_IS_PUBLIC,
+    NOT_A_PRIVATE_KEY,
+    KEY_FILE_UNREADABLE,
 
     /** The address changed: what was saved for the old machine is not sent to the new one. */
     RETYPE_PASSWORD,
@@ -98,6 +101,7 @@ enum class ErrorKind {
     INTO_ITSELF,
     HOST_MISSING,
     NO_SAVED_CREDENTIALS,
+    PASSWORD_REQUIRED,
     SECRET_NOT_STORED,
     PRIVATE_KEY_INVALID,
     KEY_PASSPHRASE_REJECTED,
@@ -211,9 +215,20 @@ data class TofuPromptUi(
     val port: Int,
     val algorithm: String,
     val sha256: String,
+    /** The key that was trusted before, when it [isKeyChanged]. */
+    val expectedAlgorithm: String? = null,
     val expectedSha256: String? = null,
     val isKeyChanged: Boolean = false,
     val pendingTargetPath: String? = null,
     /** Whether trusting it lands on the explorer (as the connect that asked for it would have). */
     val opensExplorer: Boolean = false,
-)
+) {
+    /** Run on the server, it prints the fingerprint to compare with. Null for a kind of key nobody uses. */
+    val checkCommand: String?
+        get() = when {
+            algorithm == "ssh-ed25519" -> "ed25519"
+            algorithm == "ssh-rsa" -> "rsa"
+            algorithm.startsWith("ecdsa-sha2-") -> "ecdsa"
+            else -> null
+        }?.let { "ssh-keygen -lf /etc/ssh/ssh_host_${it}_key.pub" }
+}

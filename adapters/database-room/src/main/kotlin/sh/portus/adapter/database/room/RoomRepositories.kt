@@ -39,6 +39,7 @@ class RoomStorageAdapter(context: Context) {
 
 private const val AUTH_PASSWORD = "PASSWORD"
 private const val AUTH_SSH_KEY = "SSH_KEY"
+private const val AUTH_NONE = "NONE"
 
 private fun HostEntity.toDomain(): HostProfile = HostProfile(
     id = HostId(id),
@@ -47,6 +48,7 @@ private fun HostEntity.toDomain(): HostProfile = HostProfile(
     username = username,
     authMethod = when (authType) {
         AUTH_SSH_KEY -> AuthMethod.SshKey(primarySecretId, secondarySecretId)
+        AUTH_NONE -> AuthMethod.None
         else -> AuthMethod.Password(primarySecretId)
     },
     initialPath = initialPath?.let { RemotePath.of(it) },
@@ -59,6 +61,8 @@ private fun HostProfile.toEntity(): HostEntity {
     val (type, primary, secondary) = when (val auth = authMethod) {
         is AuthMethod.Password -> Triple(AUTH_PASSWORD, auth.secretId, null)
         is AuthMethod.SshKey -> Triple(AUTH_SSH_KEY, auth.privateKeySecretId, auth.passphraseSecretId)
+        // It points to no secret, and the column takes no null.
+        AuthMethod.None -> Triple(AUTH_NONE, "", null)
     }
     return HostEntity(
         id = id.value,

@@ -111,7 +111,8 @@ Cada tecnología externa vive en su propio módulo implementando **solo sus puer
 * `:adapter-prefs-datastore` → `PreferencesRepository`, `LastSessionStore` (cada uno en su archivo)
   * Un archivo dañado se cambia por uno vacío y uno ilegible cuenta como vacío: la app arranca con los valores por defecto, nunca se cierra.
 * `:adapter-crypto-keystore` → `SecretVault`
-  * `store` devuelve `SECRET_NOT_STORED` si el Keystore falla, nunca lanza. Solo si la clave maestra ya no sirve (tras actualizar Android o restaurar) se crea otra: lo cifrado con la antigua se lee como no guardado. Cada secreto nuevo lleva su propio id y el servidor apunta a él cuando ya está en disco; después se borran los que deja de usar.
+  * `store` devuelve `SECRET_NOT_STORED` si el Keystore falla, nunca lanza. Solo si la clave maestra ya no sirve (tras actualizar Android o restaurar) se crea otra: lo cifrado con la antigua se lee como no guardado. Cada secreto nuevo lleva su propio id y el servidor apunta a él cuando ya está en disco; después se borran los que deja de usar. Un servidor duplicado (`SaveHostRequest.copyOf`) se lleva una copia de los secretos con ids propios: borrar o cambiar el original no le afecta.
+  * Lo que se escribe en un `PortusTextField` no pasa al estado que Android guarda de la app al pararla: contraseñas y claves solo salen de la memoria hacia el `SecretVault`.
 * `:adapter-local-files` → `LocalFileGateway`, `LocalSourceGateway` (SAF / compartir), `ThumbnailStore`, `TransferBackgroundBridge`
   * `LocalSourceGateway.describeFolder` recorre a lo ancho una carpeta elegida con `OpenDocumentTree` y devuelve sus subcarpetas y archivos con su ruta relativa. Pide las columnas con la forma `Bundle` de `query` y las lee por nombre: hay proveedores que ignoran la proyección.
   * Solo se abre contenido `content://` de otras apps (`Uri.isContentOfAnotherApp`): se comprueba al recibir un «Compartir» y otra vez en el gateway. Un `file://` o un proveedor propio se abriría con los permisos de Portus.
@@ -154,7 +155,8 @@ Cada adaptador Android declara **sus propios permisos** en su `AndroidManifest.x
   * JSch toma `*`, `?` y `\` como patrón o escape; el adaptador los escapa en un solo sitio (`quoted`) para todo menos `mkdir` y `realpath`, que no los interpretan.
   * Un listado nunca repite una ruta, aunque dos nombres que no son UTF-8 se lean igual.
 * Un servidor suele tener una clave por algoritmo y la app confía en **una**. El motor pide primero el algoritmo de `HostKeyVerifier.trustedKey` (también en las conexiones paralelas de transferencia): así un servidor conocido no parece otro porque él o la app empiecen a preferir otro algoritmo. Si ya no ofrece ese algoritmo, es `HostKeyChanged`. El TCK lo comprueba (`verifyTrustedKeyIsAskedFor`).
-* `AuthMethod` sellado desde día 1: `AuthMethod.Password` (flujo principal VPN + contraseña Linux) y `AuthMethod.SshKey` (opcional, sin tocar esquema ni dominio).
+* `AuthMethod` sellado desde día 1: `AuthMethod.Password` (flujo principal VPN + contraseña Linux), `AuthMethod.SshKey` y `AuthMethod.None`, los dos últimos sin tocar el esquema.
+  * `AuthMethod.None` es el método `none` de SSH: el servidor ya sabe quién eres por la red (Tailscale SSH). No guarda ningún secreto. Si el servidor pide contraseña, el motor devuelve `PASSWORD_REQUIRED`, no `AuthFailed` (`SftpEngineContractSuite`).
 
 ### 5. Contract Tests (TCK) en `:domain` (`testFixtures`)
 `:domain` expone suites de tests abstractas para cada puerto de salida:

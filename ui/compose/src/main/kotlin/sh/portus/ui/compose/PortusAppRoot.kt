@@ -84,6 +84,7 @@ import sh.portus.ui.compose.common.toDesignAccent
 import sh.portus.ui.compose.common.toDesignStyle
 import sh.portus.ui.compose.hosts.HostsScreen
 import sh.portus.ui.compose.hosts.TofuVerificationDialog
+import sh.portus.ui.compose.hosts.rememberKeyFilePicker
 import sh.portus.ui.compose.lock.LockScreen
 import sh.portus.ui.compose.settings.SettingsScreen
 import sh.portus.ui.compose.transfers.NameConflictDialog
@@ -163,6 +164,11 @@ fun PortusAppRoot(
         onLeaving = { lockViewModel.dispatch(LockIntent.ExpectExternalActivity) },
         onFiles = { host, folder, refs -> transfersViewModel.dispatch(TransfersIntent.UploadFiles(host, folder, refs)) },
         onFolder = { host, folder, ref -> transfersViewModel.dispatch(TransfersIntent.UploadFolder(host, folder, ref)) },
+    )
+
+    val pickKeyFile = rememberKeyFilePicker(
+        onLeaving = { lockViewModel.dispatch(LockIntent.ExpectExternalActivity) },
+        onPicked = { ref -> hostsViewModel.dispatch(HostsIntent.PickKeyFile(ref)) },
     )
 
     // --- App lock lifecycle ---
@@ -380,6 +386,7 @@ fun PortusAppRoot(
                         onIntent = hostsViewModel::dispatch,
                         pendingShare = transfersState.pendingShare,
                         onDiscardShare = { transfersViewModel.dispatch(TransfersIntent.DiscardStagedFiles) },
+                        onPickKeyFile = pickKeyFile,
                     )
                     PortusTab.BROWSER -> BrowserScreen(
                         state = browserState,
@@ -510,6 +517,7 @@ fun PortusAppRoot(
                     prompt = prompt,
                     onTrust = { hostsViewModel.dispatch(HostsIntent.AcceptTofuAndConnect) },
                     onDismiss = { hostsViewModel.dispatch(HostsIntent.DismissTofu) },
+                    onCopyFingerprint = { platform.copyToClipboard("Huella SSH", it) },
                 )
             }
             }

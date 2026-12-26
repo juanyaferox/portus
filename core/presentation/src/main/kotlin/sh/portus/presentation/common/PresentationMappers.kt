@@ -114,6 +114,7 @@ private fun FailureReason.toErrorKind(): ErrorKind = when (this) {
     FailureReason.INTO_ITSELF -> ErrorKind.INTO_ITSELF
     FailureReason.HOST_MISSING -> ErrorKind.HOST_MISSING
     FailureReason.NO_SAVED_CREDENTIALS -> ErrorKind.NO_SAVED_CREDENTIALS
+    FailureReason.PASSWORD_REQUIRED -> ErrorKind.PASSWORD_REQUIRED
     FailureReason.SECRET_NOT_STORED -> ErrorKind.SECRET_NOT_STORED
     FailureReason.PRIVATE_KEY_INVALID -> ErrorKind.PRIVATE_KEY_INVALID
     FailureReason.KEY_PASSPHRASE_REJECTED -> ErrorKind.KEY_PASSPHRASE_REJECTED

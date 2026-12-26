@@ -153,7 +153,7 @@ class AppLockTest {
             return false
         }
 
-        override fun copyToClipboard(label: String, text: String) = Unit
+        override fun copyToClipboard(label: String, text: String) = true
     }
 
     private val koin by lazy {

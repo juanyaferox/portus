@@ -19,11 +19,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import sh.portus.ui.compose.hosts.rememberKeyFilePicker
 
 /**
- * The system pickers behind «Subir» and «Subir carpeta»: what is picked lands in the server and folder
- * the picker was opened for, a cancelled pick uploads nothing, and the app lock is told only about a
- * picker that did open.
+ * The system pickers behind «Subir», «Subir carpeta» and the key's «Elegir fichero»: what is picked lands
+ * in the server and folder the picker was opened for, a cancelled pick uploads nothing, and the app lock
+ * is told only about a picker that did open.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w384dp-h832dp-xxhdpi")
@@ -56,6 +57,7 @@ class UploadPickersTest {
     }
 
     private lateinit var pickers: UploadPickers
+    private lateinit var pickKeyFile: () -> Unit
 
     private fun launch() {
         compose.setContent {
@@ -65,6 +67,7 @@ class UploadPickersTest {
                     onFiles = { host, folder, refs -> log += "sube $refs a $host:$folder" },
                     onFolder = { host, folder, ref -> log += "sube carpeta $ref a $host:$folder" },
                 )
+                pickKeyFile = rememberKeyFilePicker(onLeaving = { log += "bloqueo avisado" }, onPicked = { log += "clave $it" })
             }
         }
         compose.waitForIdle()
@@ -119,6 +122,20 @@ class UploadPickersTest {
             pickers.pickFolder("h1", "/srv")
         }
         assertEquals(emptyList<String>(), log.toList())
+    }
+
+    @Test
+    fun aPrivateKeyIsPickedFromAnyFileAndBackingOutChangesNothing() {
+        launch()
+        compose.runOnUiThread { pickKeyFile() }
+        assertTrue(launches.single().second is ActivityResultContracts.OpenDocument)
+        answer(null)
+        compose.runOnUiThread { pickKeyFile() }
+        answer(Uri.parse("content://docs/id_ed25519"))
+        assertEquals(
+            listOf("abre */*", "bloqueo avisado", "abre */*", "bloqueo avisado", "clave content://docs/id_ed25519"),
+            log.toList(),
+        )
     }
 
     @Test

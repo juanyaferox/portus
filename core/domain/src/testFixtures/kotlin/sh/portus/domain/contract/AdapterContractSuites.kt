@@ -97,6 +97,12 @@ object SftpEngineContractSuite {
             "Expected AuthFailed on bad credentials, got $badAuth"
         }
 
+        // A server that asks for a password says so to whoever comes without one
+        val noPassword = engine.connect(target, ResolvedCredentials.None, trustVerifier)
+        contractCheck(noPassword == DomainResult.err(SftpError.Failed(FailureReason.PASSWORD_REQUIRED))) {
+            "Expected PASSWORD_REQUIRED when coming without a password, got $noPassword"
+        }
+
         // 4. Valid connection + full browser CRUD lifecycle
         val connected = engine.connect(target, validCredentials, trustVerifier)
         contractCheck(connected is DomainResult.Success) {
@@ -500,7 +506,7 @@ object HostRepositoryContractSuite {
             "Saving a host again must keep its bookmarks"
         }
 
-        listOf(AuthMethod.SshKey("key-1", "phrase-1"), AuthMethod.SshKey("key-1")).forEach { auth ->
+        listOf(AuthMethod.SshKey("key-1", "phrase-1"), AuthMethod.SshKey("key-1"), AuthMethod.None).forEach { auth ->
             hostRepository.upsert(hostRepository.getById(id)!!.copy(authMethod = auth))
             contractCheck(hostRepository.getById(id)?.authMethod == auth) { "$auth did not persist" }
         }
