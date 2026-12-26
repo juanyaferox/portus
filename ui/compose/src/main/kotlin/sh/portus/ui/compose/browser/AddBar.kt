@@ -64,7 +64,7 @@ internal fun AddBarActions(
 /**
  * The «+» bar for the folder on screen: each key asks the explorer for its step. The pickers leave
  * the bar behind (it is closed on the way out) and get the server and folder to upload into. «Pegar»
- * is on for what was copied on this server, and off while a paste is running.
+ * is on when something was copied, on this server or another, and off while a paste is running.
  */
 @Composable
 internal fun BrowserAddBar(

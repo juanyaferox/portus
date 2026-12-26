@@ -142,10 +142,11 @@ private fun UiMessage.TransfersFinished.sentence(): String {
     val tried = done + failed
     val failures = countLabel(failed, "falló", "fallaron")
     if (isUpload && isFolder) {
+        val sent = if (isCopy) "copiada" else "subida"
         return when {
-            failed == 0 -> "Carpeta «$name» subida a $destination: ${countLabel(done, "archivo", "archivos")}"
-            done == 0 -> "No se pudo subir ningún archivo de «$name» a $destination"
-            else -> "Carpeta «$name» subida a medias a $destination: $done de $tried archivos; $failures"
+            failed == 0 -> "Carpeta «$name» $sent a $destination: ${countLabel(done, "archivo", "archivos")}"
+            done == 0 -> "No se pudo ${if (isCopy) "copiar" else "subir"} ningún archivo de «$name» a $destination"
+            else -> "Carpeta «$name» $sent a medias a $destination: $done de $tried archivos; $failures"
         }
     }
     val skippedNote = when {
@@ -153,7 +154,14 @@ private fun UiMessage.TransfersFinished.sentence(): String {
         skipped > 1 -> " · $skipped omitidos: ya existían"
         else -> ""
     }
-    return if (isUpload) {
+    return if (isCopy) {
+        when {
+            failed == 0 && done == 1 && name != null -> "«$name» copiado a $destination"
+            failed == 0 -> "${countLabel(done, "elemento copiado", "elementos copiados")} a $destination"
+            done == 0 -> "No se pudo copiar ninguno de los $tried elementos a $destination"
+            else -> "$done de $tried elementos copiados a $destination; $failures"
+        }
+    } else if (isUpload) {
         when {
             failed == 0 && done == 1 && name != null -> "«$name» subido a $destination$skippedNote"
             failed == 0 -> "${countLabel(done, "archivo subido", "archivos subidos")} a $destination$skippedNote"
@@ -176,7 +184,7 @@ private fun UiMessage.BlockedByTransfer.sentence(): String {
     val (doing, cancel) = when (isUpload) {
         true -> "subiendo" to if (single) "esa subida" else "esas subidas"
         false -> "descargando" to if (single) "esa descarga" else "esas descargas"
-        null -> "transfiriendo" to "esas transferencias"
+        null -> "transfiriendo" to if (single) "esa transferencia" else "esas transferencias"
     }
     val doIt = when (change) {
         BlockedChange.DELETE -> "borrar"
