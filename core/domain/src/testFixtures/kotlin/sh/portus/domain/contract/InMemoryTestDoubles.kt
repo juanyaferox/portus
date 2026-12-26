@@ -360,6 +360,9 @@ class FakeRemoteFileSystem(
     /** Called before every deletion; tests suspend here to catch a long one half way. */
     var deleteGate: (suspend (path: RemotePath) -> Unit)? = null
 
+    /** Called before every chmod; tests suspend here to catch a long chmod half way. */
+    var chmodGate: (suspend (path: RemotePath) -> Unit)? = null
+
     /** Called before every chunk; tests suspend here to simulate a slow link (pause/cancel mid-transfer). */
     var chunkGate: (suspend (path: RemotePath, bytesSentInAttempt: Long) -> Unit)? = null
 
@@ -685,6 +688,7 @@ class FakeSftpSession(
     }
 
     override suspend fun chmod(path: RemotePath, permissions: PosixPermissions): DomainResult<Unit, SftpError> {
+        fs.chmodGate?.invoke(path)
         checkFailure()?.let { return DomainResult.err(it) }
         val existing = nodes[path] ?: return DomainResult.err(SftpError.NotFound(path))
         nodes[path] = when (existing) {

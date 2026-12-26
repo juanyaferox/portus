@@ -122,7 +122,7 @@ sealed interface UiMessage {
     data class FolderCreated(val name: String) : UiMessage
     data class Renamed(val oldName: String, val newName: String) : UiMessage
     data class Deleted(val count: Int) : UiMessage
-    data class ChmodApplied(val count: Int, val octal: String) : UiMessage
+    data class ChmodApplied(val count: Int, val octal: String, val directoryOctal: String? = null) : UiMessage
     data class Copied(val count: Int) : UiMessage
     data class FileCreated(val name: String) : UiMessage
 

@@ -7,6 +7,7 @@ import sh.portus.domain.model.AccentColor
 import sh.portus.domain.model.ActiveSessionInfo
 import sh.portus.domain.model.Bookmark
 import sh.portus.domain.model.CellDensity
+import sh.portus.domain.model.ChmodReport
 import sh.portus.domain.model.ConcurrentTransfers
 import sh.portus.domain.model.ConflictPolicy
 import sh.portus.domain.model.DeleteReport
@@ -117,6 +118,9 @@ interface ManageSessionsUseCase {
 
     /** Each session that just became [SessionStatus.Lost], once per loss. */
     fun observeConnectionLosses(): Flow<ActiveSessionInfo>
+
+    /** Records [path] as the folder currently open in [hostId]'s session (for tab switches and reconnects). */
+    fun recordCurrentPath(hostId: HostId, path: RemotePath)
 }
 
 interface BrowseRemoteUseCase {
@@ -141,11 +145,19 @@ interface MutateRemoteNodeUseCase {
      * counts as deleted.
      */
     suspend fun deleteAll(hostId: HostId, paths: List<RemotePath>): DeleteReport
+
+    /**
+     * Changes the permissions of [paths] one by one until the server refuses one. When [directoryPaths]
+     * is non-empty (a mix of files and folders), those folders receive [directoryPermissions] instead of
+     * [permissions] so they stay enterable.
+     */
     suspend fun chmodAll(
         hostId: HostId,
         paths: List<RemotePath>,
         permissions: PosixPermissions,
-    ): DomainResult<Int, SftpError>
+        directoryPaths: Set<RemotePath> = emptySet(),
+        directoryPermissions: PosixPermissions = permissions,
+    ): ChmodReport
 
     /**
      * Which of [sources] would find their name taken in [destinationDir], to ask before pasting them. A
