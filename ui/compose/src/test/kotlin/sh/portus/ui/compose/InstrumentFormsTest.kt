@@ -182,9 +182,9 @@ class InstrumentFormsTest {
             ) {
                 PortusDialogPanel(
                     eyebrow = "servidor remoto",
-                    title = "¿Eliminar 3 elementos?",
+                    title = "¿Borrar 3 elementos?",
                     onDismiss = {},
-                    confirmLabel = "Eliminar",
+                    confirmLabel = "Borrar",
                     tone = DialogTone.DANGER,
                 ) {
                     PortusDialogText("Se borran para siempre del servidor: no van a ninguna papelera.")
@@ -196,7 +196,7 @@ class InstrumentFormsTest {
                     dismissLabel = "Seguir conectado",
                     tone = DialogTone.DANGER,
                 ) {
-                    PortusDialogText("Hay 2 transferencias en curso con este servidor. Si cierras la sesión, se cancelarán.")
+                    PortusDialogText("Hay 2 descargas o subidas en curso con este servidor. Si cierras la sesión, se cancelarán.")
                 }
             }
         }
@@ -359,6 +359,6 @@ class InstrumentFormsTest {
             }
         }
         capture("sheet-downloads-empty")
-        compose.onNodeWithText("SIN TRANSFERENCIAS").assertExists()
+        compose.onNodeWithText("SIN DESCARGAS").assertExists()
     }
 }

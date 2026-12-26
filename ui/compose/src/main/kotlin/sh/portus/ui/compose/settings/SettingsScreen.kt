@@ -263,10 +263,10 @@ fun SettingsScreen(
             }
 
             item(key = "transfers") {
-                PortusSectionLabel("Transferencias", modifier = Modifier.padding(horizontal = 6.dp))
+                PortusSectionLabel("Descargas", modifier = Modifier.padding(horizontal = 6.dp))
                 Spacer(Modifier.height(6.dp))
                 SettingsCard(padded = true) {
-                    CardTitle("Transferencias simultáneas", "Las vistas previas no ocupan plaza en la cola")
+                    CardTitle("Descargas y subidas a la vez", "Las vistas previas no ocupan plaza en la cola")
                     Spacer(Modifier.height(12.dp))
                     PortusSegmentedSelector(
                         options = (1..5).map { it to "$it" },

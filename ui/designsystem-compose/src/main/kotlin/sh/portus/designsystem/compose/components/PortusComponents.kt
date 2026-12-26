@@ -218,8 +218,8 @@ fun PortusChmodMatrix(
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
     val shape = RoundedCornerShape(24.dp)
-    val rows = listOf("Owner", "Group", "Others")
-    val cols = listOf("READ" to "R", "WRITE" to "W", "EXEC" to "X")
+    val rows = listOf("Dueño", "Grupo", "Otros")
+    val cols = listOf("LEER" to "R", "ESCRIBIR" to "W", "EJECUTAR" to "X")
 
     Column(
         modifier = modifier

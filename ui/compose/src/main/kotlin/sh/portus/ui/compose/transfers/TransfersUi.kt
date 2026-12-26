@@ -137,7 +137,7 @@ fun TransfersSheetContent(
             eyebrow = "descargas y subidas",
             title = state.heroTitle ?: "Descargas",
             onClose = onClose,
-            closeDescription = "Cerrar transferencias",
+            closeDescription = "Cerrar descargas",
         )
 
         if (hasActiveOrPaused) {
@@ -187,7 +187,7 @@ fun TransfersSheetContent(
         if (state.items.isEmpty()) {
             // Reached from the menu with nothing queued: say so in the empty-readout language.
             PortusEmptyReadout(
-                label = "sin transferencias",
+                label = "sin descargas",
                 text = "Las descargas, subidas y vistas previas aparecerán aquí y seguirán al terminar, hasta que las limpies.",
             )
         } else {

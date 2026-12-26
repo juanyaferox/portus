@@ -210,8 +210,8 @@ fun HostsScreen(
     bookmarkToDelete?.let { bookmark ->
         PortusDialog(
             onDismissRequest = { bookmarkToDelete = null },
-            title = "¿Eliminar este acceso rápido?",
-            confirmLabel = "Eliminar",
+            title = "¿Borrar este acceso rápido?",
+            confirmLabel = "Borrar",
             onConfirm = {
                 onIntent(HostsIntent.DeleteBookmark(bookmark.id))
                 bookmarkToDelete = null
@@ -234,9 +234,9 @@ fun HostsScreen(
         ) {
             PortusDialogText(
                 if (pending.activeTransfers == 1) {
-                    "Hay 1 transferencia en curso con este servidor; se cancelará."
+                    "Hay 1 descarga o subida en curso con este servidor; se cancelará."
                 } else {
-                    "Hay ${pending.activeTransfers} transferencias en curso con este servidor; se cancelarán."
+                    "Hay ${pending.activeTransfers} descargas o subidas en curso con este servidor; se cancelarán."
                 },
             )
         }
@@ -245,8 +245,8 @@ fun HostsScreen(
     state.deletingHost?.let { target ->
         PortusDialog(
             onDismissRequest = { onIntent(HostsIntent.DismissDeleteHost) },
-            title = "¿Eliminar «${target.name}»?",
-            confirmLabel = "Eliminar",
+            title = "¿Borrar «${target.name}»?",
+            confirmLabel = "Borrar",
             onConfirm = { onIntent(HostsIntent.ConfirmDeleteHost) },
             tone = DialogTone.DANGER,
         ) {
@@ -615,7 +615,7 @@ private fun EmptyHostsState(
         PortusMicroLabel(text = "sin servidores sftp")
         Spacer(Modifier.height(14.dp))
         Text(
-            text = "Añade tu primer servidor Linux por IP o VPN para empezar.",
+            text = "Añade tu primer servidor para empezar.",
             fontFamily = InstrumentSansFamily,
             fontSize = 14.5.sp,
             color = colors.textMuted,
@@ -670,7 +670,7 @@ internal fun HostEditorSheetContent(
                     PortusTextField(
                         value = form.host,
                         onValueChange = { onIntent(HostsIntent.UpdateHost(it)) },
-                        label = "Host / IP",
+                        label = "Dirección",
                         placeholder = "10.8.0.1",
                         // The message goes under the whole row: the port column is too narrow for it.
                         error = if (invalid == ValidationReason.EMPTY_HOST) "" else null,

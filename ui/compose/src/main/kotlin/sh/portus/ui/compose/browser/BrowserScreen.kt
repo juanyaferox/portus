@@ -348,7 +348,7 @@ private fun BrowserTopBar(
             if (transfers.hasAnyTransfer) {
                 PortusCircleButton(
                     icon = PortusIcons.ArrowUpDown,
-                    contentDescription = "Transferencias",
+                    contentDescription = "Descargas",
                     containerColor = if (transfers.activeCount > 0) colors.accent else colors.surface,
                     contentColor = if (transfers.activeCount > 0) colors.onAccent else colors.textPrimary,
                     onClick = { onTransfersIntent(TransfersIntent.OpenSheet) },
@@ -1069,7 +1069,7 @@ internal fun FileInspectorSheetContent(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 MetaKvTile("TAMAÑO", inspector.sizeFormatted.orEmpty(), Modifier.weight(1f))
-                MetaKvTile("OWNER", inspector.ownerDisplay.orEmpty(), Modifier.weight(1f))
+                MetaKvTile("DUEÑO", inspector.ownerDisplay.orEmpty(), Modifier.weight(1f))
                 MetaKvTile("MODO", inspector.octalDisplay, Modifier.weight(1f))
             }
             inspector.modifiedAtEpochMillis?.let { modified ->
@@ -1263,7 +1263,7 @@ internal fun BookmarksSheetContent(
                     }
                     PortusIconButton(
                         icon = PortusIcons.Trash,
-                        contentDescription = "Eliminar favorito",
+                        contentDescription = "Borrar acceso rápido",
                         onClick = { onIntent(BrowserIntent.RemoveBookmark(bookmark.id)) },
                         tint = colors.textDim,
                         size = 44.dp,
@@ -1374,9 +1374,9 @@ private fun BrowserActionDialog(
         ) {
             PortusDialogText(
                 if (dialog.activeTransfers == 1) {
-                    "Hay 1 transferencia en curso con este servidor. Si cierras la sesión, se cancelará."
+                    "Hay 1 descarga o subida en curso con este servidor. Si cierras la sesión, se cancelará."
                 } else {
-                    "Hay ${dialog.activeTransfers} transferencias en curso con este servidor. " +
+                    "Hay ${dialog.activeTransfers} descargas o subidas en curso con este servidor. " +
                         "Si cierras la sesión, se cancelarán."
                 },
             )
