@@ -431,7 +431,11 @@ private fun BrowserTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .weight(1f)
-                    .portusPressable(CircleShape, onClick = { onIntent(BrowserIntent.OpenHostPicker) })
+                    .portusPressable(
+                        CircleShape,
+                        onClick = { onIntent(BrowserIntent.OpenHostPicker) },
+                        onClickLabel = "Cambiar de servidor",
+                    )
                     .padding(horizontal = 4.dp, vertical = 8.dp),
             ) {
                 PortusSignalDot(

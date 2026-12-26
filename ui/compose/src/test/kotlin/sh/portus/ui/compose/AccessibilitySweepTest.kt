@@ -240,6 +240,16 @@ class AccessibilitySweepTest {
         assertTrue("$lit of ${picture.width} px lit", lit in picture.width / 10..picture.width * 9 / 10)
     }
 
+    @Test
+    fun whatOnlyShowsAnotherThingTellsWhatATapOnItDoes() {
+        val tapped = mapOf("lista" to "nas-casa", "aviso" to "Se perdió la conexión con nas-casa")
+        val said = mutableListOf<String?>()
+        eachOf(screens().filter { it.name in tapped }) { screen ->
+            said += compose.onNodeWithText(tapped.getValue(screen.name), substring = true).fetchSemanticsNode().config[SemanticsActions.OnClick].label
+        }
+        assertEquals(listOf("Cambiar de servidor", "Cerrar"), said)
+    }
+
     /** Tab goes down the screen and lights what it is on, as a finger does. */
     @Test
     fun aKeyboardLightsTheControlItIsOn() {
