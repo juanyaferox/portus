@@ -589,7 +589,8 @@ fun rememberRowGutterWidth(itemCount: Int, numbered: Boolean): Dp {
 /**
  * One line of mono metadata that never cuts a value in two: of [choices] (most complete first,
  * such as "2.1 KB · 03.12" then "2.1 KB") it shows the first that fits whole, so a cell drops the
- * date rather than half of it. Only when none fits is the last one shortened with [overflow].
+ * date rather than half of it. When none fits, the last one gives up what the phone's font size
+ * added to its letters, and only then is shortened with [overflow].
  * Always one line tall, even when empty.
  */
 @Composable
@@ -607,7 +608,9 @@ fun PortusFittedLine(
             choices.firstOrNull { measurer.measure(it, style, maxLines = 1, softWrap = false).size.width <= width }
                 ?: choices.lastOrNull().orEmpty()
         }
-        Text(text = text, style = style, color = color, minLines = 1, maxLines = 1, softWrap = false, overflow = overflow)
+        // A value fits whole even in large letters; a link's target has no bound to fit.
+        val autoSize = if (text.startsWith("→ ")) null else growsToFit(style.fontSize)
+        Text(text, style = style, color = color, autoSize = autoSize, minLines = 1, maxLines = 1, softWrap = false, overflow = overflow)
     }
 }
 
