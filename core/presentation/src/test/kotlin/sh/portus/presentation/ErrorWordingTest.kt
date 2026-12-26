@@ -35,6 +35,7 @@ class ErrorWordingTest {
         SftpError.Cancelled,
         SftpError.TransferInProgress(listOf(BusyItem("fotos", isUpload = true))),
         SftpError.Unknown(raw),
+        SftpError.OnServer("pc", SftpError.Unknown(raw)),
     ) + FailureReason.entries.map { SftpError.Failed(it, "foto.jpg") }
 
     @Test
@@ -44,6 +45,19 @@ class ErrorWordingTest {
             assertFalse(message.subject.orEmpty().contains(raw), "$error leaks its detail")
             assertFalse(error.toShortSpanish().contains(raw), "$error leaks its detail inline")
         }
+    }
+
+    @Test
+    fun betweenTwoServersTheOneThatFailedIsNamed() {
+        fun texts(error: SftpError) = SftpError.OnServer("pc", error).let { it.toShortSpanish() to it.failureSentence() }
+        assertEquals(
+            "pc: el servidor no responde (¿VPN activa?)" to "pc no responde. Comprueba la VPN o la red.",
+            texts(SftpError.Unreachable("10.8.0.5", 22, raw)),
+        )
+        assertEquals(
+            "pc: sin permiso en esa carpeta" to "pc: tu usuario no tiene permiso sobre «shadow».",
+            texts(SftpError.PermissionDenied(RemotePath.of("/etc/shadow"), raw)),
+        )
     }
 
     @Test

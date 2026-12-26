@@ -216,7 +216,7 @@ class CopyBetweenServersTest {
         pc.fs.chunkGate = null
         val failed = finish()
 
-        assertEquals(TransferState.Failed(SftpError.Unreachable("192.0.2.1", 22)), failed.state)
+        assertEquals(TransferState.Failed(SftpError.OnServer("pc", SftpError.Unreachable("192.0.2.1", 22))), failed.state)
         pc.engine.reachable = true
         service.retryTransfer(failed.id)
         assertTrue(await { it.state is TransferState.Completed }.id == failed.id)
@@ -297,7 +297,7 @@ class CopyBetweenServersTest {
 
         copy("/srv/app.db", replacing = setOf("/srv/app.db"))
 
-        assertEquals(TransferState.Failed(SftpError.Failed(FailureReason.REMOTE_FILE_CHANGED, "app.db")), finish().state)
+        assertEquals(TransferState.Failed(SftpError.OnServer("pc", SftpError.Failed(FailureReason.REMOTE_FILE_CHANGED, "app.db"))), finish().state)
         assertArrayEquals(bytes(50), nas.contentOf("/srv/app.db"))
     }
 
@@ -312,7 +312,7 @@ class CopyBetweenServersTest {
         copy("/srv/fotos")
         val task = finish()
 
-        assertEquals(TransferState.Failed(denied), task.state)
+        assertEquals(TransferState.Failed(SftpError.OnServer("pc", denied)), task.state)
         assertEquals(FolderFiles(found = 2, done = 1, failed = 1, listed = true), task.folderFiles)
         assertEquals(setOf("/srv/fotos/b.jpg"), nas.paths("/srv/fotos"))
 
@@ -322,12 +322,36 @@ class CopyBetweenServersTest {
     }
 
     @Test
+    fun `When the server written to is the one that refuses, it is the one named`() = test {
+        val denied = SftpError.PermissionDenied(RemotePath.of("/srv/a.txt"))
+        pc.file("/srv/a.txt", bytes(10))
+        nas.fs.transferFaults += FakeRemoteFileSystem.TransferFault(afterBytes = 0, error = denied, killSession = false)
+
+        copy("/srv/a.txt")
+
+        assertEquals(TransferState.Failed(SftpError.OnServer("nas", denied)), finish().state)
+    }
+
+    @Test
+    fun `A server that was closed is connected again, and if it can not be, nothing is queued`() = test {
+        pc.file("/srv/a.txt", bytes(10))
+        coordinator.disconnect(pc.id)
+        pc.engine.reachable = false
+        assertEquals(DomainResult.err(SftpError.OnServer("pc", SftpError.Unreachable("192.0.2.1", 22))), copy("/srv/a.txt"))
+        assertTrue(service.tasks.value.isEmpty())
+
+        pc.engine.reachable = true
+        copy("/srv/a.txt")
+        assertTrue(finish().state is TransferState.Completed)
+    }
+
+    @Test
     fun `Nothing is queued if one of the items can not be copied`() = test {
         pc.file("/srv/a.txt", bytes(10))
         val pipe = RemotePath.of("/srv/pipe")
         pc.fs.nodes[pipe] = FakeSftpSession.fileNode(pipe).copy(isSpecial = true)
 
-        assertEquals(DomainResult.err(SftpError.NotFound(RemotePath.of("/srv/gone"))), copy("/srv/a.txt", "/srv/gone"))
+        assertEquals(DomainResult.err(SftpError.OnServer("pc", SftpError.NotFound(RemotePath.of("/srv/gone")))), copy("/srv/a.txt", "/srv/gone"))
         assertEquals(DomainResult.err(SftpError.Failed(FailureReason.SPECIAL_FILE, "pipe")), copy("/srv/a.txt", "/srv/pipe"))
         assertTrue(service.tasks.value.isEmpty())
     }

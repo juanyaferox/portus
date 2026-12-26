@@ -54,8 +54,8 @@ private fun ErrorKind.wording(): Wording = when (this) {
     ErrorKind.LOCAL_STORAGE_FULL -> Wording("Sin espacio en el móvil") {
         "No queda espacio en el móvil. Libera algo y vuelve a intentarlo."
     }
-    ErrorKind.REMOTE_FILE_CHANGED -> Wording("Cambió en el servidor al bajarlo") {
-        "El archivo cambió en el servidor mientras se descargaba. Vuelve a descargarlo."
+    ErrorKind.REMOTE_FILE_CHANGED -> Wording("Cambió en el servidor al leerlo") {
+        "El archivo cambió en el servidor mientras se leía. Vuelve a intentarlo."
     }
     ErrorKind.NOT_RESUMABLE -> Wording("No se puede continuar: reintenta") {
         "Esta descarga no puede continuar donde se quedó. Vuelve a empezarla."
@@ -79,10 +79,23 @@ private fun ErrorKind.wording(): Wording = when (this) {
 }
 
 /** The sentence a toast shows for this failure. */
-fun UiMessage.ConnectionError.sentence(): String = kind.wording().sentence(subject)
+fun UiMessage.ConnectionError.sentence(): String = when {
+    server == null -> kind.wording().sentence(subject)
+    kind in ABOUT_THE_SERVER -> kind.wording().sentence(server)
+    else -> kind.wording().sentence(subject).saidOf(server)
+}
+
+/** The kinds whose sentence names the server itself. */
+private val ABOUT_THE_SERVER = setOf(ErrorKind.UNREACHABLE, ErrorKind.HOST_KEY_UNKNOWN, ErrorKind.HOST_KEY_CHANGED)
+
+/** With two servers in play, which of them it is comes first. */
+private fun String.saidOf(server: String): String = "$server: ${replaceFirstChar { it.lowercase() }}"
 
 /** The same sentence straight from the domain error, for surfaces outside the screens (notifications). */
 fun SftpError.failureSentence(): String = toUiMessage().sentence()
 
 /** The few words a failed transfer shows in its queue row. */
-internal fun SftpError.toShortSpanish(): String = toUiMessage().kind.wording().short
+internal fun SftpError.toShortSpanish(): String = toUiMessage().let { message ->
+    val short = message.kind.wording().short
+    message.server?.let(short::saidOf) ?: short
+}

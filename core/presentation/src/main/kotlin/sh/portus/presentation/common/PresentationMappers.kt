@@ -86,6 +86,7 @@ internal fun SftpError.toUiMessage(): UiMessage.ConnectionError = when (this) {
     SftpError.Cancelled -> UiMessage.ConnectionError(ErrorKind.CANCELLED)
     is SftpError.TransferInProgress -> UiMessage.ConnectionError(ErrorKind.TRANSFER_IN_PROGRESS, items.firstOrNull()?.name)
     is SftpError.Failed -> UiMessage.ConnectionError(reason.toErrorKind(), subject)
+    is SftpError.OnServer -> error.toUiMessage().copy(server = server)
     is SftpError.Unknown -> UiMessage.ConnectionError(ErrorKind.UNKNOWN)
 }
 

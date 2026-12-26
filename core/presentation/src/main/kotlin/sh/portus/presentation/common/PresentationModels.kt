@@ -184,8 +184,9 @@ sealed interface UiMessage {
     /**
      * Something failed. The UI words it from [kind] alone; [subject] is only what the user
      * recognises (a server, a file, a path, a user name), never an exception or server message.
+     * [server]: in a copy between two, the name of the one it is about.
      */
-    data class ConnectionError(val kind: ErrorKind, val subject: String? = null) : UiMessage
+    data class ConnectionError(val kind: ErrorKind, val subject: String? = null, val server: String? = null) : UiMessage
 }
 
 data class TofuPromptUi(

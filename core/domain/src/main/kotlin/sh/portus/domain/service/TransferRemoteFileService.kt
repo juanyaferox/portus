@@ -47,6 +47,7 @@ import sh.portus.domain.model.TransferState
 import sh.portus.domain.model.TransferTask
 import sh.portus.domain.model.UploadPlan
 import sh.portus.domain.model.map
+import sh.portus.domain.model.mapError
 import sh.portus.domain.port.inbound.OpenReadyEvent
 import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
 import sh.portus.domain.port.outbound.AlwaysOnlineNetworkMonitor
@@ -320,8 +321,9 @@ class TransferRemoteFileService(
         destinationDir: RemotePath,
         replacing: Set<RemotePath>,
     ): DomainResult<List<TransferId>, SftpError> {
+        val fromName = coordinator.nameOf(from)
         val nodes = when (val found = statAll(from, sources)) {
-            is DomainResult.Failure -> return found
+            is DomainResult.Failure -> return DomainResult.err(found.error.on(fromName))
             is DomainResult.Success -> found.value
         }
         nodes.firstOrNull { it is RemoteNode.File && it.isSpecial }?.let { special ->
@@ -331,7 +333,7 @@ class TransferRemoteFileService(
         val folders = HashMap<RemotePath, RemotePath>()
         for (node in nodes.filter { it.isNavigableDirectory }) {
             when (val made = makeNewFolder(to, destinationDir, node.name)) {
-                is DomainResult.Failure -> return made
+                is DomainResult.Failure -> return DomainResult.err(made.error.on(coordinator.nameOf(to)))
                 is DomainResult.Success -> folders[node.path] = made.value
             }
         }
@@ -345,7 +347,7 @@ class TransferRemoteFileService(
                     localSourceRef = node.path.value,
                     conflictPolicy = if (node.path in replacing) ConflictPolicy.OVERWRITE else ConflictPolicy.KEEP_BOTH,
                     folderFiles = if (node.path in folders) FolderFiles() else null,
-                    origin = RemoteOrigin(from, hostNameOf(from), node.path),
+                    origin = RemoteOrigin(from, fromName, node.path),
                 ),
             )
         }
@@ -521,7 +523,7 @@ class TransferRemoteFileService(
     ): TransferTask = TransferTask(
         id = TransferId(idGenerator.nextId()),
         hostId = hostId,
-        hostName = hostNameOf(hostId),
+        hostName = coordinator.sessions.value[hostId]?.hostName ?: hostId.value,
         remotePath = remotePath,
         fileName = if (isArchive) FolderArchive.fileNameFor(remotePath) else remotePath.name,
         purpose = purpose,
@@ -534,8 +536,6 @@ class TransferRemoteFileService(
         folderFiles = folderFiles,
         origin = origin,
     )
-
-    private fun hostNameOf(hostId: HostId): String = coordinator.sessions.value[hostId]?.hostName ?: hostId.value
 
     private fun enqueueTask(task: TransferTask, uploadSource: UploadSource? = null): TransferId {
         val control = TaskControl()
@@ -1065,9 +1065,16 @@ class TransferRemoteFileService(
 
         val folder = finalPath.parent()
         if (result is DomainResult.Failure && result.error is SftpError.NotFound && isGone(task.hostId, folder)) {
-            return DomainResult.err(SftpError.NotFound(folder))
+            return DomainResult.err(task.told(SftpError.NotFound(folder)))
         }
-        return result
+        return result.mapError { task.told(it, source) }
+    }
+
+    /** [error] as the user is told it: in a copy between servers, also which of the two it is about, the one of [source] or the other. */
+    private fun TransferTask.told(error: SftpError, source: UploadSource? = null): SftpError = when {
+        origin == null || error is SftpError.OnServer -> error
+        source is ServerUploadSource && source.failure == error -> error.on(origin.hostName)
+        else -> error.on(hostName)
     }
 
     /**
@@ -1327,10 +1334,10 @@ class TransferRemoteFileService(
                             totalBytes = (totalBytes - planned).coerceAtLeast(0L)
                             failed++
                         }
-                        firstFileError.compareAndSet(null, result.error)
+                        firstFileError.compareAndSet(null, task.told(result.error, source))
                         publishFolderFiles()
                     } else {
-                        fatalError.compareAndSet(null, result.error)
+                        fatalError.compareAndSet(null, task.told(result.error, source))
                     }
                 }
             }
@@ -1345,7 +1352,7 @@ class TransferRemoteFileService(
                         coordinator.withActiveSession(origin.hostId) { session -> session.listDirectory(folder) }
                     }
                 },
-                onUnreadable = { error -> firstFileError.compareAndSet(null, error) },
+                onUnreadable = { error -> firstFileError.compareAndSet(null, error.on(origin.hostName)) },
             )
         } ?: localSourceGateway.walkFolder(folderRef)
 
@@ -1403,7 +1410,7 @@ class TransferRemoteFileService(
                         publishFolderFiles()
                     }
                 } catch (e: IOException) {
-                    walkError.compareAndSet(null, (e as? ServerWalkException)?.error ?: SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE))
+                    walkError.compareAndSet(null, (e as? ServerWalkException)?.error?.on(task.origin!!.hostName) ?: SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE))
                 } finally {
                     entries.close()
                 }
@@ -1456,10 +1463,11 @@ class TransferRemoteFileService(
 
         if (control.isCancelled) return DomainResult.err(SftpError.Cancelled)
         fatalError.get()?.let { error ->
-            return DomainResult.err(if (error is SftpError.NotFound) SftpError.NotFound(task.remotePath) else error)
+            val gone = error is SftpError.NotFound || (error is SftpError.OnServer && error.error is SftpError.NotFound)
+            return DomainResult.err(task.told(if (gone) SftpError.NotFound(task.remotePath) else error))
         }
         walkError.get()?.let { return DomainResult.err(it) }
-        firstFileError.get()?.let { return DomainResult.err(it) }
+        firstFileError.get()?.let { return DomainResult.err(task.told(it)) }
 
         val uploadedBytes = synchronized(stateLock) { completedBytes }
         folderMemories.remove(task.id)

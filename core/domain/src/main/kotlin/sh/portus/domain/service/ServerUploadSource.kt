@@ -148,6 +148,9 @@ private class ReadAhead(start: Long, private val isInterrupted: () -> Boolean) :
     }
 }
 
+/** This failure, of [server]. */
+internal fun SftpError.on(server: String): SftpError = if (this is SftpError.Cancelled) this else SftpError.OnServer(server, this)
+
 /** Why the folder of a server could not be walked. */
 internal class ServerWalkException(val error: SftpError) : IOException()
 
