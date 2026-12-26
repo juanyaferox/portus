@@ -69,6 +69,14 @@ internal fun PasteSheetContent(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
         )
+        sheet.shortOfSpace?.let { free ->
+            Text(
+                "No cabe: en el servidor solo hay $free libres",
+                style = PortusThemeTokens.mono.meta,
+                color = colors.danger,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+        }
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             PortusPillButton(label = "Descartar", onClick = onDiscard, modifier = Modifier.weight(1f))

@@ -37,6 +37,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import sh.portus.designsystem.compose.components.PortusActionBanner
+import sh.portus.designsystem.compose.components.DialogTone
 import sh.portus.designsystem.compose.components.PortusDialog
 import sh.portus.designsystem.compose.components.PortusDialogText
 import sh.portus.designsystem.compose.components.PortusEmptyReadout
@@ -59,6 +60,7 @@ import sh.portus.designsystem.compose.theme.PortusThemeTokens
 import sh.portus.presentation.common.countLabel
 import sh.portus.presentation.transfers.ConflictChoice
 import sh.portus.presentation.transfers.NameConflictUi
+import sh.portus.presentation.transfers.NoRoomUi
 import sh.portus.presentation.transfers.PendingShareUi
 import sh.portus.presentation.transfers.TransferItemUi
 import sh.portus.presentation.transfers.TransferStatusUi
@@ -512,6 +514,21 @@ fun NameConflictDialog(
         ConflictOption("Omitir", "${if (isUpload) "Sube" else "Pega"} solo los que no existen", colors.textPrimary) {
             onChoice(ConflictChoice.SKIP)
         }
+    }
+}
+
+/** Before an upload bigger than what is left on the server: said once, and the user may go on. */
+@Composable
+fun NoRoomDialog(noRoom: NoRoomUi, onUpload: () -> Unit, onDismiss: () -> Unit) {
+    PortusDialog(
+        onDismissRequest = onDismiss,
+        eyebrow = noRoom.destinationPath,
+        title = "No cabe en el servidor",
+        confirmLabel = "Subir igualmente",
+        onConfirm = onUpload,
+        tone = DialogTone.DANGER,
+    ) {
+        PortusDialogText("Ocupa ${noRoom.size} y en ese disco solo hay ${noRoom.free} libres.")
     }
 }
 

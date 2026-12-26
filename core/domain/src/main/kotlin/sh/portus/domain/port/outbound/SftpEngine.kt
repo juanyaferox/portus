@@ -67,6 +67,9 @@ interface SftpBrowserOps {
      * is there. Links are copied as links. Pipes, sockets and devices inside a folder are left out.
      */
     suspend fun copy(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError>
+
+    /** Bytes this account can still write to the disk [path] is on; null when the server does not say. */
+    suspend fun freeBytes(path: RemotePath): Long? = null
 }
 
 /**

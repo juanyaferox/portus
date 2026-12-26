@@ -38,6 +38,7 @@ import sh.portus.domain.model.SortField
 import sh.portus.domain.model.ThemeMode
 import sh.portus.domain.model.TransferPurpose
 import sh.portus.domain.model.TransferTask
+import sh.portus.domain.model.TreeSize
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.BrowseRemoteUseCase
 import sh.portus.domain.port.inbound.DirectoryListing
@@ -252,6 +253,33 @@ class BrowseRemoteService(
         coordinator.withActiveSession(hostId) { session ->
             session.stat(path)
         }
+
+    override suspend fun measure(
+        hostId: HostId,
+        nodes: List<RemoteNode>,
+        onProgress: (TreeSize) -> Unit,
+    ): DomainResult<TreeSize, SftpError> =
+        coordinator.withActiveSession(hostId) { session ->
+            var size = TreeSize()
+            fun count(found: List<RemoteNode>) {
+                val files = found.filterNot { it.isNavigableDirectory }
+                size = size.copy(
+                    files = size.files + files.size,
+                    bytes = size.bytes + files.sumOf { it.sizeBytes.coerceAtLeast(0L) },
+                )
+                onProgress(size)
+            }
+            count(nodes)
+            // A link to a folder is followed only when it is what was asked for.
+            session.walkFolders(
+                folders = nodes.filter { it.isNavigableDirectory }.map { it.path },
+                onUnreadable = { size = size.copy(unreadableFolders = size.unreadableFolders + 1) },
+                onFolder = ::count,
+            ).map { size }
+        }
+
+    override suspend fun freeBytes(hostId: HostId, path: RemotePath): Long? =
+        coordinator.withConnectedSession(hostId) { session -> DomainResult.ok(session.freeBytes(path)) }.getOrNull()
 }
 
 class MutateRemoteNodeService(
