@@ -16,6 +16,7 @@ import sh.portus.domain.model.AuthMethod
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.HostKeyFingerprint
+import sh.portus.domain.model.OfferedKey
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.ServerCopyCheck
 import sh.portus.domain.model.SessionStatus
@@ -23,6 +24,7 @@ import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.ManageHostsUseCase
 import sh.portus.domain.port.inbound.ManageSessionsUseCase
+import sh.portus.domain.port.inbound.ReadKeyFileUseCase
 import sh.portus.domain.port.inbound.SaveHostRequest
 import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
 import sh.portus.presentation.common.TofuPromptUi
@@ -39,6 +41,7 @@ class HostsStore(
     private val manageSessions: ManageSessionsUseCase,
     private val scope: CoroutineScope,
     private val transfers: TransferRemoteFileUseCase? = null,
+    private val keyFiles: ReadKeyFileUseCase? = null,
 ) {
     private val _state = MutableStateFlow(HostsState())
     val state: StateFlow<HostsState> = _state.asStateFlow()
@@ -46,8 +49,9 @@ class HostsStore(
     private val _effects = MutableSharedFlow<HostsEffect>(extraBufferCapacity = 16)
     val effects: SharedFlow<HostsEffect> = _effects.asSharedFlow()
 
-    /** Belongs to the editor that asked: its answer must not reach the next one. */
+    /** Each belongs to the editor that asked: its answer must not reach the next one. */
     private var serverCopyCheck: Job? = null
+    private var keyFileRead: Job? = null
 
     init {
         scope.launch {
@@ -66,7 +70,7 @@ class HostsStore(
                         addressDisplay = "${profile.username}@${profile.address.display()}",
                         username = profile.username,
                         accentKey = profile.accentColorKey,
-                        usesSshKey = profile.authMethod is AuthMethod.SshKey,
+                        access = profile.authMethod.toAccess(),
                         status = when (session?.status) {
                             SessionStatus.Connected -> HostCardStatus.Connected
                             SessionStatus.Connecting -> HostCardStatus.Connecting
@@ -107,8 +111,17 @@ class HostsStore(
     fun dispatch(intent: HostsIntent) {
         when (intent) {
             HostsIntent.OpenNewHost -> showEditor(HostEditorFormUi())
-            is HostsIntent.OpenEditHost -> openEditHost(intent.hostId)
+            is HostsIntent.OpenEditHost -> openSavedHost(intent.hostId) { copy(editingHostId = intent.hostId) }
+            is HostsIntent.DuplicateHost -> openSavedHost(intent.hostId) { copy(copyOfHostId = intent.hostId, name = "$name (copia)") }
             HostsIntent.DismissEditor -> showEditor(null)
+            HostsIntent.LeaveEditor ->
+                if (_state.value.editor?.hasChanges == true) {
+                    // While they are being saved there is nothing to ask: it closes by itself.
+                    updateEditor { copy(confirmingDiscard = !isSaving) }
+                } else {
+                    showEditor(null)
+                }
+            HostsIntent.KeepEditing -> updateEditor { copy(confirmingDiscard = false) }
             is HostsIntent.UpdateName -> updateEditor { copy(name = intent.value, validationError = null) }
             is HostsIntent.UpdateHost -> updateEditor { copy(host = intent.value, validationError = null) }
             is HostsIntent.UpdatePort -> updateEditor {
@@ -116,8 +129,9 @@ class HostsStore(
             }
             is HostsIntent.UpdateUsername -> updateEditor { copy(username = intent.value, validationError = null) }
             is HostsIntent.UpdatePassword -> updateEditor { copy(password = intent.value, validationError = null) }
-            is HostsIntent.ToggleAuthMode -> updateEditor { copy(useSshKey = intent.useSshKey, validationError = null) }
+            is HostsIntent.SetAccess -> updateEditor { copy(access = intent.access, validationError = null) }
             is HostsIntent.UpdateSshKey -> updateEditor { copy(sshPrivateKey = intent.value, validationError = null) }
+            is HostsIntent.PickKeyFile -> readKeyFile(intent.ref)
             is HostsIntent.UpdateSshPassphrase -> updateEditor { copy(sshPassphrase = intent.value, validationError = null) }
             is HostsIntent.UpdateInitialPath -> updateEditor { copy(initialPath = intent.value) }
             is HostsIntent.UpdateAccentKey -> updateEditor { copy(accentKey = intent.value) }
@@ -168,6 +182,7 @@ class HostsStore(
 
     private fun showEditor(form: HostEditorFormUi?) {
         serverCopyCheck?.cancel()
+        keyFileRead?.cancel()
         _state.update { it.copy(editor = form) }
     }
 
@@ -176,6 +191,23 @@ class HostsStore(
             val editor = current.editor ?: return@update current
             current.copy(editor = editor.block())
         }
+    }
+
+    private fun readKeyFile(ref: String) {
+        val reader = keyFiles ?: return
+        keyFileRead = scope.launch {
+            val key = reader.readKeyFile(ref)
+            updateEditor {
+                if (key is OfferedKey.Private) copy(sshPrivateKey = key.text, validationError = null) else copy(validationError = key.problem())
+            }
+        }
+    }
+
+    private fun OfferedKey.problem(): ValidationReason? = when (this) {
+        is OfferedKey.Private -> null
+        OfferedKey.Public -> ValidationReason.KEY_IS_PUBLIC
+        OfferedKey.NotAKey -> ValidationReason.NOT_A_PRIVATE_KEY
+        OfferedKey.Unreadable -> ValidationReason.KEY_FILE_UNREADABLE
     }
 
     /** Off at once; on only after the open session to that server shows it may run `cp`. */
@@ -203,22 +235,22 @@ class HostsStore(
         }
     }
 
-    private fun openEditHost(hostId: String) {
+    /** Opens the editor on what is saved of [hostId]; [purpose] says what for. */
+    private fun openSavedHost(hostId: String, purpose: HostEditorFormUi.() -> HostEditorFormUi) {
         scope.launch {
             val profile = manageHosts.getHost(HostId(hostId)) ?: return@launch
             val auth = profile.authMethod
             val form = HostEditorFormUi(
-                editingHostId = profile.id.value,
                 name = profile.name,
                 host = profile.address.host,
                 port = profile.address.port.toString(),
                 username = profile.username,
-                useSshKey = auth is AuthMethod.SshKey,
+                access = auth.toAccess(),
                 initialPath = profile.initialPath?.value.orEmpty(),
                 accentKey = profile.accentColorKey,
                 copyOnServer = profile.copyOnServer,
                 hasSavedPassphrase = auth is AuthMethod.SshKey && auth.passphraseSecretId != null,
-            )
+            ).purpose()
             showEditor(form.copy(saved = form))
         }
     }
@@ -232,10 +264,13 @@ class HostsStore(
             form.host.isBlank() -> ValidationReason.EMPTY_HOST
             portNum == null || portNum !in 1..65535 -> ValidationReason.INVALID_PORT
             form.username.isBlank() -> ValidationReason.EMPTY_USERNAME
-            !form.useSshKey && !form.isEditing && form.password.isEmpty() -> ValidationReason.MISSING_PASSWORD
-            form.useSshKey && !form.isEditing && form.sshPrivateKey.isBlank() -> ValidationReason.MISSING_SSH_KEY
+            form.access == HostAccess.PASSWORD && !form.hasSavedPassword && form.password.isEmpty() ->
+                ValidationReason.MISSING_PASSWORD
+            form.access == HostAccess.SSH_KEY && !form.hasSavedKey && form.sshPrivateKey.isBlank() ->
+                ValidationReason.MISSING_SSH_KEY
             form.asksPasswordAgain && form.password.isEmpty() -> ValidationReason.RETYPE_PASSWORD
             form.asksPassphraseAgain && form.sshPassphrase.isEmpty() -> ValidationReason.RETYPE_PASSPHRASE
+            form.access == HostAccess.SSH_KEY && form.sshPrivateKey.isNotBlank() -> OfferedKey.of(form.sshPrivateKey).problem()
             else -> null
         }
         if (validationError != null) {
@@ -251,17 +286,18 @@ class HostsStore(
 
         updateEditor { copy(isSaving = true) }
         scope.launch {
-            val authInput = if (form.useSshKey) {
-                AuthInput.SshKey(
+            val authInput = when (form.access) {
+                HostAccess.PASSWORD -> AuthInput.Password(form.password.takeIf { it.isNotEmpty() })
+                HostAccess.SSH_KEY -> AuthInput.SshKey(
                     privateKeyPem = form.sshPrivateKey.takeIf { it.isNotBlank() },
                     passphrase = form.sshPassphrase.takeIf { it.isNotEmpty() },
                 )
-            } else {
-                AuthInput.Password(form.password.takeIf { it.isNotEmpty() })
+                HostAccess.NONE -> AuthInput.None
             }
             val result = manageHosts.saveHost(
                 SaveHostRequest(
                     existingId = form.editingHostId?.let { HostId(it) },
+                    copyOf = form.copyOfHostId?.let { HostId(it) },
                     name = form.name,
                     host = form.host,
                     port = portNum!!,
@@ -382,6 +418,7 @@ class HostsStore(
                             port = error.port,
                             algorithm = error.actual.algorithm,
                             sha256 = error.actual.sha256,
+                            expectedAlgorithm = error.expected.algorithm,
                             expectedSha256 = error.expected.sha256,
                             isKeyChanged = true,
                             pendingTargetPath = targetPath,
@@ -422,6 +459,12 @@ class HostsStore(
             manageHosts.deleteHost(HostId(target.id))
             _effects.emit(HostsEffect.ShowMessage(UiMessage.HostDeleted(target.name)))
         }
+    }
+
+    private fun AuthMethod.toAccess(): HostAccess = when (this) {
+        is AuthMethod.Password -> HostAccess.PASSWORD
+        is AuthMethod.SshKey -> HostAccess.SSH_KEY
+        AuthMethod.None -> HostAccess.NONE
     }
 
     private fun computeInitials(name: String): String {

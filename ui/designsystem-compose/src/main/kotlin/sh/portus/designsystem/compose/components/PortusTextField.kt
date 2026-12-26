@@ -26,7 +26,6 @@ import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -220,7 +219,9 @@ private fun fieldTextStyle(text: FieldText): TextStyle = when (text) {
  */
 @Composable
 private fun rememberEchoAwareState(value: String, onValueChange: (String) -> Unit): TextFieldState {
-    val state = rememberTextFieldState(value, TextRange(value.length))
+    // Not rememberTextFieldState: that one hands what is typed, passwords too, to Android with the
+    // app's saved state. The caller holds [value], so nothing is lost.
+    val state = remember { TextFieldState(value, TextRange(value.length)) }
     val unechoed = remember { ArrayDeque<String>() }
     val latestOnChange by rememberUpdatedState(onValueChange)
     LaunchedEffect(state) {

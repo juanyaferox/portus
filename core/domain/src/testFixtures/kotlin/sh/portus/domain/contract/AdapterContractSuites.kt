@@ -10,6 +10,7 @@ import sh.portus.domain.model.ConcurrentTransfers
 import sh.portus.domain.model.ConnectionTarget
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.GridColumns
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.HostKeyFingerprint
@@ -90,6 +91,12 @@ object SftpEngineContractSuite {
         val badAuth = engine.connect(target, invalidCredentials, trustVerifier)
         contractCheck(badAuth is DomainResult.Failure && badAuth.error is SftpError.AuthFailed) {
             "Expected AuthFailed on bad credentials, got $badAuth"
+        }
+
+        // A server that asks for a password says so to whoever comes without one
+        val noPassword = engine.connect(target, ResolvedCredentials.None, trustVerifier)
+        contractCheck(noPassword == DomainResult.err(SftpError.Failed(FailureReason.PASSWORD_REQUIRED))) {
+            "Expected PASSWORD_REQUIRED when coming without a password, got $noPassword"
         }
 
         // 4. Valid connection + full browser CRUD lifecycle
@@ -186,7 +193,7 @@ object HostRepositoryContractSuite {
             "Saving a host again must keep its bookmarks"
         }
 
-        listOf(AuthMethod.SshKey("key-1", "phrase-1"), AuthMethod.SshKey("key-1")).forEach { auth ->
+        listOf(AuthMethod.SshKey("key-1", "phrase-1"), AuthMethod.SshKey("key-1"), AuthMethod.None).forEach { auth ->
             hostRepository.upsert(hostRepository.getById(id)!!.copy(authMethod = auth))
             contractCheck(hostRepository.getById(id)?.authMethod == auth) { "$auth did not persist" }
         }

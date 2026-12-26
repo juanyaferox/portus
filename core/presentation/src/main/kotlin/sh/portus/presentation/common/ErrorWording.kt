@@ -62,6 +62,9 @@ private fun ErrorKind.wording(): Wording = when (this) {
     ErrorKind.NO_SAVED_CREDENTIALS -> Wording("Sin contraseña guardada") {
         "No hay contraseña guardada para este servidor. Edítalo y vuelve a escribirla."
     }
+    ErrorKind.PASSWORD_REQUIRED -> Wording("Pide contraseña o clave") {
+        "El servidor no deja entrar sin contraseña. Edítalo y elige contraseña o clave."
+    }
     ErrorKind.SECRET_NOT_STORED -> Wording("Contraseña sin guardar") {
         "No se pudo guardar la contraseña o la clave en el móvil. Vuelve a intentarlo."
     }

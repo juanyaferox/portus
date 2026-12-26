@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
 import sh.portus.domain.model.ByteSpan
 import sh.portus.domain.model.ConnectionTarget
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemoteNode
@@ -138,7 +139,7 @@ class JschSftpEngine(
             runCatching { channel?.disconnect() }
             runCatching { session?.disconnect() }
             pendingHostKeyError?.let { return@withContext DomainResult.err(it) }
-            DomainResult.err(mapConnectError(t, target))
+            DomainResult.err(mapConnectError(t, target, credentials))
         }
     }
 
@@ -180,7 +181,7 @@ class JschSftpEngine(
 
     private fun addCredentialsIdentity(jsch: JSch, credentials: ResolvedCredentials) {
         when (credentials) {
-            is ResolvedCredentials.Password -> Unit
+            is ResolvedCredentials.Password, ResolvedCredentials.None -> Unit
             is ResolvedCredentials.SshKey -> {
                 val keyBytes = credentials.privateKeyPem.toByteArray(StandardCharsets.UTF_8)
                 val passBytes = credentials.passphrase?.toByteArray(StandardCharsets.UTF_8)
@@ -223,6 +224,7 @@ class JschSftpEngine(
             is ResolvedCredentials.SshKey -> {
                 setConfig("PreferredAuthentications", "publickey")
             }
+            ResolvedCredentials.None -> setConfig("PreferredAuthentications", "none")
         }
     }
 
@@ -245,7 +247,7 @@ class JschSftpEngine(
         }.getOrDefault("ssh-unknown")
     }
 
-    private fun mapConnectError(error: Throwable, target: ConnectionTarget): SftpError {
+    private fun mapConnectError(error: Throwable, target: ConnectionTarget, credentials: ResolvedCredentials): SftpError {
         val msg = error.message.orEmpty()
         val cause = generateSequence(error) { it.cause }.toList()
         return when {
@@ -258,7 +260,11 @@ class JschSftpEngine(
             msg.contains("Auth fail", ignoreCase = true) ||
                 msg.contains("Auth cancel", ignoreCase = true) ||
                 msg.contains("USERAUTH fail", ignoreCase = true) ->
-                SftpError.AuthFailed(target.username, msg)
+                if (credentials == ResolvedCredentials.None) {
+                    SftpError.Failed(FailureReason.PASSWORD_REQUIRED)
+                } else {
+                    SftpError.AuthFailed(target.username, msg)
+                }
             msg.contains("timeout", ignoreCase = true) ||
                 msg.contains("Connection refused", ignoreCase = true) ->
                 SftpError.Unreachable(target.address.normalizedHost, target.address.port, msg)

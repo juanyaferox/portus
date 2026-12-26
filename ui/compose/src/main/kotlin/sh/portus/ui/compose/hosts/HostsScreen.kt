@@ -11,6 +11,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,8 +24,11 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,7 +41,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -46,6 +52,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.ui.text.input.ImeAction
@@ -80,6 +88,7 @@ import sh.portus.designsystem.compose.theme.PortusThemeTokens
 import sh.portus.presentation.common.TofuPromptUi
 import sh.portus.presentation.common.ValidationReason
 import sh.portus.presentation.hosts.BookmarkChipUi
+import sh.portus.presentation.hosts.HostAccess
 import sh.portus.presentation.hosts.HostCardStatus
 import sh.portus.presentation.hosts.HostCardUi
 import sh.portus.presentation.hosts.HostEditorFormUi
@@ -99,6 +108,7 @@ fun HostsScreen(
     modifier: Modifier = Modifier,
     pendingShare: PendingShareUi? = null,
     onDiscardShare: () -> Unit = {},
+    onPickKeyFile: () -> Unit = {},
 ) {
     val colors = PortusThemeTokens.colors
     val dot = PortusThemeTokens.dot
@@ -172,6 +182,7 @@ fun HostsScreen(
                         host = host,
                         onConnect = { onIntent(HostsIntent.Connect(host.id)) },
                         onEdit = { onIntent(HostsIntent.OpenEditHost(host.id)) },
+                        onDuplicate = { onIntent(HostsIntent.DuplicateHost(host.id)) },
                         onDisconnect = if (host.status == HostCardStatus.Connected || host.status == HostCardStatus.Lost) {
                             { onIntent(HostsIntent.Disconnect(host.id)) }
                         } else {
@@ -204,8 +215,20 @@ fun HostsScreen(
     }
 
     state.editor?.let { editor ->
-        PortusSheet(onDismissRequest = { onIntent(HostsIntent.DismissEditor) }) {
-            HostEditorSheetContent(form = editor, onIntent = onIntent)
+        PortusSheet(onDismissRequest = { onIntent(HostsIntent.LeaveEditor) }, holdsOpen = editor.hasChanges) {
+            HostEditorSheetContent(form = editor, onIntent = onIntent, onPickKeyFile = onPickKeyFile)
+        }
+        if (editor.confirmingDiscard) {
+            PortusDialog(
+                onDismissRequest = { onIntent(HostsIntent.KeepEditing) },
+                title = "¿Descartar lo escrito?",
+                confirmLabel = "Descartar",
+                onConfirm = { onIntent(HostsIntent.DismissEditor) },
+                dismissLabel = "Seguir editando",
+                tone = DialogTone.DANGER,
+            ) {
+                PortusDialogText("Los cambios de este servidor no se han guardado.")
+            }
         }
     }
 
@@ -301,6 +324,7 @@ private fun HostModuleWidget(
     host: HostCardUi,
     onConnect: () -> Unit,
     onEdit: () -> Unit,
+    onDuplicate: () -> Unit,
     onDisconnect: (() -> Unit)?,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
@@ -384,6 +408,7 @@ private fun HostModuleWidget(
                                 PortusMenuItem(label = "Desconectar", icon = PortusIcons.Close, onClick = { menuOpen = false; onDisconnect() })
                             }
                             PortusMenuItem(label = "Editar", icon = PortusIcons.Edit, onClick = { menuOpen = false; onEdit() })
+                            PortusMenuItem(label = "Duplicar", icon = PortusIcons.Copy, onClick = { menuOpen = false; onDuplicate() })
                             PortusMenuDivider()
                             PortusMenuItem(label = "Borrar", icon = PortusIcons.Trash, danger = true, onClick = { menuOpen = false; onDelete() })
                         }
@@ -493,7 +518,11 @@ private fun HostModuleWidget(
         ) {
             HostTelemetryCell(
                 label = "acceso",
-                value = if (host.usesSshKey) "Clave SSH" else "Contraseña",
+                value = when (host.access) {
+                    HostAccess.PASSWORD -> "Contraseña"
+                    HostAccess.SSH_KEY -> "Clave SSH"
+                    HostAccess.NONE -> "Por la red"
+                },
                 modifier = Modifier.weight(1f),
             )
             PortusVerticalDottedDivider(color = colors.border, modifier = Modifier.padding(vertical = 10.dp))
@@ -631,27 +660,87 @@ private fun EmptyHostsState(
     }
 }
 
+/** The server form: its fields scroll, and the keys that save it are always in sight at its foot. */
 @Composable
 internal fun HostEditorSheetContent(
     form: HostEditorFormUi,
     onIntent: (HostsIntent) -> Unit,
+    onPickKeyFile: () -> Unit = {},
 ) {
     val colors = PortusThemeTokens.colors
+    // Saving with an error goes to its field, each time: the user may have scrolled away since.
+    val spots = remember { EditorField.entries.associateWith { BringIntoViewRequester() } }
+    var saves by remember { mutableIntStateOf(0) }
+    LaunchedEffect(form.validationError, saves) {
+        form.validationError?.let { spots.getValue(it.field()).bringIntoView() }
+    }
+    fun save(connect: Boolean) {
+        saves++
+        onIntent(HostsIntent.SaveEditor(connectAfterSave = connect))
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        HostEditorFields(
+            form = form,
+            onIntent = onIntent,
+            onPickKeyFile = onPickKeyFile,
+            spots = spots,
+            modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+        )
+        PortusDottedDivider(modifier = Modifier.padding(horizontal = 20.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp),
+        ) {
+            PortusPillButton(
+                label = "Guardar",
+                containerColor = colors.surfaceElevated,
+                contentColor = colors.textPrimary,
+                enabled = !form.isSaving,
+                onClick = { save(connect = false) },
+                modifier = Modifier.weight(1f),
+            )
+            PortusPillButton(
+                label = "Conectar",
+                icon = PortusIcons.ArrowRight,
+                containerColor = colors.accent,
+                contentColor = colors.onAccent,
+                enabled = !form.isSaving,
+                onClick = { save(connect = true) },
+                modifier = Modifier.weight(1.2f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun HostEditorFields(
+    form: HostEditorFormUi,
+    onIntent: (HostsIntent) -> Unit,
+    onPickKeyFile: () -> Unit,
+    spots: Map<EditorField, BringIntoViewRequester>,
+    modifier: Modifier = Modifier,
+) {
     var showPassword by remember { mutableStateOf(false) }
     val invalid = form.validationError
     fun errorFor(field: EditorField): String? = invalid?.takeIf { it.field() == field }?.toSpanishText()
+    fun spotOf(field: EditorField): Modifier = Modifier.bringIntoViewRequester(spots.getValue(field))
 
-    Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+    Column(modifier = modifier) {
         PortusSheetHeader(
             eyebrow = if (form.isEditing) "configuración del módulo" else "nuevo módulo sftp",
-            title = if (form.isEditing) "Editar servidor" else "Nuevo servidor",
+            title = when {
+                form.isEditing -> "Editar servidor"
+                form.copyOfHostId != null -> "Duplicar servidor"
+                else -> "Nuevo servidor"
+            },
             subtitle = "Credenciales cifradas con Android Keystore",
             onClose = { onIntent(HostsIntent.DismissEditor) },
             closeDescription = "Cerrar sin guardar",
         )
         Column(
             verticalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
         ) {
             PortusTextField(
                 value = form.name,
@@ -661,10 +750,11 @@ internal fun HostEditorSheetContent(
                 text = FieldText.PROSE,
                 error = errorFor(EditorField.NAME),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
+                modifier = spotOf(EditorField.NAME),
             )
 
             val addressError = errorFor(EditorField.ADDRESS)
-            Column {
+            Column(modifier = spotOf(EditorField.ADDRESS)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     PortusTextField(
                         value = form.host,
@@ -704,14 +794,17 @@ internal fun HostEditorSheetContent(
                 placeholder = "root",
                 error = errorFor(EditorField.USER),
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
+                modifier = spotOf(EditorField.USER),
             )
 
-            if (!form.useSshKey) {
-                PortusTextField(
+            AccessPicker(selected = form.access, onSelect = { onIntent(HostsIntent.SetAccess(it)) })
+
+            when (form.access) {
+                HostAccess.PASSWORD -> PortusTextField(
                     value = form.password,
                     onValueChange = { onIntent(HostsIntent.UpdatePassword(it)) },
                     label = "Contraseña Linux",
-                    placeholder = if (form.isEditing && !form.asksPasswordAgain) "Vacío = mantener la guardada" else null,
+                    placeholder = if (form.hasSavedPassword && !form.asksPasswordAgain) KEEPS_SAVED else null,
                     error = errorFor(EditorField.PASSWORD),
                     secure = true,
                     revealed = showPassword,
@@ -722,26 +815,34 @@ internal fun HostEditorSheetContent(
                             onClick = { showPassword = !showPassword },
                         )
                     },
+                    modifier = spotOf(EditorField.PASSWORD),
                 )
-            } else {
-                PortusTextField(
-                    value = form.sshPrivateKey,
-                    onValueChange = { onIntent(HostsIntent.UpdateSshKey(it)) },
-                    label = "Clave privada OpenSSH / PEM",
-                    placeholder = "-----BEGIN OPENSSH PRIVATE KEY-----",
-                    error = errorFor(EditorField.KEY),
-                    lines = 5,
-                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
-                )
-                PortusTextField(
-                    value = form.sshPassphrase,
-                    onValueChange = { onIntent(HostsIntent.UpdateSshPassphrase(it)) },
-                    label = "Passphrase",
-                    placeholder = if (form.asksPassphraseAgain) null else "Opcional",
-                    error = errorFor(EditorField.PASSPHRASE),
-                    secure = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
-                )
+                HostAccess.SSH_KEY -> {
+                    Column {
+                        PortusTextField(
+                            value = form.sshPrivateKey,
+                            onValueChange = { onIntent(HostsIntent.UpdateSshKey(it)) },
+                            label = "Clave privada OpenSSH / PEM",
+                            placeholder = if (form.hasSavedKey) KEEPS_SAVED else "-----BEGIN OPENSSH PRIVATE KEY-----",
+                            error = errorFor(EditorField.KEY),
+                            lines = 5,
+                            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                            modifier = spotOf(EditorField.KEY),
+                        )
+                        PortusWordButton(label = "Elegir fichero", onClick = onPickKeyFile, modifier = Modifier.align(Alignment.End))
+                    }
+                    PortusTextField(
+                        value = form.sshPassphrase,
+                        onValueChange = { onIntent(HostsIntent.UpdateSshPassphrase(it)) },
+                        label = "Passphrase",
+                        placeholder = if (form.asksPassphraseAgain) null else "Opcional",
+                        error = errorFor(EditorField.PASSPHRASE),
+                        secure = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
+                        modifier = spotOf(EditorField.PASSPHRASE),
+                    )
+                }
+                HostAccess.NONE -> PortusDialogText("El servidor te reconoce por la red, como con Tailscale SSH.")
             }
 
             PortusTextField(
@@ -758,13 +859,6 @@ internal fun HostEditorSheetContent(
 
             LedPicker(selected = form.accentKey, onSelect = { onIntent(HostsIntent.UpdateAccentKey(it)) })
 
-            EditorSwitchRow(
-                title = "Usar clave SSH",
-                subtitle = if (form.useSshKey) "Entra con una clave privada" else "Entra con la contraseña",
-                checked = form.useSshKey,
-                onCheckedChange = { onIntent(HostsIntent.ToggleAuthMode(it)) },
-            )
-
             // Turning it on checks the connected server first; it waits while that runs.
             EditorSwitchRow(
                 title = "Copiar en el servidor",
@@ -777,29 +871,6 @@ internal fun HostEditorSheetContent(
                 enabled = !form.checkingServerCopy,
                 onCheckedChange = { onIntent(HostsIntent.SetCopyOnServer(it)) },
             )
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-            ) {
-                PortusPillButton(
-                    label = "Guardar",
-                    containerColor = colors.surfaceElevated,
-                    contentColor = colors.textPrimary,
-                    enabled = !form.isSaving,
-                    onClick = { onIntent(HostsIntent.SaveEditor(connectAfterSave = false)) },
-                    modifier = Modifier.weight(1f),
-                )
-                PortusPillButton(
-                    label = "Conectar",
-                    icon = PortusIcons.ArrowRight,
-                    containerColor = colors.accent,
-                    contentColor = colors.onAccent,
-                    enabled = !form.isSaving,
-                    onClick = { onIntent(HostsIntent.SaveEditor(connectAfterSave = true)) },
-                    modifier = Modifier.weight(1.2f),
-                )
-            }
         }
     }
 }
@@ -861,7 +932,11 @@ private fun ValidationReason.field(): EditorField = when (this) {
     ValidationReason.EMPTY_HOST, ValidationReason.INVALID_PORT -> EditorField.ADDRESS
     ValidationReason.EMPTY_USERNAME -> EditorField.USER
     ValidationReason.MISSING_PASSWORD, ValidationReason.RETYPE_PASSWORD -> EditorField.PASSWORD
-    ValidationReason.MISSING_SSH_KEY -> EditorField.KEY
+    ValidationReason.MISSING_SSH_KEY,
+    ValidationReason.KEY_IS_PUBLIC,
+    ValidationReason.NOT_A_PRIVATE_KEY,
+    ValidationReason.KEY_FILE_UNREADABLE,
+    -> EditorField.KEY
     ValidationReason.RETYPE_PASSPHRASE -> EditorField.PASSPHRASE
 }
 
@@ -870,11 +945,68 @@ private val PortDigits = InputTransformation {
     if (length > 5 || asCharSequence().any { !it.isDigit() }) revertAllChanges()
 }
 
-/** The host's LED colour: three keys, the chosen one inverted like the dock's active key. */
+private const val KEEPS_SAVED = "Vacío = mantener la guardada"
+
+/** One key of a choice in the editor; the chosen one is inverted like the dock's active key. */
+@Composable
+private fun EditorChoiceKey(label: String, active: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, swatch: Color? = null) {
+    val colors = PortusThemeTokens.colors
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .background(if (active) colors.textPrimary else colors.surface, shape)
+            .portusPressable(shape, onClick = onClick, role = Role.RadioButton)
+            .semantics { selected = active }
+            .padding(horizontal = 10.dp),
+    ) {
+        if (swatch != null) PortusSignalDot(active = active, activeColor = swatch, inactiveColor = swatch, size = 7.dp)
+        Text(
+            text = label,
+            style = PortusThemeTokens.mono.meta,
+            color = if (active) colors.canvas else colors.textMuted,
+            maxLines = 1,
+            softWrap = false,
+            // Its whole text is the least it takes, not its longest word.
+            modifier = Modifier.width(IntrinsicSize.Max),
+        )
+    }
+}
+
+/** How the server lets the user in. The keys share a row, or take more when the letters are big. */
+@Composable
+private fun AccessPicker(selected: HostAccess, onSelect: (HostAccess) -> Unit) {
+    Column {
+        PortusFieldLabel(label = "acceso")
+        Spacer(Modifier.height(8.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            listOf(
+                HostAccess.PASSWORD to "Contraseña",
+                HostAccess.SSH_KEY to "Clave SSH",
+                HostAccess.NONE to "Sin contraseña",
+            ).forEach { (access, label) ->
+                // As wide as its letters ask (the margins count as three more), so none is cut.
+                EditorChoiceKey(
+                    label = label,
+                    active = selected == access,
+                    onClick = { onSelect(access) },
+                    modifier = Modifier.weight(label.length + 3f),
+                )
+            }
+        }
+    }
+}
+
+/** The host's LED colour: three keys. */
 @Composable
 private fun LedPicker(selected: String, onSelect: (String) -> Unit) {
     val colors = PortusThemeTokens.colors
-    val mono = PortusThemeTokens.mono
     Column {
         PortusFieldLabel(label = "led")
         Spacer(Modifier.height(8.dp))
@@ -884,48 +1016,33 @@ private fun LedPicker(selected: String, onSelect: (String) -> Unit) {
                 Triple("sky", "Cian", colors.info),
                 Triple("amber", "Ámbar", colors.warn),
             ).forEach { (key, label, swatch) ->
-                val active = selected == key
-                val shape = RoundedCornerShape(16.dp)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .background(if (active) colors.textPrimary else colors.surface, shape)
-                        .portusPressable(shape, onClick = { onSelect(key) }, role = Role.RadioButton)
-                        .padding(horizontal = 10.dp),
-                ) {
-                    PortusSignalDot(active = active, activeColor = swatch, inactiveColor = swatch, size = 7.dp)
-                    Text(
-                        text = label,
-                        style = mono.meta,
-                        color = if (active) colors.canvas else colors.textMuted,
-                        maxLines = 1,
-                    )
-                }
+                EditorChoiceKey(label, active = selected == key, onClick = { onSelect(key) }, modifier = Modifier.weight(1f), swatch = swatch)
             }
         }
     }
 }
 
+/**
+ * The server's key, before trusting it: its fingerprint, which can be copied, and the command that
+ * prints it on the server. When it changed, the trusted one shows above it and not connecting is the
+ * prominent answer.
+ */
 @Composable
 fun TofuVerificationDialog(
     prompt: TofuPromptUi,
     onTrust: () -> Unit,
     onDismiss: () -> Unit,
+    onCopyFingerprint: (String) -> Unit,
 ) {
     val colors = PortusThemeTokens.colors
-    val mono = PortusThemeTokens.mono
-    val accent = if (prompt.isKeyChanged) colors.danger else colors.accent
-
     PortusDialog(
         onDismissRequest = onDismiss,
         eyebrow = "seguridad ssh",
         title = if (prompt.isKeyChanged) "La huella SSH ha cambiado" else "Verificar huella SSH",
-        confirmLabel = if (prompt.isKeyChanged) "Actualizar y confiar" else "Confiar y conectar",
+        confirmLabel = if (prompt.isKeyChanged) "Confiar en la nueva" else "Confiar y conectar",
         onConfirm = onTrust,
-        tone = if (prompt.isKeyChanged) DialogTone.DANGER else DialogTone.SIGNAL,
+        dismissLabel = if (prompt.isKeyChanged) "No conectar" else "Cancelar",
+        tone = if (prompt.isKeyChanged) DialogTone.WARNING else DialogTone.SIGNAL,
     ) {
         PortusDialogText(
             if (prompt.isKeyChanged) {
@@ -934,18 +1051,52 @@ fun TofuVerificationDialog(
                 "Primera conexión con ${prompt.hostName} (${prompt.host}:${prompt.port}). Comprueba la huella antes de confiar:"
             },
         )
-        Column(
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.canvas, RoundedCornerShape(16.dp))
-                .padding(14.dp),
-        ) {
-            PortusMicroLabel(text = prompt.algorithm, color = colors.textDim)
-            Text(prompt.sha256, style = mono.code.copy(fontSize = 11.5.sp), color = accent)
-            prompt.expectedSha256?.let { prev ->
-                Text("Anterior: $prev", style = mono.meta, color = colors.textDim)
+        if (prompt.isKeyChanged) {
+            FingerprintBox(
+                label = "guardada",
+                algorithm = prompt.expectedAlgorithm.orEmpty(),
+                sha256 = prompt.expectedSha256.orEmpty(),
+                color = colors.textPrimary,
+            )
+        }
+        FingerprintBox(
+            label = if (prompt.isKeyChanged) "nueva" else "huella",
+            algorithm = prompt.algorithm,
+            sha256 = prompt.sha256,
+            color = if (prompt.isKeyChanged) colors.danger else colors.accent,
+            onCopy = { onCopyFingerprint(prompt.sha256) },
+        )
+        prompt.checkCommand?.let { command ->
+            PortusDialogText("En el servidor tiene que salir la misma:")
+            Text(command, style = PortusThemeTokens.mono.code.copy(fontSize = 11.5.sp), color = colors.textPrimary)
+        }
+    }
+}
+
+@Composable
+private fun FingerprintBox(label: String, algorithm: String, sha256: String, color: Color, onCopy: (() -> Unit)? = null) {
+    val colors = PortusThemeTokens.colors
+    var copied by remember(sha256) { mutableStateOf(false) }
+    Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.canvas, RoundedCornerShape(16.dp))
+            // The word key brings its own margin.
+            .padding(start = 14.dp, end = 2.dp, top = 14.dp, bottom = 14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PortusMicroLabel(text = label, color = colors.textDim, modifier = Modifier.weight(1f))
+            if (onCopy != null) {
+                PortusWordButton(
+                    label = if (copied) "copiada" else "copiar",
+                    onClick = { onCopy(); copied = true },
+                    // Its touch target reaches past the line, which stays as tall as its label.
+                    modifier = Modifier.height(16.dp).wrapContentHeight(unbounded = true),
+                )
             }
         }
+        Text(algorithm, style = PortusThemeTokens.mono.meta, color = colors.textMuted)
+        Text(sha256, style = PortusThemeTokens.mono.code.copy(fontSize = 11.5.sp), color = color, modifier = Modifier.padding(end = 12.dp))
     }
 }

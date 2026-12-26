@@ -17,6 +17,9 @@ data class BookmarkChipUi(
  */
 enum class HostCardStatus { Connected, Connecting, Lost, Closed, Idle }
 
+/** How a server lets the user in; [NONE] when it already knows them by the network (Tailscale SSH). */
+enum class HostAccess { PASSWORD, SSH_KEY, NONE }
+
 data class HostCardUi(
     val id: String,
     val name: String,
@@ -24,7 +27,7 @@ data class HostCardUi(
     val addressDisplay: String,
     val username: String,
     val accentKey: String,
-    val usesSshKey: Boolean,
+    val access: HostAccess,
     val status: HostCardStatus,
     val initialPath: String?,
     val bookmarks: List<BookmarkChipUi>,
@@ -33,12 +36,14 @@ data class HostCardUi(
 
 data class HostEditorFormUi(
     val editingHostId: String? = null,
+    /** Set while a new server is made from this saved one. */
+    val copyOfHostId: String? = null,
     val name: String = "",
     val host: String = "",
     val port: String = "22",
     val username: String = "",
+    val access: HostAccess = HostAccess.PASSWORD,
     val password: String = "",
-    val useSshKey: Boolean = false,
     val sshPrivateKey: String = "",
     val sshPassphrase: String = "",
     val initialPath: String = "",
@@ -48,12 +53,24 @@ data class HostEditorFormUi(
     val checkingServerCopy: Boolean = false,
     val validationError: ValidationReason? = null,
     val isSaving: Boolean = false,
-    /** This form as it was opened, for a server already saved. */
+    /** This form as it was opened, for a server already saved or a copy of one. */
     val saved: HostEditorFormUi? = null,
     /** The saved SSH key has its passphrase saved too. */
     val hasSavedPassphrase: Boolean = false,
+    /** The user is leaving with [hasChanges] and is asked whether to throw them away. */
+    val confirmingDiscard: Boolean = false,
 ) {
     val isEditing: Boolean get() = editingHostId != null
+
+    /** Something was typed or chosen since the form was opened. */
+    val hasChanges: Boolean
+        get() = copy(
+            saved = null,
+            checkingServerCopy = false,
+            validationError = null,
+            isSaving = false,
+            confirmingDiscard = false,
+        ) != (saved ?: HostEditorFormUi())
 
     /** Another address or port is another machine. */
     val addressChanged: Boolean
@@ -62,14 +79,21 @@ data class HostEditorFormUi(
     /** The same machine would be logged into in another way: another user, password or key. */
     val loginChanged: Boolean
         get() = saved != null && (
-            username.trim() != saved.username || useSshKey != saved.useSshKey ||
-                if (useSshKey) sshPrivateKey.isNotBlank() || sshPassphrase.isNotEmpty() else password.isNotEmpty()
+            username.trim() != saved.username || access != saved.access || when (access) {
+                HostAccess.PASSWORD -> password.isNotEmpty()
+                HostAccess.SSH_KEY -> sshPrivateKey.isNotBlank() || sshPassphrase.isNotEmpty()
+                HostAccess.NONE -> false
+            }
             )
 
+    /** Left empty, the saved one stays. */
+    val hasSavedPassword: Boolean get() = access == HostAccess.PASSWORD && saved?.access == HostAccess.PASSWORD
+    val hasSavedKey: Boolean get() = access == HostAccess.SSH_KEY && saved?.access == HostAccess.SSH_KEY
+
     /** What was saved for the old machine is not reused for the new one: it has to be typed again. */
-    val asksPasswordAgain: Boolean get() = addressChanged && !useSshKey
+    val asksPasswordAgain: Boolean get() = addressChanged && hasSavedPassword
     val asksPassphraseAgain: Boolean
-        get() = addressChanged && useSshKey && hasSavedPassphrase && sshPrivateKey.isBlank()
+        get() = addressChanged && hasSavedKey && hasSavedPassphrase && sshPrivateKey.isBlank()
 }
 
 /** Disconnecting would cancel running transfers of that host. */
@@ -94,14 +118,26 @@ data class HostsState(
 sealed interface HostsIntent {
     data object OpenNewHost : HostsIntent
     data class OpenEditHost(val hostId: String) : HostsIntent
+
+    /** A new server that starts as a copy of [hostId]; nothing is saved until the user does. */
+    data class DuplicateHost(val hostId: String) : HostsIntent
+
+    /** Closes the editor, with everything typed in it. */
     data object DismissEditor : HostsIntent
+
+    /** Leaving without saying what to do with the changes: it asks if there are any. */
+    data object LeaveEditor : HostsIntent
+    data object KeepEditing : HostsIntent
     data class UpdateName(val value: String) : HostsIntent
     data class UpdateHost(val value: String) : HostsIntent
     data class UpdatePort(val value: String) : HostsIntent
     data class UpdateUsername(val value: String) : HostsIntent
     data class UpdatePassword(val value: String) : HostsIntent
-    data class ToggleAuthMode(val useSshKey: Boolean) : HostsIntent
+    data class SetAccess(val access: HostAccess) : HostsIntent
     data class UpdateSshKey(val value: String) : HostsIntent
+
+    /** [ref] is the file picked as the private key, which fills in the key field. */
+    data class PickKeyFile(val ref: String) : HostsIntent
     data class UpdateSshPassphrase(val value: String) : HostsIntent
     data class UpdateInitialPath(val value: String) : HostsIntent
     data class UpdateAccentKey(val value: String) : HostsIntent

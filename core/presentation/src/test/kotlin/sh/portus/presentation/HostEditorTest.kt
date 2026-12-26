@@ -21,6 +21,7 @@ import sh.portus.domain.contract.FakeHostRepository
 import sh.portus.domain.contract.FakeKnownHostRepository
 import sh.portus.domain.contract.FakeLastSessionStore
 import sh.portus.domain.contract.FakeLocalFileGateway
+import sh.portus.domain.contract.FakeLocalSourceGateway
 import sh.portus.domain.contract.FakeRemoteFileSystem
 import sh.portus.domain.contract.FakeSecretVault
 import sh.portus.domain.contract.FakeSftpEngine
@@ -29,6 +30,7 @@ import sh.portus.domain.contract.SequentialIdGenerator
 import sh.portus.domain.contract.TestDispatcherProvider
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostId
+import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.HostProfile
 import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.RemotePath
@@ -40,11 +42,13 @@ import sh.portus.domain.port.inbound.ManageHostsUseCase
 import sh.portus.domain.port.inbound.SaveHostRequest
 import sh.portus.domain.service.ManageHostsService
 import sh.portus.domain.service.ManageSessionsService
+import sh.portus.domain.service.ReadKeyFileService
 import sh.portus.domain.service.SessionCoordinator
 import sh.portus.domain.service.TransferRemoteFileService
 import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.common.ValidationReason
+import sh.portus.presentation.hosts.HostAccess
 import sh.portus.presentation.hosts.HostCardStatus
 import sh.portus.presentation.hosts.HostEditorFormUi
 import sh.portus.presentation.hosts.HostsEffect
@@ -88,7 +92,15 @@ class HostEditorTest {
             dispatchers = TestDispatcherProvider(dispatcher),
             managerScope = scope,
         )
-        val store = HostsStore(SlowHosts(manageHosts), ManageSessionsService(coordinator), scope, transfers)
+        val phoneFiles = FakeLocalSourceGateway()
+        private val keyFiles = ReadKeyFileService(phoneFiles, TestDispatcherProvider(dispatcher))
+        val store = HostsStore(
+            SlowHosts(manageHosts), ManageSessionsService(coordinator), scope, transfers,
+            keyFiles = { ref ->
+                delay(1_000)
+                keyFiles.readKeyFile(ref)
+            },
+        )
         val effects = mutableListOf<HostsEffect>()
 
         init {
@@ -212,6 +224,126 @@ class HostEditorTest {
     }
 
     @Test
+    fun `Duplicating a server opens a new one with everything copied, and its password if it stays there`() = editorTest {
+        val nas = saved("nas", "192.0.2.5")
+        then(HostsIntent.OpenEditHost(nas))
+        then(
+            HostsIntent.UpdatePort("2222"), HostsIntent.UpdatePassword("pw"), HostsIntent.UpdateInitialPath("/srv"),
+            HostsIntent.UpdateAccentKey("amber"), HostsIntent.SaveEditor(connectAfterSave = false),
+        )
+        val original = hosts.getById(HostId(nas))!!
+
+        then(HostsIntent.DuplicateHost(nas))
+        assertEquals("nas (copia)", editor!!.name)
+        assertFalse(editor!!.isEditing)
+        then(HostsIntent.UpdateUsername("luis"), HostsIntent.SaveEditor(connectAfterSave = false))
+
+        assertNull(editor)
+        val copy = store.state.value.hosts.single { it.id != nas }.let { hosts.getById(HostId(it.id))!! }
+        assertEquals(original, hosts.getById(HostId(nas)))
+        assertEquals(
+            original.copy(id = copy.id, name = "nas (copia)", username = "luis", authMethod = copy.authMethod),
+            copy,
+        )
+
+        then(HostsIntent.DuplicateHost(nas))
+        then(HostsIntent.UpdateHost("192.0.2.6"), HostsIntent.SaveEditor(connectAfterSave = false))
+        assertEquals(ValidationReason.RETYPE_PASSWORD, editor!!.validationError)
+    }
+
+    @Test
+    fun `Choosing another way in asks for what it needs`() = editorTest {
+        val nas = saved("nas", "192.0.2.5")
+        then(HostsIntent.OpenEditHost(nas))
+        then(HostsIntent.SetAccess(HostAccess.SSH_KEY), HostsIntent.SaveEditor(connectAfterSave = false))
+        assertEquals(ValidationReason.MISSING_SSH_KEY, editor!!.validationError)
+
+        val tailnet = saved("tailnet", "192.0.2.6", AuthInput.None)
+        then(HostsIntent.OpenEditHost(tailnet))
+        assertEquals(HostAccess.NONE, editor!!.access)
+        then(HostsIntent.SetAccess(HostAccess.PASSWORD), HostsIntent.SaveEditor(connectAfterSave = false))
+        assertEquals(ValidationReason.MISSING_PASSWORD, editor!!.validationError)
+    }
+
+    /** Only the marks of a key: what the form goes by. */
+    private val privateKey = "-----BEGIN OPENSSH PRIVATE KEY-----"
+    private val publicKey = "ssh-ed25519 AAAA ana@nas"
+
+    @Test
+    fun `A picked private key fills in its field and is saved in the vault`() = editorTest {
+        phoneFiles.add("id", "id_ed25519", privateKey.toByteArray())
+        phoneFiles.add("pub", "id_ed25519.pub", publicKey.toByteArray())
+        phoneFiles.add("photo", "foto.jpg", ByteArray(100 * 1024))
+        then(
+            HostsIntent.OpenNewHost,
+            HostsIntent.UpdateName("nas"),
+            HostsIntent.UpdateHost("192.0.2.5"),
+            HostsIntent.UpdateUsername("ana"),
+            HostsIntent.SetAccess(HostAccess.SSH_KEY),
+        )
+        for ((ref, problem) in listOf(
+            "pub" to ValidationReason.KEY_IS_PUBLIC,
+            "photo" to ValidationReason.NOT_A_PRIVATE_KEY,
+            "gone" to ValidationReason.KEY_FILE_UNREADABLE,
+        )) {
+            then(HostsIntent.PickKeyFile(ref))
+            assertEquals(problem, editor!!.validationError)
+            assertEquals("", editor!!.sshPrivateKey)
+        }
+
+        then(HostsIntent.PickKeyFile("id"))
+        assertNull(editor!!.validationError)
+        assertEquals(privateKey, editor!!.sshPrivateKey)
+        then(HostsIntent.SaveEditor(connectAfterSave = false))
+        assertEquals(listOf(privateKey), vault.snapshot().values.toList())
+    }
+
+    @Test
+    fun `A key pasted by mistake is told like a picked one`() = editorTest {
+        then(
+            HostsIntent.OpenNewHost,
+            HostsIntent.UpdateName("nas"),
+            HostsIntent.UpdateHost("192.0.2.5"),
+            HostsIntent.UpdateUsername("ana"),
+            HostsIntent.SetAccess(HostAccess.SSH_KEY),
+            HostsIntent.UpdateSshKey(publicKey),
+            HostsIntent.SaveEditor(connectAfterSave = false),
+        )
+        assertEquals(ValidationReason.KEY_IS_PUBLIC, editor!!.validationError)
+    }
+
+    @Test
+    fun `A key still being read never lands in another server's editor`() = editorTest {
+        phoneFiles.add("id", "id_ed25519", privateKey.toByteArray())
+        val vps = saved("vps", "192.0.2.6")
+        then(HostsIntent.OpenNewHost)
+        now(HostsIntent.PickKeyFile("id"))
+        scope.advanceTimeBy(500)
+        then(HostsIntent.DismissEditor, HostsIntent.OpenEditHost(vps))
+
+        assertEquals("", editor!!.sshPrivateKey)
+    }
+
+    @Test
+    fun `A server without password asks for nothing, not even at another address`() = editorTest {
+        then(
+            HostsIntent.OpenNewHost,
+            HostsIntent.UpdateName("tailnet"),
+            HostsIntent.UpdateHost("192.0.2.5"),
+            HostsIntent.UpdateUsername("ana"),
+            HostsIntent.SetAccess(HostAccess.NONE),
+            HostsIntent.SaveEditor(connectAfterSave = false),
+        )
+        val card = store.state.value.hosts.single()
+        assertEquals(HostAccess.NONE, card.access)
+
+        then(HostsIntent.OpenEditHost(card.id))
+        then(HostsIntent.UpdateHost("192.0.2.6"), HostsIntent.SaveEditor(connectAfterSave = false))
+        assertNull(editor)
+        assertEquals("192.0.2.6", hosts.getById(HostId(card.id))!!.address.host)
+    }
+
+    @Test
     fun `Another address asks for a saved passphrase, but not for a key that has none`() = editorTest {
         val bare = saved("bare", "192.0.2.5", AuthInput.SshKey("key"))
         then(HostsIntent.OpenEditHost(bare))
@@ -224,6 +356,62 @@ class HostEditorTest {
         assertEquals(ValidationReason.RETYPE_PASSPHRASE, editor!!.validationError)
         then(HostsIntent.UpdateSshPassphrase("phrase"), HostsIntent.SaveEditor(connectAfterSave = false))
         assertNull(editor)
+    }
+
+    @Test
+    fun `A changed host key shows both keys with their kind, and how to check the new one`() = editorTest {
+        val nas = saved("nas", "192.0.2.5")
+        val before = engine.serverFingerprint
+        for ((algorithm, file) in listOf("ecdsa-sha2-nistp256" to "ecdsa", "ssh-rsa" to "rsa", "ssh-ed25519" to "ed25519", "ssh-dss" to null)) {
+            engine.serverFingerprint = HostKeyFingerprint(algorithm, "SHA256:new")
+            then(HostsIntent.Connect(nas))
+
+            val prompt = store.state.value.tofuPrompt!!
+            assertEquals(before, HostKeyFingerprint(prompt.expectedAlgorithm!!, prompt.expectedSha256!!))
+            assertEquals(engine.serverFingerprint, HostKeyFingerprint(prompt.algorithm, prompt.sha256))
+            assertEquals(file?.let { "ssh-keygen -lf /etc/ssh/ssh_host_${it}_key.pub" }, prompt.checkCommand)
+            then(HostsIntent.DismissTofu)
+        }
+    }
+
+    @Test
+    fun `Leaving the editor asks only when something typed would be lost`() = editorTest {
+        val nas = saved("nas", "192.0.2.5")
+        for (open in listOf(HostsIntent.OpenNewHost, HostsIntent.OpenEditHost(nas), HostsIntent.DuplicateHost(nas))) {
+            then(open)
+            val asOpened = editor!!.username
+            then(HostsIntent.UpdateUsername("bea"), HostsIntent.UpdateUsername(asOpened), HostsIntent.LeaveEditor)
+            assertNull(editor, "$open: there is nothing to lose")
+
+            then(open)
+            then(HostsIntent.UpdateUsername("bea"), HostsIntent.LeaveEditor)
+            assertTrue(editor!!.confirmingDiscard, "$open: it asks first")
+            then(HostsIntent.KeepEditing)
+            assertFalse(editor!!.confirmingDiscard)
+            assertEquals("bea", editor!!.username)
+            then(HostsIntent.LeaveEditor, HostsIntent.DismissEditor)
+            assertNull(editor)
+        }
+
+        // Being told what is missing is not having typed something.
+        then(HostsIntent.OpenNewHost, HostsIntent.SaveEditor())
+        assertEquals(ValidationReason.EMPTY_NAME, editor!!.validationError)
+        then(HostsIntent.LeaveEditor)
+        assertNull(editor)
+    }
+
+    @Test
+    fun `Leaving while it saves does not ask about what is being saved`() = editorTest {
+        val nas = saved("nas", "192.0.2.5")
+        then(HostsIntent.OpenEditHost(nas))
+        now(HostsIntent.UpdateName("despacho"), HostsIntent.SaveEditor(connectAfterSave = false))
+        scope.advanceTimeBy(500)
+        now(HostsIntent.LeaveEditor)
+
+        assertFalse(editor!!.confirmingDiscard)
+        scope.advanceUntilIdle()
+        assertNull(editor)
+        assertEquals("despacho", store.state.value.hosts.single().name)
     }
 
     @Test
