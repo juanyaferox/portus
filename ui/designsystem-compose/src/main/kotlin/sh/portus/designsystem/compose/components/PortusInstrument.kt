@@ -201,7 +201,7 @@ fun PortusSignalDot(
     }
 }
 
-/** Uppercase wide-tracked JetBrains Mono micro label. */
+/** Uppercase wide-tracked JetBrains Mono micro label. A path keeps its letters: capitals would name another folder. */
 @Composable
 fun PortusMicroLabel(
     text: String,
@@ -212,7 +212,7 @@ fun PortusMicroLabel(
 ) {
     val mono = PortusThemeTokens.mono
     Text(
-        text = text.uppercase(),
+        text = if (text.startsWith("/")) text else text.uppercase(),
         style = if (tight) mono.microTight else mono.micro,
         color = color,
         maxLines = maxLines,

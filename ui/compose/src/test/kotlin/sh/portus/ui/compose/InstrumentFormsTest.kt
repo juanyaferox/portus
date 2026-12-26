@@ -283,6 +283,14 @@ class InstrumentFormsTest {
     }
 
     @Test
+    fun aPathOverADialogKeepsItsCapitals() {
+        show {
+            PortusDialogPanel(title = "Hay un archivo igual", eyebrow = "/srv/Fotos/2026", confirmLabel = "Seguir", onConfirm = {}, onDismiss = {}) {}
+        }
+        compose.onNodeWithText("/srv/Fotos/2026").assertExists()
+    }
+
+    @Test
     fun serversSheet() {
         show {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
