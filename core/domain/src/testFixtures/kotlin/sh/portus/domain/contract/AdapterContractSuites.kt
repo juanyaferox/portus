@@ -303,7 +303,10 @@ object SecretVaultContractSuite {
 }
 
 /** Upload source over an in-memory byte array (positional reads, seekable). */
-class ByteArrayUploadSource(private val bytes: ByteArray) : UploadSource {
+class ByteArrayUploadSource(
+    private val bytes: ByteArray,
+    override val modifiedAtEpochMillis: Long = 0L,
+) : UploadSource {
     override val sizeBytes: Long = bytes.size.toLong()
 
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int {
@@ -328,11 +331,15 @@ object SftpTransferOpsContractSuite {
         val target = writableRoot.resolve("tck-upload.bin")
 
         // 1. Fresh upload
-        val fresh = ops.uploadFrom(target, ByteArrayUploadSource(payload), startOffset = 0L, truncate = true)
+        val source = ByteArrayUploadSource(payload, modifiedAtEpochMillis = 1_626_340_830_123L)
+        val fresh = ops.uploadFrom(target, source, startOffset = 0L, truncate = true)
         contractCheck(fresh == DomainResult.ok(payload.size.toLong())) { "Fresh upload failed: $fresh" }
         val st = session.stat(target)
         contractCheck(st is DomainResult.Success && st.value.sizeBytes == payload.size.toLong()) {
             "Uploaded size mismatch: $st"
+        }
+        contractCheck((st as DomainResult.Success).value.modifiedAtEpochMillis == 1_626_340_830_000L) {
+            "An upload must keep the date of its source, to the second: $st"
         }
 
         // A file is not a folder: listing it must say so, never list the file as its own child.
@@ -357,8 +364,13 @@ object SftpTransferOpsContractSuite {
 
         // 3. Resumed upload: rewrite from an offset without truncating, keeping the prefix
         val second = payload.copyOf().also { arr -> for (i in 500_000 until arr.size) arr[i] = (arr[i] + 1).toByte() }
-        val resumed = ops.uploadFrom(target, ByteArrayUploadSource(second), startOffset = 500_000L, truncate = false)
+        val secondSource = ByteArrayUploadSource(second, modifiedAtEpochMillis = 1_650_000_000_000L)
+        val resumed = ops.uploadFrom(target, secondSource, startOffset = 500_000L, truncate = false)
         contractCheck(resumed == DomainResult.ok(second.size.toLong())) { "Resumed upload failed: $resumed" }
+        val stResumed = session.stat(target)
+        contractCheck(stResumed is DomainResult.Success && stResumed.value.modifiedAtEpochMillis == 1_650_000_000_000L) {
+            "A resumed upload must keep the date of its source: $stResumed"
+        }
         val whole = ops.readRange(target, 0L, second.size + 10)
         contractCheck(whole is DomainResult.Success && whole.value.contentEquals(second)) {
             "Resumed upload must keep the prefix and replace the rest"

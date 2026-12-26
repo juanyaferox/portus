@@ -75,6 +75,9 @@ interface UploadSource {
     /** Size in bytes, or -1 when the provider does not report it. */
     val sizeBytes: Long
 
+    /** When it was last modified on the device; zero when the provider does not say. */
+    val modifiedAtEpochMillis: Long get() = 0L
+
     /** Whether [readAt] accepts any position (false for forward-only streams such as pipes). */
     val isSeekable: Boolean get() = true
 
@@ -147,6 +150,7 @@ interface SftpTransferOps {
      * Uploads [source] into [destination] starting at [startOffset] (resume) using pipelined writes.
      * When [truncate] is true the remote file is created/emptied first; otherwise it is opened
      * for in-place writes so already uploaded bytes are kept.
+     * The file ends up with the date of [source]; a server that refuses to set it still gets the file.
      * [onProgress] reports acknowledged bytes of the whole file (offset included).
      */
     suspend fun uploadFrom(

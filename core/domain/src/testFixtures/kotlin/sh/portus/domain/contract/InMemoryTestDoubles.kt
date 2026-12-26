@@ -520,6 +520,9 @@ class FakeSftpSession(
                 onProgress(pos, source.sizeBytes)
             }
             persist()
+            // SFTP dates have no milliseconds.
+            val date = source.modifiedAtEpochMillis / 1000L * 1000L
+            if (date > 0L) nodes[destination] = (nodes.getValue(destination) as RemoteNode.File).copy(modifiedAtEpochMillis = date)
             return DomainResult.ok(pos)
         }
 

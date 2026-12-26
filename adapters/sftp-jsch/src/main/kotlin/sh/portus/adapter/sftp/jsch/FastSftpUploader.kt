@@ -138,6 +138,10 @@ internal class FastSftpUploader(
             streamError.get()?.let { throw it }
             if (isCancelled()) return@withContext DomainResult.err(SftpError.Cancelled)
 
+            // SFTP v3 counts seconds from 1970 to 2106; with any other date the file keeps that of its upload.
+            val modifiedSeconds = source.modifiedAtEpochMillis / 1000L
+            if (modifiedSeconds in 1L..0xFFFF_FFFFL) channel.setModified(modifiedSeconds.toInt())
+
             val closing = channel
             channel = null
             val closeStatus = closing.closeAndAwaitStatus()

@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
@@ -56,8 +57,9 @@ class AndroidLocalSourceGateway(
             if (uri.scheme == ContentResolver.SCHEME_FILE || uri.scheme == null) {
                 val file = File(uri.path ?: ref)
                 val channel = FileInputStream(file).channel
-                return@withContext DomainResult.ok(ChannelUploadSource(channel, file.length(), closeable = channel))
+                return@withContext DomainResult.ok(ChannelUploadSource(channel, file.length(), file.lastModified(), closeable = channel))
             }
+            val modifiedAt = queryModified(uri)
             val pfd = resolver.openFileDescriptor(uri, "r")
             if (pfd != null) {
                 // Positional reads (pread) only work on regular files; pipes/sockets must be streamed.
@@ -68,15 +70,15 @@ class AndroidLocalSourceGateway(
                 val channel = stream.channel
                 val size = pfd.statSize.takeIf { it >= 0L } ?: querySize(uri)
                 if (seekable) {
-                    return@withContext DomainResult.ok(ChannelUploadSource(channel, size, closeable = stream))
+                    return@withContext DomainResult.ok(ChannelUploadSource(channel, size, modifiedAt, closeable = stream))
                 }
-                return@withContext DomainResult.ok(SequentialUploadSource(stream, size))
+                return@withContext DomainResult.ok(SequentialUploadSource(stream, size, modifiedAt))
             }
             val input = resolver.openInputStream(uri)
                 ?: return@withContext DomainResult.err(
                     SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE, displayNameOf(uri)),
                 )
-            DomainResult.ok(SequentialUploadSource(input, querySize(uri)))
+            DomainResult.ok(SequentialUploadSource(input, querySize(uri), modifiedAt))
         } catch (t: Throwable) {
             // A revoked grant (SecurityException) or a vanished file read the same to the user.
             DomainResult.err(SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE, displayNameOf(uri)))
@@ -177,6 +179,18 @@ class AndroidLocalSourceGateway(
         } ?: -1L
     }.getOrDefault(-1L)
 
+    /** The date the provider gives [uri], or zero. Documents count in milliseconds and MediaStore in seconds. */
+    private fun queryModified(uri: Uri): Long {
+        val inMediaStore = uri.authority == MediaStore.AUTHORITY
+        val column = if (inMediaStore) MediaStore.MediaColumns.DATE_MODIFIED else Document.COLUMN_LAST_MODIFIED
+        val date = runCatching {
+            resolver.query(uri, arrayOf(column), null as Bundle?, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getLong(cursor.getColumnIndexOrThrow(column)) else 0L
+            }
+        }.getOrNull() ?: 0L
+        return if (inMediaStore) date * 1000L else date
+    }
+
     private fun displayNameOf(uri: Uri): String? = runCatching {
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
@@ -195,6 +209,7 @@ class AndroidLocalSourceGateway(
 internal class ChannelUploadSource(
     private val channel: FileChannel,
     override val sizeBytes: Long,
+    override val modifiedAtEpochMillis: Long = 0L,
     private val closeable: AutoCloseable,
 ) : UploadSource {
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int {
@@ -215,6 +230,7 @@ internal class ChannelUploadSource(
 internal class SequentialUploadSource(
     private val input: InputStream,
     override val sizeBytes: Long,
+    override val modifiedAtEpochMillis: Long = 0L,
 ) : UploadSource {
     private var position = 0L
     private val lock = Any()
