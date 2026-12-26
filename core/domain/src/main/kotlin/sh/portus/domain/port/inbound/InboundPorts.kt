@@ -195,13 +195,14 @@ interface MutateRemoteNodeUseCase {
 
     /**
      * Which of [sources] would find their name taken in [destinationDir], to ask before pasting them. A
-     * paste that could not even start is refused here already.
+     * paste that could not even start is refused here already. [from]: the server of [sources].
      */
     suspend fun findPasteConflicts(
         hostId: HostId,
         sources: List<RemotePath>,
         destinationDir: RemotePath,
         moving: Boolean,
+        from: HostId = hostId,
     ): DomainResult<List<PasteConflict>, SftpError>
 
     /**
@@ -299,6 +300,21 @@ interface TransferRemoteFileUseCase {
      * subfolders, and queues every file. Files open only when their upload starts.
      */
     suspend fun uploadFolder(hostId: HostId, destinationDir: RemotePath, folderRef: String): DomainResult<FolderUpload, SftpError>
+
+    /**
+     * «Pegar» on another server: copies [sources], of the server [from], into [destinationDir] of [to]
+     * through the phone, one transfer for each, and hands back their ids; nothing is queued if one of
+     * them can not be. What is already there stays and the copy becomes «name (1)»; only the files of
+     * [replacing] replace the one there. Pipes, sockets, devices and links to folders are left out of
+     * a folder.
+     */
+    suspend fun copyBetweenServers(
+        from: HostId,
+        sources: List<RemotePath>,
+        to: HostId,
+        destinationDir: RemotePath,
+        replacing: Set<RemotePath> = emptySet(),
+    ): DomainResult<List<TransferId>, SftpError>
 
     fun pauseTransfer(transferId: TransferId)
     fun resumeTransfer(transferId: TransferId)

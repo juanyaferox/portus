@@ -398,6 +398,8 @@ internal class FastSftpDownloader(
             val reorderLock = Any()
             val reorderBuffer = TreeMap<Long, ByteArray>()
             var nextWriteOffset = startOffset.coerceAtLeast(0L)
+            // [nextWriteOffset] for the sender, which must not wait for a lock held while [destination] is slow.
+            val handedOver = AtomicLong(nextWriteOffset)
             var eofSeen = false
             val knownSizeRef = AtomicLong(-1L)
             val retries = ConcurrentLinkedDeque<ByteRange>()
@@ -454,6 +456,7 @@ internal class FastSftpDownloader(
                                     output.write(next)
                                     nextWriteOffset += next.size
                                 }
+                                handedOver.set(nextWriteOffset)
                                 onProgress(nextWriteOffset, if (known > 0L) known else -1L)
                             } else if (req.offset > nextWriteOffset) {
                                 reorderBuffer[req.offset] = if (got == acc.size) acc else acc.copyOf(got)
@@ -515,6 +518,8 @@ internal class FastSftpDownloader(
                             retries.isNotEmpty() -> retries.pollFirst() ?: continue
                             hasKnownPositiveSize -> {
                                 if (nextReqOffset >= endOffset) break
+                                // Behind a gap (a server that answers short) all that comes is kept in memory.
+                                if (nextReqOffset - handedOver.get() >= TARGET_IN_FLIGHT_BYTES) break
                                 val len = minOf(adaptiveChunkSize.get().toLong(), endOffset - nextReqOffset)
                                 ByteRange(nextReqOffset, len).also { nextReqOffset += len }
                             }

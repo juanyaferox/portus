@@ -437,7 +437,7 @@ class HostsStore(
 
     /** Closing the session cancels [hostId]'s transfers: false when there are none to ask about. */
     private fun askBeforeCancelling(hostId: String, pendingSave: HostsIntent.SaveEditor? = null): Boolean {
-        val running = transfers?.tasks?.value?.count { it.hostId.value == hostId && it.isUnfinished } ?: 0
+        val running = transfers?.tasks?.value?.count { it.involves(HostId(hostId)) && it.isUnfinished } ?: 0
         if (running == 0) return false
         val hostName = _state.value.hosts.find { it.id == hostId }?.name ?: hostId
         _state.update { it.copy(disconnectConfirm = DisconnectConfirmUi(hostId, hostName, running, pendingSave)) }

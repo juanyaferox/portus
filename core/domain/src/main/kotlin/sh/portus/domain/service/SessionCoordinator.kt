@@ -278,6 +278,10 @@ class SessionCoordinator(
         attempt
     }
 
+    /** What the user calls [hostId], connected or not. */
+    suspend fun nameOf(hostId: HostId): String =
+        sessions.value[hostId]?.hostName ?: hostRepository.getById(hostId)?.name ?: hostId.value
+
     /** True when [hostId] has a live session right now (no reconnection attempted). */
     suspend fun isConnected(hostId: HostId): Boolean =
         mutex.withLock { liveSessions[hostId]?.isAlive == true }

@@ -93,6 +93,13 @@ class TransfersAtHandTest {
             throw UnsupportedOperationException()
         override suspend fun uploadFolder(hostId: HostId, destinationDir: RemotePath, localFolderRef: String) =
             throw UnsupportedOperationException()
+        override suspend fun copyBetweenServers(
+            from: HostId,
+            sources: List<RemotePath>,
+            to: HostId,
+            destinationDir: RemotePath,
+            replacing: Set<RemotePath>,
+        ) = throw UnsupportedOperationException()
         override fun pauseTransfer(transferId: TransferId) = Unit
         override fun resumeTransfer(transferId: TransferId) = Unit
         override fun retryTransfer(transferId: TransferId) { retriedIds += transferId }

@@ -1,5 +1,6 @@
 package sh.portus.domain
 
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.yield
@@ -294,6 +295,27 @@ class FolderUploadTest {
             assertArrayEquals(a, h.contentOf("/srv/fotos/a.jpg"))
             assertNull(h.contentOf("/srv/fotos/2026/b.jpg"))
             assertNull(h.contentOf("/srv/fotos/2026/dic/c.jpg"))
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Cancelling in the middle of a file leaves no partial file on the server`() = runTest {
+        val h = Harness(this, maxConcurrent = 1)
+        try {
+            h.connect()
+            h.addFotos()
+            h.fs.chunkGate = { _, _ -> awaitCancellation() }
+            h.start()
+            h.scope.advanceUntilIdle()
+            assertEquals(1, h.fs.nodes.keys.count { it.name.endsWith(".portus-part") })
+
+            h.service.cancelTransfer(h.task().id)
+            h.scope.advanceUntilIdle()
+
+            assertEquals(TransferState.Cancelled, h.task().state)
+            assertEquals(emptyList<RemotePath>(), h.fs.nodes.keys.filter { it.name.endsWith(".portus-part") })
         } finally {
             h.close()
         }

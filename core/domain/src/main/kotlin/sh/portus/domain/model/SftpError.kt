@@ -67,16 +67,22 @@ sealed interface SftpError {
         val subject: String? = null,
     ) : SftpError
 
+    /** In a copy between servers, what went wrong and on which of the two: [server], by the name the user gave it. */
+    data class OnServer(
+        val server: String,
+        val error: SftpError,
+    ) : SftpError
+
     /** Something nobody expected: [detail] is for logs only and is never shown to the user. */
     data class Unknown(
         val detail: String,
     ) : SftpError
 }
 
-/** An item to change, by its [name], and whether what is using it is an upload or a download. */
+/** An item to change, by its [name], and whether what is using it is an upload or a download; null for a copy between servers. */
 data class BusyItem(
     val name: String,
-    val isUpload: Boolean,
+    val isUpload: Boolean?,
 )
 
 /**

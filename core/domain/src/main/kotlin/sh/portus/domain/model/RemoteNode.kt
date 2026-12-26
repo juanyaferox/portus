@@ -43,6 +43,7 @@ sealed interface RemoteNode {
         override val modifiedAtEpochMillis: Long,
     ) : RemoteNode
 
+    /** [isSpecial]: a pipe, a socket or a device, which holds nothing to copy and may block whoever opens it. */
     data class File(
         override val name: String,
         override val path: RemotePath,
@@ -51,6 +52,7 @@ sealed interface RemoteNode {
         override val owner: String,
         override val group: String,
         override val modifiedAtEpochMillis: Long,
+        val isSpecial: Boolean = false,
     ) : RemoteNode
 
     data class Symlink(

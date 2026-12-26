@@ -383,9 +383,11 @@ class MutateRemoteNodeService(
     /** The refusal for changing [paths] when a transfer still under way is using any of them; null when none is. */
     private fun inUse(hostId: HostId, paths: List<RemotePath>): SftpError.TransferInProgress? {
         val live = transfers.value.filter {
-            it.hostId == hostId && it.isUnfinished && it.purpose != TransferPurpose.OPEN_PREVIEW
+            it.involves(hostId) && it.isUnfinished && it.purpose != TransferPurpose.OPEN_PREVIEW
         }
-        val busy = paths.mapNotNull { path -> live.firstOrNull { it.uses(path) }?.let { BusyItem(path.name, it.isUpload) } }
+        val busy = paths.mapNotNull { path ->
+            live.firstOrNull { it.uses(hostId, path) }?.let { BusyItem(path.name, if (it.origin == null) it.isUpload else null) }
+        }
         return if (busy.isEmpty()) null else SftpError.TransferInProgress(busy)
     }
 
@@ -438,10 +440,11 @@ class MutateRemoteNodeService(
         sources: List<RemotePath>,
         destinationDir: RemotePath,
         moving: Boolean,
+        from: HostId,
     ): DomainResult<List<PasteConflict>, SftpError> {
-        refusal(hostId, sources, destinationDir, moving)?.let { return DomainResult.err(it) }
+        if (from == hostId) refusal(hostId, sources, destinationDir, moving)?.let { return DomainResult.err(it) }
         // In its own folder a copy always takes another name and a move has nothing to do: no question.
-        val arriving = sources.filter { it.parent() != destinationDir }
+        val arriving = sources.filter { from != hostId || it.parent() != destinationDir }
         if (arriving.isEmpty()) return DomainResult.ok(emptyList())
         return coordinator.withActiveSession(hostId) { session -> session.listDirectory(destinationDir) }.map { listed ->
             val existing = listed.associateBy { it.name }

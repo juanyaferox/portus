@@ -508,7 +508,10 @@ class AndroidTransferBackgroundBridge(
         PortusTransferService.ensureChannels(appContext)
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val ff = task.folderFiles
-        val title = if (task.isFolderUpload) "Carpeta subida" else "Subida completada"
+        val title = when {
+            task.isFolderUpload -> if (task.origin != null) "Carpeta copiada" else "Carpeta subida"
+            else -> if (task.origin != null) "Copia completada" else "Subida completada"
+        }
         val label = if (task.isFolderUpload) {
             val count = if (ff != null && ff.done > 0) " (${countEs(ff.done, "archivo", "archivos")})" else ""
             "${remotePath.name}/$count"
@@ -538,7 +541,7 @@ class AndroidTransferBackgroundBridge(
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
         val verb = when (task.purpose) {
-            TransferPurpose.UPLOAD -> "No se pudo subir"
+            TransferPurpose.UPLOAD -> if (task.origin != null) "No se pudo copiar" else "No se pudo subir"
             TransferPurpose.OPEN_PREVIEW -> "No se pudo abrir"
             TransferPurpose.DOWNLOAD -> "No se pudo descargar"
         }
@@ -557,7 +560,7 @@ class AndroidTransferBackgroundBridge(
     private fun reasonOf(task: TransferTask, error: SftpError): String {
         val ff = task.folderFiles
         return if (task.isFolderUpload && ff != null && ff.failed > 0 && ff.done > 0) {
-            "${ff.done} de ${ff.found} archivos subidos · ${countEs(ff.failed, "falló", "fallaron")}"
+            "${ff.done} de ${ff.found} archivos ${if (task.origin != null) "copiados" else "subidos"} · ${countEs(ff.failed, "falló", "fallaron")}"
         } else {
             failureReason(error)
         }
@@ -587,6 +590,7 @@ class AndroidTransferBackgroundBridge(
             val verb = when {
                 state is TransferState.Preparing -> "Preparando"
                 single.purpose == TransferPurpose.OPEN_PREVIEW -> "Abriendo"
+                single.origin != null -> "Copiando"
                 single.purpose == TransferPurpose.UPLOAD -> "Subiendo"
                 else -> "Descargando"
             }
@@ -654,6 +658,7 @@ class AndroidTransferBackgroundBridge(
         val title = when {
             isWaitingOnly -> "${activeTasks.size} transferencias en espera"
             isPreviewOnly -> "Abriendo ${activeTasks.size} archivos"
+            activeTasks.all { it.origin != null } -> "$uploads copias activas"
             uploads == 0 -> "$downloads descargas activas"
             downloads == 0 -> "$uploads subidas activas"
             else -> "${countEs(downloads, "descarga", "descargas")} · ${countEs(uploads, "subida", "subidas")}"

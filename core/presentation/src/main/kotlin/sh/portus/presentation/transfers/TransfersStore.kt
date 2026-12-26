@@ -388,6 +388,7 @@ class TransfersStore(
                 val verb = when {
                     single.state is TransferState.Preparing -> "Preparando"
                     single.purpose == TransferPurpose.OPEN_PREVIEW -> "Abriendo"
+                    single.origin != null -> "Copiando"
                     single.purpose == TransferPurpose.UPLOAD -> "Subiendo"
                     else -> "Descargando"
                 }
@@ -401,15 +402,13 @@ class TransfersStore(
                 }
             }
             else -> {
-                val uploads = active.count { it.purpose == TransferPurpose.UPLOAD }
-                val downloads = active.size - uploads
-                val downloadsLabel = countLabel(downloads, "descarga", "descargas")
-                val uploadsLabel = countLabel(uploads, "subida", "subidas")
-                val label = when {
-                    uploads == 0 -> downloadsLabel
-                    downloads == 0 -> uploadsLabel
-                    else -> "$downloadsLabel · $uploadsLabel"
-                }
+                val copies = active.count { it.origin != null }
+                val uploads = active.count { it.isUpload } - copies
+                val label = listOfNotNull(
+                    (active.size - uploads - copies).takeIf { it > 0 }?.let { countLabel(it, "descarga", "descargas") },
+                    uploads.takeIf { it > 0 }?.let { countLabel(it, "subida", "subidas") },
+                    copies.takeIf { it > 0 }?.let { countLabel(it, "copia", "copias") },
+                ).joinToString(" · ")
                 "$label$pctText$speedText"
             }
         }
@@ -479,10 +478,12 @@ class TransfersStore(
         if (waitingForNetwork) return "Sin red"
         if (allPaused) return "En pausa"
         val hostNames = focus.map { it.hostName }.distinct()
-        val onlyUploads = focus.all { it.purpose == TransferPurpose.UPLOAD }
+        val onlyCopies = focus.all { it.origin != null }
+        val onlyUploads = focus.all { it.purpose == TransferPurpose.UPLOAD && it.origin == null }
         val onlyDownloads = focus.all { it.purpose != TransferPurpose.UPLOAD }
         val hostSuffix = hostNames.singleOrNull()
         return when {
+            onlyCopies -> if (hostSuffix != null) "Copiando a $hostSuffix" else "Copiando"
             onlyUploads && hostSuffix != null -> "Subiendo a $hostSuffix"
             onlyDownloads && hostSuffix != null -> "Descargando de $hostSuffix"
             onlyUploads -> "Subiendo"
@@ -519,7 +520,7 @@ class TransfersStore(
             TransferState.Cancelled -> TransferStatusUi.CANCELLED
         }
         val detail = if (isFolderUpload) {
-            folderUploadDetailText(state, folderFiles ?: FolderFiles(), hostName, remotePath)
+            folderUploadDetailText(state, folderFiles ?: FolderFiles(), hostName, remotePath, isCopy = origin != null)
         } else {
             when (val s = state) {
                 TransferState.Queued -> "En cola…"
@@ -582,6 +583,7 @@ class TransfersStore(
         ff: FolderFiles,
         hostName: String,
         remotePath: RemotePath,
+        isCopy: Boolean,
     ): String = when (state) {
         TransferState.Queued -> "En cola…"
         is TransferState.Preparing -> "Buscando archivos…"
@@ -627,7 +629,11 @@ class TransfersStore(
         } else {
             state.error.toShortSpanish()
         }
-        TransferState.Cancelled -> if (ff.done > 0) "Cancelado · ${countLabel(ff.done, "archivo subido", "archivos subidos")}" else "Cancelado"
+        TransferState.Cancelled -> when {
+            ff.done == 0 -> "Cancelado"
+            isCopy -> "Cancelado · ${countLabel(ff.done, "archivo copiado", "archivos copiados")}"
+            else -> "Cancelado · ${countLabel(ff.done, "archivo subido", "archivos subidos")}"
+        }
     }
 
     /** Under a finished archive that had to leave unreadable files or folders out. */

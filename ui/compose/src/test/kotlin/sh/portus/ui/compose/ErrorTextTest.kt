@@ -42,6 +42,7 @@ class ErrorTextTest {
             "«fotos» y 1 más se están transfiriendo. Cancela esas transferencias para poder borrar.",
             text(BlockedChange.DELETE, others = 1, isUpload = null),
         )
+        assertEquals("«fotos» se está transfiriendo. Cancela esa transferencia para poder borrar.", text(BlockedChange.DELETE, isUpload = null))
         assertEquals("«fotos» se está subiendo. Cancela esa subida para poder renombrar.", text(BlockedChange.RENAME))
     }
 
@@ -49,5 +50,16 @@ class ErrorTextTest {
     fun mixedChmodSaysBothModes() {
         assertEquals("chmod 644 aplicado a 2 elementos", UiMessage.ChmodApplied(2, "644").toSpanishText())
         assertEquals("chmod 644 (carpetas 755) aplicado a 2 elementos", UiMessage.ChmodApplied(2, "644", "755").toSpanishText())
+    }
+
+    @Test
+    fun aCopyBetweenServersIsToldAsACopy() {
+        fun text(done: Int, failed: Int = 0, name: String? = null, isFolder: Boolean = false) =
+            UiMessage.TransfersFinished(isUpload = true, done, failed, "/srv", name, isFolder, isCopy = true).toSpanishText()
+
+        assertEquals("«a.txt» copiado a /srv", text(done = 1, name = "a.txt"))
+        assertEquals("3 elementos copiados a /srv", text(done = 3))
+        assertEquals("2 de 3 elementos copiados a /srv; 1 falló", text(done = 2, failed = 1))
+        assertEquals("Carpeta «fotos» copiada a /srv: 12 archivos", text(done = 12, name = "fotos", isFolder = true))
     }
 }
