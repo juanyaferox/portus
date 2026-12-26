@@ -317,7 +317,11 @@ class CopyBetweenServersTest {
         assertEquals(setOf("/srv/fotos/b.jpg"), nas.paths("/srv/fotos"))
 
         pc.fs.unreadable.clear()
-        service.retryTransfer(task.id)
+        // Asked again until it takes: the run that failed may not be over yet.
+        while (service.tasks.value.single().state is TransferState.Failed) {
+            service.retryTransfer(task.id)
+            delay(10L)
+        }
         assertTrue(await { it.state is TransferState.Completed }.folderFiles!!.done == 2)
     }
 
