@@ -4,6 +4,7 @@ import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.isUnanswered
 import sh.portus.domain.model.map
 import sh.portus.domain.port.outbound.SftpSession
 
@@ -20,6 +21,8 @@ internal suspend fun SftpSession.place(
     replacing: Boolean,
 ): DomainResult<RemotePath, SftpError> {
     val existing = if (replacing) stat(to) else null
+    // Without an answer nobody knows what is there: replacing it, or taking another name, would be a guess.
+    if (existing is DomainResult.Failure && existing.error.isUnanswered) return existing
     if (existing is DomainResult.Success && !existing.value.isNavigableDirectory) {
         val replaced = rename(from, to, replace = true)
         if (replaced.errorOrNull() !is SftpError.AlreadyExists) return replaced.map { to }

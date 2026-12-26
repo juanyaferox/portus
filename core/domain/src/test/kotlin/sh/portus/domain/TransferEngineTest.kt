@@ -201,6 +201,71 @@ class TransferEngineTest {
         }
     }
 
+    private suspend fun Harness.upload(name: String, content: ByteArray, policy: ConflictPolicy) {
+        sources.add("ref:$name", name, content)
+        val plan = (service.planUpload(hostId, RemotePath.of("/srv"), listOf("ref:$name")) as DomainResult.Success).value
+        service.enqueueUploads(plan, policy)
+        scope.advanceUntilIdle()
+    }
+
+    @Test
+    fun `a rename whose answer never came does not delete the file it put in place`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val file = RemotePath.of("/srv/nginx.conf")
+            h.fs.posixRename = true
+            h.fs.putFile(file, "old".toByteArray())
+            h.fs.unansweredRenames += file
+
+            h.upload("nginx.conf", "server {}".toByteArray(), ConflictPolicy.OVERWRITE)
+
+            assertEquals("server {}", h.fs.contents[file]?.decodeToString())
+            assertTrue(h.task("nginx.conf").state is TransferState.Completed, "${h.task("nginx.conf").state}")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a file the server did not get to look up is not taken for a free name`() = runTest {
+        for (unanswered in listOf("/srv/photo.jpg", "/srv/photo (1).jpg")) {
+            val h = Harness(this)
+            try {
+                h.connect()
+                h.fs.posixRename = true
+                h.fs.putFile(RemotePath.of("/srv/photo.jpg"), "old".toByteArray())
+                h.fs.putFile(RemotePath.of("/srv/photo (1).jpg"), "older".toByteArray())
+                h.fs.unansweredStats += RemotePath.of(unanswered)
+
+                h.upload("photo.jpg", "new".toByteArray(), ConflictPolicy.KEEP_BOTH)
+
+                val saved = h.fs.contents.mapKeys { it.key.name }.mapValues { it.value.decodeToString() }
+                assertEquals(mapOf("photo.jpg" to "old", "photo (1).jpg" to "older", "photo (2).jpg" to "new"), saved, unanswered)
+            } finally {
+                h.close()
+            }
+        }
+    }
+
+    @Test
+    fun `an upload is not started over because the server did not say how much of it arrived`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val payload = bytes(1024 * 1024)
+            h.fs.transferFaults += FakeRemoteFileSystem.TransferFault(afterBytes = 700L * 1024)
+            h.fs.unansweredStats += TransferRemoteFileService.uploadTempPathFor(RemotePath.of("/srv/video.mp4"))
+
+            h.upload("video.mp4", payload, ConflictPolicy.KEEP_BOTH)
+
+            assertArrayEquals(payload, h.fs.contents[RemotePath.of("/srv/video.mp4")])
+            assertTrue(h.fs.bytesUploaded < 1.5 * payload.size, "uploaded=${h.fs.bytesUploaded}")
+        } finally {
+            h.close()
+        }
+    }
+
     @Test
     fun `overwrite replaces the remote file in one step, never leaving the server without it`() = runTest {
         val h = Harness(this)

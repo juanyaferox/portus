@@ -1,5 +1,7 @@
 package sh.portus.domain
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -7,6 +9,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -269,6 +272,24 @@ class SessionCoordinatorAndUseCasesTest {
         assertEquals(2, rig.engine.connectCalls)
         assertTrue(rig.engine.lastSession!!.isAlive)
         assertTrue(losses.isEmpty(), "no loss: $losses")
+    }
+
+    @Test
+    fun `What was going on when the user disconnects does not bring the session back`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.saveHost("nas", "192.0.2.5")
+        rig.manageSessions.connect(id)
+        val answer = CompletableDeferred<Unit>()
+        rig.engine.lastSession!!.fs.listGate = { answer.await() }
+        val listing = async { rig.coordinator.withActiveSession(id) { it.listDirectory(RemotePath.ROOT) } }
+        runCurrent()
+
+        rig.manageSessions.disconnect(id)
+        answer.complete(Unit)
+
+        assertTrue(listing.await() is DomainResult.Failure)
+        assertNull(rig.statusOf(id))
+        assertEquals(1, rig.engine.connectCalls)
     }
 
     @Test

@@ -30,6 +30,8 @@ import sh.portus.domain.port.outbound.DispatcherProvider
 import sh.portus.domain.port.outbound.NetworkMonitor
 import sh.portus.domain.port.outbound.PreferencesRepository
 import sh.portus.domain.port.outbound.ThumbnailStore
+import java.io.IOException
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
@@ -261,10 +263,23 @@ class ThumbnailService(
                         limiter.withPermit {
                             if (!mayFetch()) return@withPermit
                             val stored = store.store(cacheKey, kind) { out ->
+                                val limit = BoundedOutputStream(out, maxSourceBytes)
                                 // Never reconnect for a thumbnail: a closed session must stay closed.
-                                coordinator.withConnectedSession(hostId) { session ->
-                                    session.transferOps?.downloadTo(node.path, out)
-                                        ?: DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
+                                val downloaded = try {
+                                    coordinator.withConnectedSession(hostId) { session ->
+                                        session.transferOps?.downloadTo(
+                                            path = node.path,
+                                            destination = limit,
+                                            isCancelled = { limit.exceeded },
+                                        ) ?: DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
+                                    }
+                                } catch (_: ThumbnailLimitExceeded) {
+                                    DomainResult.err(SftpError.Unknown("Miniatura demasiado grande"))
+                                }
+                                if (limit.exceeded) {
+                                    DomainResult.err(SftpError.Unknown("Miniatura demasiado grande"))
+                                } else {
+                                    downloaded
                                 }
                             }
                             when (stored) {
@@ -318,5 +333,38 @@ class ThumbnailService(
             val digest = MessageDigest.getInstance("SHA-1").digest(raw.toByteArray(StandardCharsets.UTF_8))
             return digest.joinToString("") { "%02x".format(it) }
         }
+    }
+
+    private class ThumbnailLimitExceeded : IOException("Thumbnail source exceeds size limit")
+
+    private class BoundedOutputStream(
+        private val delegate: OutputStream,
+        private val limitBytes: Long,
+    ) : OutputStream() {
+        @Volatile
+        var exceeded: Boolean = false
+            private set
+        private var written: Long = 0L
+
+        override fun write(b: Int) {
+            if (written + 1L > limitBytes) {
+                exceeded = true
+                throw ThumbnailLimitExceeded()
+            }
+            delegate.write(b)
+            written += 1L
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (len <= 0) return
+            if (written + len > limitBytes) {
+                exceeded = true
+                throw ThumbnailLimitExceeded()
+            }
+            delegate.write(b, off, len)
+            written += len
+        }
+
+        override fun flush() = delegate.flush()
     }
 }

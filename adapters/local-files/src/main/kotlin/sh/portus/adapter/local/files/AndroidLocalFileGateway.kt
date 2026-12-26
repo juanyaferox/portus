@@ -14,8 +14,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.LocalFileRef
-import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.localSaveReason
 import sh.portus.domain.port.outbound.LocalFileGateway
 import sh.portus.domain.port.outbound.RandomAccessSink
 import java.io.BufferedOutputStream
@@ -510,11 +510,4 @@ private class FileChannelRandomAccessSink(
 }
 
 /** A failed local write, worded by its cause: a full phone or any other write problem. */
-internal fun Throwable.toLocalSaveError(fileName: String): SftpError {
-    val outOfSpace = generateSequence(this) { it.cause }.any { cause ->
-        val message = cause.message.orEmpty()
-        "ENOSPC" in message || "No space left" in message
-    }
-    val reason = if (outOfSpace) FailureReason.LOCAL_STORAGE_FULL else FailureReason.LOCAL_SAVE_FAILED
-    return SftpError.Failed(reason, fileName)
-}
+internal fun Throwable.toLocalSaveError(fileName: String): SftpError = SftpError.Failed(localSaveReason(), fileName)

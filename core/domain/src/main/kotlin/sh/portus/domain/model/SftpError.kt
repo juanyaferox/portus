@@ -79,6 +79,14 @@ data class BusyItem(
     val isUpload: Boolean,
 )
 
+/**
+ * The server never answered: it may have done what it was asked or not, so nothing can be concluded
+ * from this (that a file is not there, say), and asking again later makes sense.
+ */
+val SftpError.isUnanswered: Boolean
+    get() = this is SftpError.Disconnected || this is SftpError.Unreachable ||
+        (this is SftpError.Failed && reason == FailureReason.SERVER_TIMED_OUT)
+
 enum class FailureReason {
     /** A file on the phone (to upload) could not be opened or read. */
     LOCAL_FILE_UNREADABLE,
@@ -124,4 +132,19 @@ enum class FailureReason {
 
     /** The server form reached the domain with fields missing or an invalid port. */
     INCOMPLETE_HOST,
+
+    /** The server stopped answering an operation while the session stayed open. */
+    SERVER_TIMED_OUT,
+
+    /** Client and server have no SSH cipher, key exchange, or host-key algorithm in common. */
+    ENCRYPTION_MISMATCH,
+}
+
+/** Why the phone could not write a file: it is full, or anything else. */
+fun Throwable.localSaveReason(): FailureReason {
+    val outOfSpace = generateSequence(this) { it.cause }.any { cause ->
+        val message = cause.message.orEmpty()
+        "ENOSPC" in message || "No space left" in message
+    }
+    return if (outOfSpace) FailureReason.LOCAL_STORAGE_FULL else FailureReason.LOCAL_SAVE_FAILED
 }

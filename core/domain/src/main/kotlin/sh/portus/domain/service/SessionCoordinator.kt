@@ -35,6 +35,7 @@ import sh.portus.domain.model.ResolvedCredentials
 import sh.portus.domain.model.SessionStatus
 import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.isUnanswered
 import sh.portus.domain.port.outbound.ClockPort
 import sh.portus.domain.port.outbound.DispatcherProvider
 import sh.portus.domain.port.outbound.HostKeyVerificationResult
@@ -258,6 +259,8 @@ class SessionCoordinator(
 
         val attempt = block(live)
         if (attempt is DomainResult.Failure && attempt.error is SftpError.Disconnected) {
+            // The user disconnected meanwhile: what that cut short must not bring the session back.
+            if (hostId !in _sessions.value) return@withContext attempt
             // Only drop the shared session when it is really dead: a Disconnected error can also come
             // from an auxiliary transfer connection while browsing (and other transfers) still work.
             if (!live.isAlive) {
@@ -300,12 +303,12 @@ class SessionCoordinator(
         }
     }
 
-    suspend fun disconnect(hostId: HostId) = withContext(dispatchers.io) {
+    suspend fun disconnect(hostId: HostId): Unit = withContext(dispatchers.io) {
         _explicitDisconnects.tryEmit(hostId)
         lastSessionStore.update { it.after(hostId, LastSessionState.CLOSED_BY_USER) }
         val removed = mutex.withLock { liveSessions.remove(hostId) }
-        removed?.let { runCatching { it.close() } }
         _sessions.update { it - hostId }
+        removed?.let { runCatching { it.close() } }
     }
 
     /**
@@ -337,9 +340,12 @@ class SessionCoordinator(
     /** Whether [session] answers a request within [timeoutMillis]; any reply but a dropped link counts. */
     private suspend fun answers(session: SftpSession, timeoutMillis: Long): Boolean {
         val reply = probeScope.async { session.realPath(RemotePath.ROOT) }
-        val result = withTimeoutOrNull(timeoutMillis) { reply.await() } ?: return false
-        val dropped = result is DomainResult.Failure && result.error is SftpError.Disconnected
-        return !dropped && session.isAlive
+        val result = withTimeoutOrNull(timeoutMillis) { reply.await() } ?: run {
+            reply.cancel()
+            return false
+        }
+        val unanswered = result is DomainResult.Failure && result.error.isUnanswered
+        return !unanswered && session.isAlive
     }
 
     /** The server that entering the app brings back by itself; see [ManageSessionsUseCase.sessionToResume]. */

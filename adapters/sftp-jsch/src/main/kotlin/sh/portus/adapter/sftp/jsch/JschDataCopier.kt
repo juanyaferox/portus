@@ -9,8 +9,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.RemotePath
@@ -26,27 +24,26 @@ import java.nio.ByteBuffer
 /**
  * Copies inside the server with `copy-data` (OpenSSH 9.0+): the server moves the bytes between two files
  * open on one channel. JSch can not send it, so all that writes goes over a raw channel of its own,
- * [RawSftp]. The [browser] channel only reads what there is to copy, one request at a time under its
- * [lock], so the user can go on browsing meanwhile.
+ * [RawSftp]. What there is to copy is read over the [browser] channels, one request at a time, so the
+ * user can go on browsing meanwhile.
  */
 internal class JschDataCopier(
     private val session: Session,
-    private val browser: ChannelSftp,
-    private val lock: Mutex,
+    private val browser: BrowseChannels,
+    private val silenceMillis: Long,
     private val errorMapper: (SftpException, RemotePath?) -> SftpError,
 ) {
     suspend fun copy(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError>? = withContext(Dispatchers.IO) {
-        if (browser.getExtension(COPY_DATA) != COPY_DATA_VERSION) return@withContext null
         val copy = Copy(from, to)
         try {
+            if (read { channel.getExtension(COPY_DATA) } != COPY_DATA_VERSION) return@withContext null
             val copied = RawSftp(session).use { copy.run { it.copyAll() } }
             if (copied) DomainResult.ok(Unit) else null
         } catch (e: Exception) {
             copy.undo()
             if (e is CancellationException) throw e
             val error = when {
-                // JSch closes this channel first when the link drops, before the one that reports it.
-                !session.isConnected || !browser.isConnected -> SftpError.Disconnected(e.message)
+                !session.isConnected -> SftpError.Disconnected(e.message)
                 e is SftpException -> errorMapper(e, copy.current)
                 else -> null
             }
@@ -54,6 +51,8 @@ internal class JschDataCopier(
             if (error != null && isFinal) DomainResult.err(error) else null
         }
     }
+
+    private suspend fun <T> read(request: BrowseOp.() -> T): T = browser.run(silenceMillis, request)
 
     private class Made(val path: RemotePath, val attrs: SftpATTRS)
 
@@ -84,7 +83,7 @@ internal class JschDataCopier(
         }
 
         suspend fun RawSftp.copyAll(): Boolean {
-            val attrs = lock.withLock { browser.lstat(from.quoted) }
+            val attrs = read { channel.lstat(from.quoted) }
             if (attrs.isSpecial) throw IOException("Not a file, folder or link")
             // Check before creating anything so an existing target is untouched and an interrupted create of a new target can be undone.
             val check = ask(SftpRequest(SSH_FXP_LSTAT) { writePath(target) })
@@ -128,8 +127,7 @@ internal class JschDataCopier(
                 current = to
                 reply.orThrow()
             }
-            for (raw in lock.withLock { browser.ls(from.quoted) }) {
-                val lsEntry = raw as? ChannelSftp.LsEntry ?: continue
+            for (lsEntry in read { lsEntries(from.quoted) }) {
                 val child = from.entry(lsEntry.filename) ?: continue
                 // Opening a pipe blocks until someone writes to it; and a folder copied into itself never ends.
                 if (lsEntry.attrs.isSpecial || child == target) continue
@@ -138,7 +136,7 @@ internal class JschDataCopier(
         }
 
         private suspend fun RawSftp.copyLink(from: RemotePath, to: RemotePath, attrs: SftpATTRS) {
-            val pointsTo = lock.withLock { browser.readlink(from.quoted) }
+            val pointsTo = read { channel.readlink(from.quoted) }
             val reply = trackCreate(to, attrs, { it.isOk }) {
                 ask(SftpRequest(SSH_FXP_SYMLINK) { writeField(pointsTo.toByteArray()); writePath(to) })
             }
