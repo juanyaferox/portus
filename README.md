@@ -18,6 +18,9 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
 * **Explorador en lista o cuadrícula:**
   * **Lista** por defecto, o cuadrícula de **2 a 6** columnas (desde Ajustes, barra rápida y gesto *pinch-to-zoom*).
   * Múltiples pestañas de sesiones activas, *breadcrumbs* interactivos, filtro rápido, toggle `.dotfiles`, carpetas primero y ordenación por nombre/tamaño/fecha/extensión.
+  * El filtro abre el teclado al aparecer; su tecla de buscar lo guarda y deja la lista filtrada a la vista.
+  * Deslizar hacia abajo actualiza la carpeta, también si está vacía o no se pudo abrir. Una carpeta que no se pudo leer lo dice; no se presenta como vacía.
+  * Con dos dedos solo cambian las columnas: no se cambia de pantalla, ni se selecciona, ni se actualiza.
 * **Navegación predecible:**
   * La app recuerda el último servidor al que te conectaste y cómo acabó su sesión:
     * Si lo dejaste conectado, o se cortó sin que lo desconectaras tú (caída de la red o del servidor), al abrir la app o volver a ella se reconecta solo, en segundo plano: no cambia de pantalla ni avisa. El explorador ya tiene la sesión cuando entras.
@@ -27,6 +30,8 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * Deslizando a los lados se pasa entre Servidores, Explorar y Ajustes, en el orden del dock y sin dar la vuelta en los extremos. Mientras seleccionas en el explorador no se desliza.
   * El «atrás» del sistema tiene al explorador como casa: desde Servidores o Ajustes lleva siempre al explorador.
   * En el explorador, el «atrás» del sistema vuelve a la carpeta abierta antes (también si la repites: X → Y → X vuelve a Y y luego a X), hasta la carpeta en la que empezó la sesión. Solo cuenta lo que llegó a abrirse.
+  * Cada carpeta se queda donde la dejaste: al volver a ella, la lista está a la misma altura. Una carpeta nueva empieza arriba. Se recuerdan las últimas 50.
+  * Si una carpeta tarda en abrirse, cuatro píxeles corren en la fila que tocaste, o en la ruta si no está en la lista. Un doble toque no abre lo que aparece debajo del dedo.
   * La flecha junto a la ruta sube a la carpeta superior en la jerarquía, sin mirar el historial. En `/` se queda en su sitio, atenuada e inactiva, sin mensaje.
   * «Ir a ruta» solo abre carpetas. Si la ruta escrita es un archivo, el explorador se queda donde estaba y avisa: «archivo.jpg» es un archivo, no una carpeta.
   * Solo en vertical: la app no gira aunque el móvil tenga la rotación automática activada.
@@ -47,6 +52,7 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
     * Al confirmar un borrado, los elementos salen de la lista al momento y la selección se cierra. Si el servidor no deja borrar alguno, vuelve solo lo que sigue ahí y un aviso dice por qué. Lo que ya no existía cuenta como borrado.
     * Lo que se está subiendo o descargando (o contiene algo que lo está, aunque esté en pausa o en espera) no se puede borrar, renombrar ni mover: no se toca nada de lo seleccionado y el aviso dice qué cancelar («fotos» se está subiendo. Cancela esa subida para poder borrar.).
     * Renombrar y crear nunca pisan lo que ya hay: si el nombre está ocupado, el diálogo sigue abierto con lo escrito y lo dice bajo el campo («Ya hay un elemento con ese nombre»). Cambiar solo mayúsculas o minúsculas funciona.
+    * Renombrar empieza con el nombre seleccionado y la extensión fuera de la selección.
     * Si se aplica un mismo modo a archivos y carpetas a la vez, las carpetas llevan además `x` donde hay `r`, para poder seguir abriéndolas; la hoja y el aviso dicen con qué modo se quedan.
     * Solo queda seleccionado lo que se ve: lo que esconde el filtro, o ya no está al refrescar, sale de la selección.
   * **Botón «+»** junto al dock, solo en el explorador y con el servidor conectado. Al tocarlo, el dock se convierte en la barra **Subir · Carpeta · Pegar · Más**, con una «×» donde estaba el «+». La «×» o el «atrás» la cierran; cambiar de pantalla o perder la conexión también.

@@ -5,13 +5,19 @@ import sh.portus.designsystem.compose.components.PortusMenuItem
 import sh.portus.designsystem.compose.components.PortusMenu
 import sh.portus.designsystem.compose.components.CellHeader
 import sh.portus.designsystem.compose.components.DockClearance
+import sh.portus.designsystem.compose.components.PortusMotion
+import sh.portus.designsystem.compose.components.PortusPullPixels
+import sh.portus.designsystem.compose.components.PortusRunningPixels
 import sh.portus.designsystem.compose.components.PortusScreenSwitch
 import sh.portus.designsystem.compose.components.PortusAppear
+import sh.portus.designsystem.compose.components.splitFileExtension
 import sh.portus.designsystem.compose.components.topFadingEdge
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -29,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -47,12 +54,17 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.SaveableStateHolder
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -64,13 +76,20 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import sh.portus.designsystem.compose.components.DialogTone
 import sh.portus.designsystem.compose.components.PortusDialog
 import sh.portus.designsystem.compose.components.PortusDialogText
@@ -135,6 +154,8 @@ fun BrowserScreen(
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
+    // Up here, to outlive a lost connection, when the folder leaves the screen.
+    val places = rememberFolderPlaces()
 
     if (!state.hasActiveSession) {
         Column(modifier = modifier.fillMaxSize()) {
@@ -178,6 +199,8 @@ fun BrowserScreen(
             if (state.canBrowse) BrowserDirectoryHero(state = state, onIntent = onIntent)
             PortusAppear(visible = state.canBrowse && state.searchOpen) {
                 InlineSearchBar(
+                    // Coming up, not already there as the explorer comes back on screen.
+                    takesFocus = remember { transition.currentState != EnterExitState.Visible },
                     query = state.searchQuery,
                     onQueryChange = { onIntent(BrowserIntent.UpdateSearchQuery(it)) },
                     onClose = { onIntent(BrowserIntent.ClearSearch) },
@@ -206,7 +229,7 @@ fun BrowserScreen(
         }
 
         if (state.canBrowse) {
-            BrowserFolderBody(state = state, onIntent = onIntent)
+            BrowserFolderBody(state = state, places = places, onIntent = onIntent)
         } else {
             // No connection: nothing of the folder seen before, only what happened and the way back.
             SessionOfflineState(
@@ -247,13 +270,15 @@ fun BrowserScreen(
 /** The open folder: the list or grid (what is on the clipboard waits behind the «+» bar's «Pegar»). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ColumnScope.BrowserFolderBody(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
-    val colors = PortusThemeTokens.colors
+private fun ColumnScope.BrowserFolderBody(state: BrowserState, places: FolderPlaces, onIntent: (BrowserIntent) -> Unit) {
+    val pull = rememberPullToRefreshState()
     // File list (columns == 1) or grid (columns >= 2), with pinch-to-zoom between modes
     Box(
         modifier = Modifier
             .weight(1f)
             .fillMaxWidth()
+            // Searching: the last results end above the keyboard, not behind it.
+            .imePadding()
             .pinchGridColumns(
                 onZoomIn = { onIntent(BrowserIntent.PinchZoomIn) },
                 onZoomOut = { onIntent(BrowserIntent.PinchZoomOut) },
@@ -262,28 +287,108 @@ private fun ColumnScope.BrowserFolderBody(state: BrowserState, onIntent: (Browse
         PullToRefreshBox(
             isRefreshing = state.isRefreshing,
             onRefresh = { onIntent(BrowserIntent.Refresh) },
+            state = pull,
+            indicator = {
+                PortusPullPixels(
+                    pulled = { pull.distanceFraction },
+                    refreshing = state.isRefreshing,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
+            },
             modifier = Modifier.fillMaxSize(),
         ) {
             // A new folder slides in from the side it was reached from; a new layout fades in place.
             PortusScreenSwitch(
                 targetState = state,
-                contentKey = { it.currentPath to (it.gridColumns <= 1) },
+                contentKey = { it.placeKey },
                 direction = { from, to -> to.currentPath.depth().compareTo(from.currentPath.depth()) },
                 label = "folder",
                 modifier = Modifier.fillMaxSize(),
             ) { shown ->
-                when {
-                    shown.isLoading && shown.items.isEmpty() -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = colors.accent)
-                        }
+                places.Keep(shown.placeKey) {
+                    val onItemIntent = rememberAimedTaps(onIntent)
+                    when {
+                        shown.items.isEmpty() && shown.openingPath == shown.currentPath -> OpeningFolder(shown)
+                        shown.items.isEmpty() -> EmptyFolder(state = shown, onIntent = onIntent)
+                        shown.gridColumns <= 1 -> InstrumentFileList(state = shown, onIntent = onItemIntent)
+                        else -> FileGrid(state = shown, onIntent = onItemIntent)
                     }
-                    shown.items.isEmpty() -> EmptyFolder(state = shown, onIntent = onIntent)
-                    shown.gridColumns <= 1 -> InstrumentFileList(state = shown, onIntent = onIntent)
-                    else -> FileGrid(state = shown, onIntent = onIntent)
                 }
             }
         }
+    }
+}
+
+/** Nothing is listed because nothing has been read, yet or at all: this is no empty folder. */
+private val BrowserState.isUnread: Boolean
+    get() = items.isEmpty() && searchQuery.isBlank() && (errorMessage != null || openingPath == currentPath)
+
+/** What has its own scroll: each folder of each server, as a list and as a grid. */
+private val BrowserState.placeKey: String get() = "$activeHostId:$currentPath:${if (gridColumns <= 1) "list" else "grid"}"
+
+/** Where each of the last [KEPT_PLACES] folders was scrolled to, to land there when it opens again. */
+private class FolderPlaces(private val holder: SaveableStateHolder, private val recent: ArrayList<String>) {
+    @Composable
+    fun Keep(key: String, content: @Composable () -> Unit) {
+        LaunchedEffect(key) {
+            recent.remove(key)
+            recent.add(key)
+            if (recent.size > KEPT_PLACES) holder.removeState(recent.removeAt(0))
+        }
+        holder.SaveableStateProvider(key, content)
+    }
+}
+
+private const val KEPT_PLACES = 50
+
+@Composable
+private fun rememberFolderPlaces(): FolderPlaces {
+    val holder = rememberSaveableStateHolder()
+    val recent = rememberSaveable { ArrayList<String>() }
+    return remember(holder, recent) { FolderPlaces(holder, recent) }
+}
+
+/**
+ * A folder that has just come up opens nothing for as long as a double tap lasts: a tap that quick
+ * was meant for the folder before, not for what appeared under the finger.
+ */
+@Composable
+private fun rememberAimedTaps(onIntent: (BrowserIntent) -> Unit): (BrowserIntent) -> Unit {
+    val latest by rememberUpdatedState(onIntent)
+    val doubleTapMillis = LocalViewConfiguration.current.doubleTapTimeoutMillis
+    var settled by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(doubleTapMillis)
+        settled = true
+    }
+    return remember { { intent -> if (settled || intent !is BrowserIntent.ClickItem) latest(intent) } }
+}
+
+/** The folder being opened, once it takes long enough to need saying; a quick one shows no sign. */
+@Composable
+private fun slowlyOpening(state: BrowserState): String? {
+    var slow by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.openingPath) {
+        if (state.openingPath != null) delay(SLOW_OPENING_MILLIS)
+        slow = state.openingPath
+    }
+    return slow.takeIf { it == state.openingPath }
+}
+
+private const val SLOW_OPENING_MILLIS = 150L
+
+/** Nothing listed yet: the light that runs on a tapped row, in the middle. */
+@Composable
+private fun OpeningFolder(state: BrowserState) {
+    if (slowlyOpening(state) == null) return
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier.fillMaxSize().padding(bottom = 96.dp),
+    ) {
+        PortusRunningPixels()
+        Spacer(Modifier.height(12.dp))
+        PortusMicroLabel(text = "abriendo carpeta")
     }
 }
 
@@ -530,6 +635,10 @@ private fun BrowserPathBreadcrumbs(
         state.breadcrumbs.dropLast(1)
     }
 
+    // What opens slowly and is not a row that says so itself: a folder on this path, a bookmark, a
+    // step back. The path tells it.
+    val opening = slowlyOpening(state)?.takeIf { path -> path != state.currentPath && state.items.none { it.path == path } }
+
     LaunchedEffect(visibleSegments) {
         scrollState.animateScrollTo(scrollState.maxValue)
     }
@@ -575,10 +684,15 @@ private fun BrowserPathBreadcrumbs(
                         color = colors.textDim,
                     )
                 }
+                val ink by animateColorAsState(
+                    targetValue = if (seg.fullPath == opening) colors.accent else if (isLastShown) colors.textMuted else colors.textDim,
+                    animationSpec = PortusMotion.arrive(),
+                    label = "crumb",
+                )
                 Text(
                     text = seg.label,
                     style = mono.path,
-                    color = if (isLastShown) colors.textMuted else colors.textDim,
+                    color = ink,
                     maxLines = 1,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
@@ -594,17 +708,25 @@ private fun BrowserPathBreadcrumbs(
                 )
             }
         }
+        if (opening != null) {
+            Spacer(Modifier.width(10.dp))
+            PortusRunningPixels(Modifier.semantics { contentDescription = "Abriendo" })
+        }
     }
 }
 
 @Composable
 private fun InlineSearchBar(
+    takesFocus: Boolean,
     query: String,
     onQueryChange: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
+    val focus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(focus) { if (takesFocus) focus.requestFocus() }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -618,6 +740,9 @@ private fun InlineSearchBar(
             label = null,
             placeholder = "Filtrar en esta carpeta…",
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
+            // The list filters as you type: the key only puts the keyboard away to see it.
+            onKeyboardAction = { focusManager.clearFocus() },
+            focusRequester = focus,
             modifier = Modifier.weight(1f),
         )
         PortusCircleButton(
@@ -735,7 +860,7 @@ private fun InstrumentControlStrip(
 
             Spacer(Modifier.width(12.dp))
             Text(
-                text = state.totalCount.toString(),
+                text = if (state.isUnread) "--" else state.totalCount.toString(),
                 style = dot.counter,
                 color = colors.textPrimary,
             )
@@ -814,6 +939,7 @@ private fun InstrumentFileList(state: BrowserState, onIntent: (BrowserIntent) ->
     val listState = rememberLazyListState()
     // One width for every row, so names line up: room for the longest number or type.
     val gutterWidth = rememberRowGutterWidth(itemCount = state.items.size, numbered = state.showItemIndex)
+    val opening = slowlyOpening(state)
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(top = 4.dp, bottom = DockClearance + 4.dp),
@@ -840,6 +966,7 @@ private fun InstrumentFileList(state: BrowserState, onIntent: (BrowserIntent) ->
                 dividerVisible = !prevSelected,
                 thumbnail = thumbnail,
                 density = tileDensity,
+                isOpening = item.path == opening,
                 onClick = { onIntent(BrowserIntent.ClickItem(item.path)) },
                 onLongClick = { onIntent(BrowserIntent.LongPressItem(item.path)) },
                 modifier = Modifier.animateItem(),
@@ -851,6 +978,7 @@ private fun InstrumentFileList(state: BrowserState, onIntent: (BrowserIntent) ->
 @Composable
 private fun FileGrid(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
     val gap = if (state.gridColumns <= 3) 8.dp else 6.dp
+    val opening = slowlyOpening(state)
     val tileDensity = state.density.toTileDensity()
     val gridState = rememberLazyGridState()
     LazyVerticalGrid(
@@ -881,6 +1009,7 @@ private fun FileGrid(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
                 metaOverflow = item.metaOverflow,
                 columns = state.gridColumns,
                 isSelected = item.isSelected,
+                isOpening = item.path == opening,
                 onClick = { onIntent(BrowserIntent.ClickItem(item.path)) },
                 onLongClick = { onIntent(BrowserIntent.LongPressItem(item.path)) },
                 thumbnail = thumbnail,
@@ -917,27 +1046,36 @@ private val FileItemUi.metaOverflow: TextOverflow
 private fun EmptyFolder(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
     val colors = PortusThemeTokens.colors
     val dot = PortusThemeTokens.dot
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-                .padding(horizontal = 28.dp)
-                .padding(bottom = 96.dp),
-        ) {
-            Text(
-                text = "00",
-                style = dot.stat,
-                color = colors.border,
-            )
-            Spacer(Modifier.height(8.dp))
-            PortusMicroLabel(
-                text = if (state.searchQuery.isNotBlank()) "sin coincidencias" else "carpeta vacía",
-            )
-            state.errorMessage?.let { err ->
-                Spacer(Modifier.height(10.dp))
-                Text(text = err.toSpanishText(), fontSize = 13.sp, color = colors.danger, textAlign = TextAlign.Center)
-                Spacer(Modifier.height(14.dp))
-                PortusMiniPill(label = "Reintentar", active = true, onClick = { onIntent(BrowserIntent.Refresh) })
+    // A list of one, so that it can be pulled down to refresh like any other folder.
+    LazyColumn(Modifier.fillMaxSize()) {
+        item {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .fillParentMaxSize()
+                    .padding(horizontal = 28.dp)
+                    .padding(bottom = 96.dp),
+            ) {
+                Text(
+                    text = if (state.isUnread) "--" else "00",
+                    style = dot.stat,
+                    color = colors.border,
+                )
+                Spacer(Modifier.height(8.dp))
+                PortusMicroLabel(
+                    text = when {
+                        state.isUnread -> "no se pudo abrir"
+                        state.searchQuery.isNotBlank() -> "sin coincidencias"
+                        else -> "carpeta vacía"
+                    },
+                )
+                state.errorMessage?.let { err ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(text = err.toSpanishText(), fontSize = 13.sp, color = colors.danger, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(14.dp))
+                    PortusMiniPill(label = "Reintentar", active = true, onClick = { onIntent(BrowserIntent.Refresh) })
+                }
             }
         }
     }
@@ -1339,6 +1477,8 @@ private fun BrowserActionDialog(
             title = "Renombrar",
             label = "Nuevo nombre",
             value = dialog.newName,
+            // Ready to type another name over it; the extension is left alone.
+            initialSelection = TextRange(0, if (dialog.isDirectory) dialog.newName.length else splitFileExtension(dialog.newName).first.length),
             confirmText = "Renombrar",
             onValueChange = update,
             onConfirm = confirm,
@@ -1441,6 +1581,7 @@ private fun InputDialog(
     keyboardType: KeyboardType = KeyboardType.Text,
     error: String? = null,
     isSending: Boolean = false,
+    initialSelection: TextRange = TextRange(value.length),
 ) {
     val canConfirm = value.isNotBlank() && !isSending
     val focus = remember { FocusRequester() }
@@ -1467,6 +1608,7 @@ private fun InputDialog(
             ),
             onKeyboardAction = { if (canConfirm) onConfirm() },
             focusRequester = focus,
+            initialSelection = initialSelection,
             error = error,
         )
     }
@@ -1581,7 +1723,9 @@ private fun OfflineNotice(lost: Boolean, hostName: String, reason: UiMessage, on
 }
 
 /**
- * Two-finger pinch-to-zoom detector that leaves single-finger vertical scroll untouched.
+ * Two-finger pinch-to-zoom detector that leaves single-finger vertical scroll untouched. From the
+ * second finger until the last one lifts the gesture is all its own: what is under it neither
+ * scrolls, selects nor refreshes, and the screens beside do not move.
  * Pinch apart (zoom > 1.24) => fewer, larger columns (zoomIn, down to 1 = Instrument list).
  * Pinch together (zoom < 0.80) => more, denser columns (zoomOut, up to 6).
  */
@@ -1592,10 +1736,13 @@ private fun Modifier.pinchGridColumns(
     awaitEachGesture {
         awaitFirstDown(requireUnconsumed = false)
         var cumulativeZoom = 1f
+        var pinching = false
         do {
-            val event = awaitPointerEvent()
+            // On its way down to the rows, before any of them can take it.
+            val event = awaitPointerEvent(PointerEventPass.Initial)
             val pressedCount = event.changes.count { it.pressed }
             if (pressedCount >= 2) {
+                pinching = true
                 val zoomChange = event.calculateZoom()
                 cumulativeZoom *= zoomChange
                 if (cumulativeZoom > 1.24f) {
@@ -1606,6 +1753,7 @@ private fun Modifier.pinchGridColumns(
                     cumulativeZoom = 1f
                 }
             }
+            if (pinching) event.changes.forEach { it.consume() }
         } while (event.changes.any { it.pressed })
     }
 }
