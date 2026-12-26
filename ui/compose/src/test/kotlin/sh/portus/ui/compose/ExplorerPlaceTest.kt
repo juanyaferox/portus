@@ -1,11 +1,16 @@
 package sh.portus.ui.compose
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -267,4 +272,56 @@ class ExplorerPlaceTest {
         compose.onNodeWithText("Reintentar").assertIsDisplayed()
         assertPullingRefreshes()
     }
+
+    /**
+     * One finger that moves by [lead], a second one beside it; both rest [restMillis], open while
+     * they drift by [drift], and lift one after the other.
+     */
+    private fun assertPinchingOnlyChangesTheGrid(drift: Offset, lead: Offset = Offset.Zero, restMillis: Long = 0) {
+        lateinit var pages: PagerState
+        state = srv.copy(gridColumns = 3)
+        compose.setContent {
+            pages = rememberTabPages(PortusTab.BROWSER)
+            PortusTabPager(pages = pages, swipeEnabled = true, modifier = Modifier.fillMaxSize()) { tab ->
+                Box(Modifier.fillMaxSize()) { if (tab == PortusTab.BROWSER) Screen() }
+            }
+        }
+        compose.waitForIdle()
+
+        compose.onRoot().performTouchInput {
+            down(0, Offset(width * 0.4f, height * 0.45f))
+            if (lead != Offset.Zero) repeat(4) { moveBy(0, lead / 4f) }
+            down(1, Offset(width * 0.6f, height * 0.5f))
+            advanceEventTime(restMillis)
+            repeat(20) {
+                updatePointerBy(0, drift / 20f)
+                updatePointerBy(1, drift / 20f + Offset(0f, height * 0.01f))
+                move()
+            }
+            up(1)
+            repeat(10) {
+                updatePointerBy(0, drift / 20f)
+                move()
+            }
+            up(0)
+        }
+        compose.waitForIdle()
+
+        assertEquals(PortusTab.BROWSER, pages.tab)
+        assertEquals(setOf<BrowserIntent>(BrowserIntent.PinchZoomIn), intents.toSet())
+        compose.onNodeWithText("dir10/").assertIsDisplayed()
+    }
+
+    @Test
+    fun pinchingDownwardsDoesNotRefresh() = assertPinchingOnlyChangesTheGrid(drift = Offset(0f, 700f))
+
+    @Test
+    fun pinchingOnceOneFingerIsPullingDoesNotRefresh() =
+        assertPinchingOnlyChangesTheGrid(drift = Offset(0f, 700f), lead = Offset(0f, 80f))
+
+    @Test
+    fun pinchingSidewaysDoesNotChangeTheScreen() = assertPinchingOnlyChangesTheGrid(drift = Offset(-700f, 0f))
+
+    @Test
+    fun pinchingAfterRestingBothFingersDoesNotSelect() = assertPinchingOnlyChangesTheGrid(drift = Offset.Zero, restMillis = 700)
 }

@@ -73,6 +73,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.Role
@@ -1702,7 +1703,9 @@ private fun OfflineNotice(lost: Boolean, hostName: String, reason: UiMessage, on
 }
 
 /**
- * Two-finger pinch-to-zoom detector that leaves single-finger vertical scroll untouched.
+ * Two-finger pinch-to-zoom detector that leaves single-finger vertical scroll untouched. From the
+ * second finger until the last one lifts the gesture is all its own: what is under it neither
+ * scrolls, selects nor refreshes, and the screens beside do not move.
  * Pinch apart (zoom > 1.24) => fewer, larger columns (zoomIn, down to 1 = Instrument list).
  * Pinch together (zoom < 0.80) => more, denser columns (zoomOut, up to 6).
  */
@@ -1713,10 +1716,13 @@ private fun Modifier.pinchGridColumns(
     awaitEachGesture {
         awaitFirstDown(requireUnconsumed = false)
         var cumulativeZoom = 1f
+        var pinching = false
         do {
-            val event = awaitPointerEvent()
+            // On its way down to the rows, before any of them can take it.
+            val event = awaitPointerEvent(PointerEventPass.Initial)
             val pressedCount = event.changes.count { it.pressed }
             if (pressedCount >= 2) {
+                pinching = true
                 val zoomChange = event.calculateZoom()
                 cumulativeZoom *= zoomChange
                 if (cumulativeZoom > 1.24f) {
@@ -1727,6 +1733,7 @@ private fun Modifier.pinchGridColumns(
                     cumulativeZoom = 1f
                 }
             }
+            if (pinching) event.changes.forEach { it.consume() }
         } while (event.changes.any { it.pressed })
     }
 }
