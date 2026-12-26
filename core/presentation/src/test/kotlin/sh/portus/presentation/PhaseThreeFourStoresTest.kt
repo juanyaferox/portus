@@ -26,6 +26,7 @@ import sh.portus.domain.contract.FakeKnownHostRepository
 import sh.portus.domain.contract.FakeLastSessionStore
 import sh.portus.domain.contract.FakeLocalFileGateway
 import sh.portus.domain.contract.FakeLocalSourceGateway
+import sh.portus.domain.contract.FakeNetworkMonitor
 import sh.portus.domain.contract.FakePreferencesRepository
 import sh.portus.domain.contract.FakeRemoteFileSystem
 import sh.portus.domain.contract.FakeSecretVault
@@ -64,6 +65,7 @@ import sh.portus.presentation.common.DensityVariant
 import sh.portus.presentation.common.ThemeVariant
 import sh.portus.presentation.common.ThumbnailPolicy
 import sh.portus.presentation.common.ErrorKind
+import sh.portus.presentation.common.SortLabel
 import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.lock.LockIntent
 import sh.portus.presentation.lock.LockStore
@@ -82,6 +84,7 @@ import sh.portus.presentation.viewer.TokenKind
 import sh.portus.presentation.viewer.ViewerContentUi
 import sh.portus.presentation.viewer.ViewerEffect
 import sh.portus.presentation.viewer.ViewerIntent
+import sh.portus.presentation.viewer.ViewerPhoto
 import sh.portus.presentation.viewer.ViewerStore
 import sh.portus.presentation.viewer.ViewerWindow
 
@@ -132,6 +135,7 @@ class PhaseThreeFourStoresTest {
             transfers, managePrefs, scope, thumbnails,
         )
         val transfersStore = TransfersStore(transfers, managePrefs, scope)
+        val network = FakeNetworkMonitor()
         /** Runs only when told to, so that a test sees what the viewer leaves for it. */
         val computing = ArrayDeque<Runnable>()
         val viewer = ViewerStore(
@@ -146,6 +150,7 @@ class PhaseThreeFourStoresTest {
                 }
             },
             scope,
+            network,
         )
         val lock = LockStore(managePrefs, clock, scope)
         val settings = SettingsStore(managePrefs, scope)
@@ -176,6 +181,21 @@ class PhaseThreeFourStoresTest {
             }
         }
 
+        /** Opens the first of three photos; [started] gets every file whose bytes the server is asked for. */
+        suspend fun openFirstOfThreePhotos(started: MutableList<String>, slow: Set<String> = emptySet()) {
+            for (name in listOf("a.jpg", "b.jpg", "c.jpg")) fs.putFile(RemotePath.of("/srv/fotos/$name"), ByteArray(300) { 7 })
+            fs.nodes[RemotePath.of("/srv/fotos")] = FakeSftpSession.dirNode(RemotePath.of("/srv/fotos"))
+            val hostId = connect()
+            fs.chunkGate = { path, sent ->
+                if (sent == 0L) started += path.name
+                if (path.name in slow) awaitCancellation()
+            }
+            val photos = listOf("a.jpg", "b.jpg", "c.jpg").map { ViewerPhoto("/srv/fotos/$it", it, 300L) }
+            viewer.dispatch(ViewerIntent.OpenImage(hostId, "/srv/fotos/a.jpg", "a.jpg", 300L, photos))
+            scope.advanceUntilIdle()
+        }
+
+        fun shownPhoto() = viewer.state.value.content as ViewerContentUi.Media
         fun viewerText() = viewer.state.value.content as ViewerContentUi.Text
         fun scrolls() = viewerEffects.filterIsInstance<ViewerEffect.ScrollToLine>()
 
@@ -407,6 +427,139 @@ class PhaseThreeFourStoresTest {
             h.viewer.dispatch(ViewerIntent.Share)
             h.scope.advanceUntilIdle()
             assertTrue(h.viewerEffects.any { it is ViewerEffect.ShareLocalFile && it.absolutePath == image.localPath })
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `on wifi the next photo is ready before the finger asks for it, and only that one`() = runTest {
+        val h = Harness(this)
+        try {
+            val started = mutableListOf<String>()
+            h.openFirstOfThreePhotos(started)
+            assertEquals(listOf("a.jpg", "b.jpg"), started)
+            assertEquals("a.jpg", h.shownPhoto().fileName, "what comes ahead does not change what is on screen")
+            assertEquals(0, h.shownPhoto().photoIndex)
+
+            h.viewer.dispatch(ViewerIntent.ShowPhoto(1))
+            assertEquals("b.jpg", h.shownPhoto().fileName)
+            assertTrue(h.shownPhoto().isReady, "it was already on the phone")
+            h.scope.advanceUntilIdle()
+            assertEquals(listOf("a.jpg", "b.jpg", "c.jpg"), started)
+
+            h.viewer.dispatch(ViewerIntent.ShowPhoto(0))
+            h.scope.advanceUntilIdle()
+            assertTrue(h.shownPhoto().isReady)
+            assertEquals(listOf("a.jpg", "b.jpg", "c.jpg"), started, "a photo already seen is not downloaded again")
+            assertTrue(h.transfers.tasks.value.isEmpty(), "nothing of it stays in the queue")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `mobile data pays only for the photo on screen`() = runTest {
+        val h = Harness(this)
+        try {
+            h.network.set(online = true, metered = true)
+            val started = mutableListOf<String>()
+            h.openFirstOfThreePhotos(started)
+            assertEquals(listOf("a.jpg"), started)
+
+            h.viewer.dispatch(ViewerIntent.ShowPhoto(1))
+            h.scope.advanceUntilIdle()
+            assertEquals(listOf("a.jpg", "b.jpg"), started)
+            assertTrue(h.shownPhoto().isReady)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `reaching a photo half way down goes on with it, and passing it by ends it`() = runTest {
+        val h = Harness(this)
+        try {
+            val started = mutableListOf<String>()
+            h.openFirstOfThreePhotos(started, slow = setOf("b.jpg", "c.jpg"))
+            h.viewer.dispatch(ViewerIntent.ShowPhoto(1))
+            h.scope.advanceUntilIdle()
+            assertEquals(listOf("a.jpg", "b.jpg"), started, "the download that was coming is the one shown")
+            assertFalse(h.shownPhoto().isReady)
+            assertEquals(listOf("b.jpg"), h.transfers.tasks.value.map { it.fileName })
+
+            h.viewer.dispatch(ViewerIntent.ShowPhoto(2))
+            h.scope.advanceUntilIdle()
+            assertEquals(listOf("c.jpg"), h.transfers.tasks.value.map { it.fileName })
+
+            h.viewer.dispatch(ViewerIntent.Close)
+            h.scope.advanceUntilIdle()
+            assertEquals(emptyList<Any>(), h.transfers.tasks.value)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `leaving also ends the photo that was coming ahead`() = runTest {
+        val h = Harness(this)
+        try {
+            h.openFirstOfThreePhotos(mutableListOf(), slow = setOf("b.jpg"))
+            assertEquals(listOf("b.jpg"), h.transfers.tasks.value.map { it.fileName })
+            h.viewer.dispatch(ViewerIntent.Close)
+            h.scope.advanceUntilIdle()
+            assertEquals(emptyList<Any>(), h.transfers.tasks.value)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a photo that fails ahead says so only when it is reached, and can be tried again`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            val photos = listOf("photo.png", "gone.png").map { ViewerPhoto("/srv/$it", it, 4096L) }
+            h.viewer.dispatch(ViewerIntent.OpenImage(hostId, "/srv/photo.png", "photo.png", 4096L, photos))
+            h.scope.advanceUntilIdle()
+            assertTrue(h.shownPhoto().isReady)
+            assertNull(h.shownPhoto().error)
+            assertTrue(h.transfers.tasks.value.isEmpty())
+
+            h.viewer.dispatch(ViewerIntent.ShowPhoto(1))
+            h.scope.advanceUntilIdle()
+            assertNotNull(h.shownPhoto().error)
+
+            h.fs.putFile(RemotePath.of("/srv/gone.png"), ByteArray(300) { 7 })
+            h.viewer.dispatch(ViewerIntent.Reload)
+            h.scope.advanceUntilIdle()
+            assertNull(h.shownPhoto().error)
+            assertTrue(h.shownPhoto().isReady)
+            assertEquals(1, h.shownPhoto().photoIndex)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a photo opens with the other images of the folder as they are sorted and filtered`() = runTest {
+        val h = Harness(this)
+        try {
+            for (name in listOf("viaje_a.jpg", "viaje_b.png", "otra.jpg", "viaje.txt")) {
+                h.fs.putFile(RemotePath.of("/srv/$name"), ByteArray(300) { 7 })
+            }
+            h.fs.nodes[RemotePath.of("/srv/viaje.jpg")] = FakeSftpSession.dirNode(RemotePath.of("/srv/viaje.jpg"))
+            h.connect()
+            h.browser.dispatch(BrowserIntent.SelectSort(SortLabel.NAME_DESC))
+            h.browser.dispatch(BrowserIntent.UpdateSearchQuery("viaje"))
+            h.scope.advanceUntilIdle()
+            h.browser.dispatch(BrowserIntent.ClickItem("/srv/viaje_a.jpg"))
+            h.scope.advanceUntilIdle()
+
+            val request = h.browserEffects.filterIsInstance<BrowserEffect.OpenViewer>().single().request as ViewerRequest.Image
+            assertEquals(listOf("viaje_b.png", "viaje_a.jpg"), request.photos.map { it.fileName })
+            assertEquals("/srv/viaje_a.jpg", request.remotePath)
+            assertTrue(request.photos.all { it.thumbnailPath != null }, "the thumbnail stands in while the photo loads")
         } finally {
             h.close()
         }
