@@ -10,6 +10,7 @@ import sh.portus.designsystem.compose.components.PortusPullPixels
 import sh.portus.designsystem.compose.components.PortusRunningPixels
 import sh.portus.designsystem.compose.components.PortusScreenSwitch
 import sh.portus.designsystem.compose.components.PortusAppear
+import sh.portus.designsystem.compose.components.splitFileExtension
 import sh.portus.designsystem.compose.components.topFadingEdge
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -82,6 +83,7 @@ import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -1475,6 +1477,8 @@ private fun BrowserActionDialog(
             title = "Renombrar",
             label = "Nuevo nombre",
             value = dialog.newName,
+            // Ready to type another name over it; the extension is left alone.
+            initialSelection = TextRange(0, if (dialog.isDirectory) dialog.newName.length else splitFileExtension(dialog.newName).first.length),
             confirmText = "Renombrar",
             onValueChange = update,
             onConfirm = confirm,
@@ -1577,6 +1581,7 @@ private fun InputDialog(
     keyboardType: KeyboardType = KeyboardType.Text,
     error: String? = null,
     isSending: Boolean = false,
+    initialSelection: TextRange = TextRange(value.length),
 ) {
     val canConfirm = value.isNotBlank() && !isSending
     val focus = remember { FocusRequester() }
@@ -1603,6 +1608,7 @@ private fun InputDialog(
             ),
             onKeyboardAction = { if (canConfirm) onConfirm() },
             focusRequester = focus,
+            initialSelection = initialSelection,
             error = error,
         )
     }

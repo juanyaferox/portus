@@ -12,6 +12,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.WindowInsets
 import androidx.compose.ui.test.assertCountEquals
@@ -33,6 +35,7 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import androidx.core.view.WindowInsetsCompat
@@ -48,6 +51,7 @@ import sh.portus.designsystem.compose.theme.PortusAccent
 import sh.portus.designsystem.compose.theme.PortusTheme
 import sh.portus.designsystem.compose.theme.PortusThemeStyle
 import sh.portus.presentation.browser.BreadcrumbSegmentUi
+import sh.portus.presentation.browser.BrowserDialogUi
 import sh.portus.presentation.browser.BrowserIntent
 import sh.portus.presentation.browser.BrowserState
 import sh.portus.presentation.browser.FileItemUi
@@ -376,4 +380,22 @@ class ExplorerPlaceTest {
 
     @Test
     fun pinchingAfterRestingBothFingersDoesNotSelect() = assertPinchingOnlyChangesTheGrid(drift = Offset.Zero, restMillis = 700)
+
+    private fun selectedOnRenaming(name: String, isDirectory: Boolean): String {
+        val dialog = BrowserDialogUi.Rename("/srv/$name", name, name, isDirectory = isDirectory)
+        goTo(srv.copy(dialog = dialog))
+        val field = compose.onNode(hasSetTextAction()).assertIsFocused().fetchSemanticsNode().config
+        val range = field.getOrNull(SemanticsProperties.TextSelectionRange) ?: TextRange.Zero
+        goTo(srv)
+        return name.substring(range.min, range.max)
+    }
+
+    @Test
+    fun renamingStartsWithTheNameSelectedAndNotItsExtension() {
+        show(srv)
+        assertEquals("informe", selectedOnRenaming("informe.pdf", isDirectory = false))
+        assertEquals("copia", selectedOnRenaming("copia.tar.gz", isDirectory = false))
+        assertEquals(".env", selectedOnRenaming(".env", isDirectory = false))
+        assertEquals("conf.d", selectedOnRenaming("conf.d", isDirectory = true))
+    }
 }

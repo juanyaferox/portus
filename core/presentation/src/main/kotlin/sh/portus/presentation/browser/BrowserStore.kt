@@ -351,7 +351,7 @@ class BrowserStore(
                 _state.update {
                     it.copy(
                         inspector = null,
-                        dialog = BrowserDialogUi.Rename(item.path.value, item.name, item.name),
+                        dialog = BrowserDialogUi.Rename(item.path.value, item.name, item.name, isDirectory = item.isNavigableDirectory),
                     )
                 }
             }

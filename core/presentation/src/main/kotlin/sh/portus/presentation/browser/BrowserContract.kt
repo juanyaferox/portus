@@ -201,6 +201,7 @@ sealed interface BrowserDialogUi {
         val newName: String,
         override val isSending: Boolean = false,
         override val error: UiMessage? = null,
+        val isDirectory: Boolean = false,
     ) : Naming {
         override fun with(isSending: Boolean, error: UiMessage?) = copy(isSending = isSending, error = error)
     }
