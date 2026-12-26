@@ -27,7 +27,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -117,6 +116,9 @@ fun PortusFileTile(
     detail: List<String> = emptyList(),
     metaOverflow: TextOverflow = TextOverflow.Ellipsis,
     isOpening: Boolean = false,
+    /** The whole cell in one sentence (see [saidAsOne]). */
+    spoken: String,
+    selecting: Boolean,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
@@ -208,7 +210,13 @@ fun PortusFileTile(
         modifier = modifier
             .fillMaxWidth()
             .alpha(if (isHidden && !isSelected) 0.62f else 1f)
-            .portusPressable(RoundedCornerShape(scale.corner), onClick = onClick, onLongClick = onLongClick)
+            .portusPressable(
+                RoundedCornerShape(scale.corner),
+                onClick = onClick,
+                onLongClick = onLongClick,
+                onLongClickLabel = SelectLabel.takeUnless { selecting },
+            )
+            .saidAsOne(spoken, printedName(fullName, isDirectory, isSymlink), selecting, isSelected, isOpening, onSelect = onLongClick)
             .clip(RoundedCornerShape(scale.corner))
             .background(if (isSelected) colors.accent else colors.surface)
             .padding(scale.padding),
@@ -326,6 +334,7 @@ private fun PhotoWindow(
             Text(
                 text = typeLabel,
                 style = PortusThemeTokens.mono.badge.copy(fontSize = 9.sp),
+                autoSize = growsToFit(9.sp),
                 color = colors.textPrimary,
                 maxLines = 1,
                 modifier = Modifier
@@ -371,8 +380,6 @@ private fun CellGlyph(
 ) {
     val dot = PortusThemeTokens.dot
     // A picture in a box of fixed size: it keeps its size whatever the font size.
-    val fontScale = LocalDensity.current.fontScale
-    fun TextUnit.fixed(): TextUnit = (value / fontScale).sp
     // The check and the type share the corner: the type gives way to it.
     val type = typeLabel.takeUnless { cornerCheck }
     Box(

@@ -47,7 +47,7 @@ fun PortusToast(
         modifier = modifier
             .shadow(elevation = 6.dp, shape = MessageShape, ambientColor = Color.Black, spotColor = Color.Black)
             .border(1.dp, colors.textPrimary.copy(alpha = 0.08f), MessageShape)
-            .portusPressable(MessageShape, onClick = onDismiss, pressedScale = 0.97f)
+            .portusPressable(MessageShape, onClick = onDismiss, pressedScale = 0.97f, onClickLabel = "Cerrar")
             .semantics {
                 dismiss {
                     onDismiss()

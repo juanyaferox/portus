@@ -40,8 +40,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -119,7 +122,7 @@ fun PortusTextField(
         ) {
             Box(Modifier.weight(1f).padding(vertical = 15.dp)) {
                 if (placeholder != null && state.text.isEmpty()) {
-                    Text(text = placeholder, style = textStyle.copy(color = colors.textDim), maxLines = lines)
+                    Text(placeholder, style = textStyle.copy(color = colors.textDim), autoSize = growsToFit(textStyle.fontSize), maxLines = lines)
                 }
                 inner()
             }
@@ -182,14 +185,14 @@ fun PortusTextField(
     }
 }
 
-/** A field's error in mono and red; also used under a row of fields that share one message. */
+/** A field's error in mono and red, announced as it appears; also used under a row of fields that share one message. */
 @Composable
 fun PortusFieldError(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
         style = PortusThemeTokens.mono.meta,
         color = PortusThemeTokens.colors.danger,
-        modifier = modifier.padding(horizontal = 4.dp),
+        modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(horizontal = 4.dp),
     )
 }
 
@@ -254,12 +257,15 @@ fun PortusWordButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     color: Color = PortusThemeTokens.colors.accent,
+    /** What it does, when the word alone does not say on what: «Ver contraseña». */
+    spoken: String = label,
 ) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .heightIn(min = 48.dp)
             .portusPressable(RoundedCornerShape(12.dp), onClick = onClick)
+            .then(if (spoken != label) Modifier.clearAndSetSemantics { contentDescription = spoken } else Modifier)
             .padding(horizontal = 12.dp),
     ) {
         PortusMicroLabel(text = label, color = color)

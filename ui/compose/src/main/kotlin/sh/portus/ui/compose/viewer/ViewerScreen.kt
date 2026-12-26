@@ -68,6 +68,9 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -114,6 +117,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import sh.portus.designsystem.compose.components.isLargeText
 
 @Composable
 fun ViewerScreen(
@@ -173,7 +177,7 @@ internal fun ViewerHeader(
                 text = detail,
                 style = PortusThemeTokens.mono.meta,
                 color = detailColor,
-                maxLines = 1,
+                maxLines = if (isLargeText) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -788,6 +792,7 @@ private suspend fun PointerInputScope.detectZoomAndDrag(
     } while (!taken && event.changes.any { it.pressed })
 }
 
+/** What takes the place of a file that can't be shown, announced as it appears. */
 @Composable
 internal fun CenteredMessage(
     title: String,
@@ -805,22 +810,27 @@ internal fun CenteredMessage(
             .fillMaxSize()
             .padding(28.dp),
     ) {
-        Text(
-            text = title,
-            fontFamily = InstrumentSansFamily,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.textPrimary,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = detail,
-            fontFamily = InstrumentSansFamily,
-            fontSize = 13.5.sp,
-            color = colors.textMuted,
-            textAlign = TextAlign.Center,
-        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        ) {
+            Text(
+                text = title,
+                fontFamily = InstrumentSansFamily,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textPrimary,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = detail,
+                fontFamily = InstrumentSansFamily,
+                fontSize = 13.5.sp,
+                color = colors.textMuted,
+                textAlign = TextAlign.Center,
+            )
+        }
         if (primaryLabel != null && onPrimary != null) {
             Spacer(Modifier.height(20.dp))
             PortusPillButton(

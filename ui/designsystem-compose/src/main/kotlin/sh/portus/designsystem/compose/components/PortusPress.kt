@@ -14,6 +14,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,8 +39,9 @@ private const val MIN_PRESS_MILLIS = 150L
 /**
  * How every Portus control answers a press: it sinks to [pressedScale] and its [shape] lifts a
  * tone (drawn [inset] inside the element), then springs back. Inside scrolling lists Compose reports a quick tap's press and release
- * almost together, so the pressed look is held for [MIN_PRESS_MILLIS] to stay visible. Put it
- * before the element's clip and background so both move together.
+ * almost together, so the pressed look is held for [MIN_PRESS_MILLIS] to stay visible. The same tone
+ * marks the control a keyboard is on. Put it before the element's clip and background so both move
+ * together.
  */
 fun Modifier.portusPressFeedback(
     interactionSource: InteractionSource,
@@ -48,6 +50,8 @@ fun Modifier.portusPressFeedback(
     inset: DpSize = DpSize.Zero,
 ): Modifier = composed {
     var pressed by remember { mutableStateOf(false) }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val lit = pressed || focused
     LaunchedEffect(interactionSource) {
         var pressedAt = 0L
         interactionSource.interactions.collectLatest { interaction ->
@@ -70,8 +74,8 @@ fun Modifier.portusPressFeedback(
         label = "press-scale",
     )
     val lift by animateColorAsState(
-        targetValue = PortusThemeTokens.colors.textPrimary.copy(alpha = if (pressed) 0.16f else 0f),
-        animationSpec = tween(durationMillis = if (pressed) 70 else 220),
+        targetValue = PortusThemeTokens.colors.textPrimary.copy(alpha = if (lit) 0.16f else 0f),
+        animationSpec = tween(durationMillis = if (lit) 70 else 220),
         label = "press-lift",
     )
     graphicsLayer {
@@ -88,7 +92,10 @@ fun Modifier.portusPressFeedback(
     }
 }
 
-/** A clickable with [portusPressFeedback] instead of the platform ripple. */
+/**
+ * A clickable with [portusPressFeedback] instead of the platform ripple. [onClickLabel] and
+ * [onLongClickLabel] tell TalkBack what each press does, when the element's own text does not.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 fun Modifier.portusPressable(
     shape: Shape,
@@ -98,6 +105,8 @@ fun Modifier.portusPressable(
     role: Role = Role.Button,
     pressedScale: Float = 0.94f,
     inset: DpSize = DpSize.Zero,
+    onClickLabel: String? = null,
+    onLongClickLabel: String? = null,
 ): Modifier = composed {
     val interaction = remember { MutableInteractionSource() }
     val haptics = LocalHapticFeedback.current
@@ -107,6 +116,8 @@ fun Modifier.portusPressable(
             indication = null,
             enabled = enabled,
             role = role,
+            onClickLabel = onClickLabel,
+            onLongClickLabel = onLongClickLabel,
             onLongClick = onLongClick,
             onClick = {
                 haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)

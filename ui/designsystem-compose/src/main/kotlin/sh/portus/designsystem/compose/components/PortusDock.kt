@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -58,7 +59,7 @@ fun PortusDockCapsule(modifier: Modifier = Modifier, content: @Composable RowSco
     )
 }
 
-/** A round dock key: a tab ([selected] inverts it) or the signal key ([signal]). */
+/** A round dock key: a tab ([selected] inverts it) or the signal key ([signal]). [contentDescription] also says what [badge] counts. */
 @Composable
 fun PortusDockKey(
     icon: ImageVector,
@@ -88,7 +89,7 @@ fun PortusDockKey(
             .portusPressable(CircleShape, onClick = onClick, role = role)
             .clip(CircleShape)
             .background(fill)
-            .semantics { this.selected = selected },
+            .then(if (role == Role.Tab) Modifier.semantics { this.selected = selected } else Modifier),
     ) {
         Icon(imageVector = icon, contentDescription = contentDescription, tint = ink, modifier = Modifier.size(21.dp))
         if (badge != null) {
@@ -98,9 +99,10 @@ fun PortusDockKey(
                     .align(Alignment.TopEnd)
                     .offset(x = (-6).dp, y = 6.dp)
                     .size(16.dp)
-                    .background(colors.accent, CircleShape),
+                    .background(colors.accent, CircleShape)
+                    .clearAndSetSemantics {},
             ) {
-                Text(text = badge, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = colors.onAccent)
+                Text(text = badge, fontSize = 8.5.sp.fixed(), lineHeight = 22.sp.fixed(), fontWeight = FontWeight.Bold, color = colors.onAccent)
             }
         }
     }

@@ -7,14 +7,21 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.progressSemantics
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -57,7 +64,9 @@ fun PortusSpinner(
 
 /**
  * Flat progress bar used for transfers: one continuous track, no Material 3 gap or end dot, which
- * read as a second bar at 3–4 dp. `progress == null` draws the indeterminate variant.
+ * read as a second bar at 3–4 dp. `progress == null` draws the indeterminate variant, whose light
+ * runs along the track; with the phone's animations off it would stop out of sight, so it rests in
+ * the middle.
  */
 @Composable
 fun PortusProgressBar(
@@ -78,6 +87,10 @@ fun PortusProgressBar(
             gapSize = 0.dp,
             drawStopIndicator = {},
         )
+    } else if (rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor == 0f) {
+        Box(barModifier.progressSemantics().background(trackColor, CircleShape), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth(1f / 3).fillMaxHeight().background(color, CircleShape))
+        }
     } else {
         LinearProgressIndicator(
             modifier = barModifier,

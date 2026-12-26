@@ -3,6 +3,8 @@ package sh.portus.ui.compose.transfers
 import androidx.compose.ui.text.TextStyle
 import sh.portus.designsystem.compose.components.PortusFileName
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -22,17 +25,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import sh.portus.designsystem.compose.components.DialogTone
 import sh.portus.designsystem.compose.components.PortusDialog
@@ -51,6 +61,9 @@ import sh.portus.designsystem.compose.components.PortusSegmentedBar
 import sh.portus.designsystem.compose.components.PortusSignalDot
 import sh.portus.designsystem.compose.components.PortusVerticalDottedDivider
 import sh.portus.designsystem.compose.components.dotMatrixBackground
+import sh.portus.designsystem.compose.components.growsToFit
+import sh.portus.designsystem.compose.components.isLargeText
+import sh.portus.designsystem.compose.components.portusPressFeedback
 import sh.portus.designsystem.compose.components.splitFileExtension
 import sh.portus.designsystem.compose.icons.PortusIcons
 import sh.portus.designsystem.compose.theme.InstrumentSansFamily
@@ -102,8 +115,9 @@ fun TransferStrip(
             Text(
                 text = summary,
                 style = mono.meta,
+                autoSize = growsToFit(mono.meta.fontSize),
                 color = colors.textPrimary,
-                maxLines = 1,
+                maxLines = if (isLargeText) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
@@ -144,8 +158,9 @@ fun OperationStrip(label: String) {
             Text(
                 text = label,
                 style = mono.meta,
+                autoSize = growsToFit(mono.meta.fontSize),
                 color = colors.textPrimary,
-                maxLines = 1,
+                maxLines = if (isLargeText) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
@@ -196,7 +211,7 @@ fun TransfersSheetContent(
                                 .fillMaxWidth()
                                 .padding(horizontal = 20.dp, vertical = 6.dp),
                         ) {
-                            Row(verticalAlignment = Alignment.Bottom) {
+                            Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.semantics(mergeDescendants = true) {}) {
                                 Text(
                                     text = if (state.summaryProgress != null) pct.toString() else "--",
                                     style = dot.heroPercent,
@@ -383,13 +398,14 @@ private fun TelemetryCell(
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
-    Column(modifier = modifier.padding(vertical = 10.dp)) {
+    Column(modifier = modifier.semantics(mergeDescendants = true) {}.padding(vertical = 10.dp)) {
         PortusMicroLabel(text = label, color = colors.textDim)
         Spacer(Modifier.height(4.dp))
         if (monoValue) {
             Text(
                 text = value,
                 style = mono.path.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
+                autoSize = growsToFit(14.5.sp),
                 color = colors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -398,16 +414,18 @@ private fun TelemetryCell(
             val parts = value.split(" ", limit = 2)
             Text(
                 text = buildAnnotatedString {
-                    withStyle(SpanStyle(fontFamily = InstrumentSansFamily, fontWeight = FontWeight.SemiBold, fontSize = 19.sp, color = colors.textPrimary)) {
+                    withStyle(SpanStyle(fontFamily = InstrumentSansFamily, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)) {
                         append(parts.first())
                     }
                     if (parts.size > 1) {
-                        withStyle(SpanStyle(fontFamily = InstrumentSansFamily, fontWeight = FontWeight.Medium, fontSize = 12.sp, color = colors.textMuted)) {
+                        withStyle(SpanStyle(fontFamily = InstrumentSansFamily, fontWeight = FontWeight.Medium, fontSize = (12f / 19f).em, color = colors.textMuted)) {
                             append(" ")
                             append(parts[1])
                         }
                     }
                 },
+                fontSize = 19.sp,
+                autoSize = growsToFit(19.sp),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -445,7 +463,8 @@ private fun InstrumentTransferQueueRow(
             pressedScale = 0.98f,
         )
     } else {
-        Modifier
+        // One stop for all it says, like the rows that open.
+        Modifier.semantics(mergeDescendants = true) {}
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -511,7 +530,7 @@ private fun InstrumentTransferQueueRow(
                     }
                 }
                 TransferStatusUi.COMPLETED -> {
-                    Text("✓", style = mono.meta, color = colors.accent)
+                    Text("✓", style = mono.meta, color = colors.accent, modifier = Modifier.semantics { contentDescription = "Terminada" })
                 }
                 TransferStatusUi.QUEUED -> {
                     Text("en espera", style = mono.meta, color = colors.textMuted)
@@ -535,24 +554,38 @@ private fun InstrumentTransferQueueRow(
                 RowAction(PortusIcons.RotateCcw, "Reintentar", colors.accent) { onIntent(TransfersIntent.Retry(item.id)) }
             }
             if (item.canCancel) {
-                RowAction(PortusIcons.Close, "Cancelar", colors.danger) { onIntent(TransfersIntent.Cancel(item.id)) }
+                RowAction(PortusIcons.Close, "Cancelar", colors.danger, last = true) { onIntent(TransfersIntent.Cancel(item.id)) }
             } else if (item.isFinished) {
-                RowAction(PortusIcons.Close, "Quitar de la lista", colors.textDim) { onIntent(TransfersIntent.Dismiss(item.id)) }
+                RowAction(PortusIcons.Close, "Quitar de la lista", colors.textDim, last = true) { onIntent(TransfersIntent.Dismiss(item.id)) }
             }
         }
         PortusDottedDivider(color = colors.borderSubtle)
     }
 }
 
+/**
+ * A row's action, 36 dp wide so that two fit beside the name. It reacts in 48 dp: what it lacks it
+ * takes from its free side, the left one unless it is the [last], so two neighbours never overlap.
+ */
 @Composable
-private fun RowAction(icon: ImageVector, description: String, tint: Color, onClick: () -> Unit) {
+private fun RowAction(icon: ImageVector, description: String, tint: Color, last: Boolean = false, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val haptics = LocalHapticFeedback.current
+    val drawnSide = if (last) Alignment.CenterStart else Alignment.CenterEnd
     Box(
-        contentAlignment = Alignment.Center,
+        contentAlignment = drawnSide,
         modifier = Modifier
             .size(36.dp)
-            .portusPressable(CircleShape, onClick = onClick),
+            .wrapContentSize(drawnSide, unbounded = true)
+            .size(48.dp)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
+                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                onClick()
+            },
     ) {
-        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(16.dp))
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(36.dp).portusPressFeedback(interaction, CircleShape)) {
+            Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(16.dp))
+        }
     }
 }
 
@@ -655,6 +688,13 @@ fun PendingShareBanner(
 ) {
     val colors = PortusThemeTokens.colors
     val names = pending.fileNames.firstOrNull().orEmpty() + if (pending.count > 1) " y ${pending.count - 1} más" else ""
+    val upload = @Composable {
+        PortusMiniPill(
+            label = if (isBusy) "Comprobando…" else "Subir aquí",
+            active = true,
+            onClick = { if (!isBusy) onUploadHere?.invoke() },
+        )
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -678,21 +718,25 @@ fun PendingShareBanner(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.padding(end = 12.dp),
         ) {
-            Text(
-                text = if (onUploadHere != null) names else "Abre antes la carpeta de destino.",
-                style = PortusThemeTokens.mono.meta,
-                color = colors.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.MiddleEllipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (onUploadHere != null) {
-                PortusMiniPill(
-                    label = if (isBusy) "Comprobando…" else "Subir aquí",
-                    active = true,
-                    onClick = { if (!isBusy) onUploadHere() },
+            if (onUploadHere == null) {
+                Text("Abre antes la carpeta de destino.", style = PortusThemeTokens.mono.meta, color = colors.textMuted)
+            } else {
+                Text(
+                    text = names,
+                    style = PortusThemeTokens.mono.meta,
+                    autoSize = growsToFit(PortusThemeTokens.mono.meta.fontSize),
+                    color = colors.textMuted,
+                    maxLines = if (isLargeText) 3 else 1,
+                    overflow = if (isLargeText) TextOverflow.Ellipsis else TextOverflow.MiddleEllipsis,
+                    modifier = Modifier.weight(1f),
                 )
+                if (!isLargeText) upload()
             }
+        }
+        // Large letters leave no room for the name beside the key: its extension would go.
+        if (isLargeText && onUploadHere != null) {
+            Spacer(Modifier.height(8.dp))
+            upload()
         }
     }
 }

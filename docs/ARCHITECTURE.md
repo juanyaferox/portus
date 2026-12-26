@@ -221,7 +221,7 @@ Los estados (`Queued`, `Preparing`, `Running`, `Retrying`, `Paused`, `Completed`
 * `LockStore` (`:presentation`) gestiona el bloqueo opcional, apagado por defecto:
   * Bloquea en arranque en frío y al volver tras el periodo de gracia.
   * Ignora la salida a otra actividad solo si la propia app llegó a abrirla (selector de archivos, abrir con, compartir). Al volver al frente deja de contar: la siguiente salida bloquea como siempre.
-  * `PortusSheet`, `PortusDialog` y `PortusMenu` son ventanas propias y taparían la pantalla de bloqueo: mientras dura, `LocalPortusWindowsHidden` las retira y vuelven con lo escrito al desbloquear. Lo que queda detrás no es accesible con TalkBack ni con un teclado.
+  * `PortusSheet`, `PortusDialog` y `PortusMenu` son ventanas propias y taparían la pantalla de bloqueo: mientras dura, `LocalPortusWindowsHidden` las retira y vuelven con lo escrito al desbloquear. Lo que queda detrás no es accesible con TalkBack ni con un teclado, y tampoco lo que tapa el visor, que es otra capa de la misma ventana (`behind`, en `PortusAppRoot`).
   * Solo se abre sin preguntar si el teléfono no tiene bloqueo de pantalla ni nada registrado; un fallo pasajero del sensor no cuenta (`BiometricDeviceAuthenticator`, en `:app`).
 
 ---

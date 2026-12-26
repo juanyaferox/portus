@@ -3,8 +3,6 @@ package sh.portus.ui.compose.lock
 import sh.portus.designsystem.compose.components.portusBackdrop
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,9 +17,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,8 +55,8 @@ fun LockScreen(
         modifier = Modifier
             .fillMaxSize()
             .portusBackdrop()
-            // Swallow every touch so nothing behind the lock can be used.
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
+            // Takes every touch, so nothing behind the lock can be used, without being a button for TalkBack.
+            .pointerInput(Unit) {},
     ) {
         Text(
             text = "PORTUS",
@@ -112,7 +113,13 @@ fun LockScreen(
             )
             state.lastError?.let { error ->
                 Spacer(Modifier.height(10.dp))
-                Text(error, style = mono.meta, color = colors.danger, textAlign = TextAlign.Center)
+                Text(
+                    error,
+                    style = mono.meta,
+                    color = colors.danger,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
             }
             Spacer(Modifier.height(26.dp))
             PortusPillButton(

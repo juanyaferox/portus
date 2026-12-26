@@ -27,11 +27,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import sh.portus.designsystem.compose.icons.PortusIcons
 import sh.portus.designsystem.compose.theme.InstrumentSansFamily
@@ -148,7 +150,8 @@ fun PortusSheetHeader(
                     fontFamily = InstrumentSansFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 22.sp,
-                    lineHeight = 27.sp,
+                    lineHeight = (27f / 22f).em,
+                    autoSize = growsToFit(22.sp),
                     color = colors.textPrimary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -177,7 +180,7 @@ fun PortusSheetHeader(
 fun PortusEmptyReadout(label: String, text: String, modifier: Modifier = Modifier) {
     val colors = PortusThemeTokens.colors
     Column(modifier = modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
-        Text(text = "00", style = PortusThemeTokens.dot.stat, color = colors.border)
+        Text(text = "00", style = PortusThemeTokens.dot.stat, color = colors.border, modifier = Modifier.clearAndSetSemantics {})
         Spacer(Modifier.height(8.dp))
         PortusMicroLabel(text = label, color = colors.textDim)
         Spacer(Modifier.height(8.dp))
