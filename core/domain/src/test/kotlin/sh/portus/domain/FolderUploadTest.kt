@@ -1,5 +1,6 @@
 package sh.portus.domain
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -294,6 +295,35 @@ class FolderUploadTest {
             h.scope.advanceUntilIdle()
 
             assertEquals(emptyList<RemotePath>(), h.leftovers())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Two folders carry on after a dropped link that catches both making their subfolders`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val files = (1..4).associate { "dia $it/foto.jpg" to bytes(100, it) }
+            h.sources.addFolder("tree:enero", "enero", files)
+            h.sources.addFolder("tree:febrero", "febrero", files)
+            val linkDown = CompletableDeferred<Unit>()
+            h.sources.walkGate = { linkDown.await() }
+            h.start("tree:enero")
+            h.start("tree:febrero")
+
+            h.engine.reachable = false
+            h.engine.lastSession!!.failNextWith = SftpError.Disconnected("connection reset")
+            linkDown.complete(Unit)
+            h.scope.advanceTimeBy(500)
+            h.engine.reachable = true
+            h.scope.advanceUntilIdle()
+
+            assertEquals(listOf(true, true), h.service.tasks.value.map { it.state is TransferState.Completed }, "${h.service.tasks.value.map { it.state }}")
+            for (month in listOf("enero", "febrero")) {
+                files.forEach { (path, contents) -> assertArrayEquals(contents, h.contentOf("/srv/$month/$path"), "$month/$path") }
+            }
         } finally {
             h.close()
         }
