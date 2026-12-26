@@ -556,6 +556,9 @@ class PhaseThreeFourStoresTest {
     @Test
     fun `images or pdfs can lose their thumbnails from the settings`() = runTest {
         val h = Harness(this)
+        assertFalse(h.settings.state.value.preferencesLoaded, "only the defaults: the app must not draw them yet")
+        h.scope.advanceUntilIdle()
+        assertTrue(h.settings.state.value.preferencesLoaded)
         try {
             h.connect()
             fun thumbOf(name: String) = h.browser.state.value.items.first { it.fullName == name }.thumbnailPath

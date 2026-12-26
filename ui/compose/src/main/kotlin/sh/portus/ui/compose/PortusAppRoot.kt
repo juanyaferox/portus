@@ -56,6 +56,7 @@ import sh.portus.designsystem.compose.theme.PortusThemeTokens
 import sh.portus.presentation.browser.BrowserEffect
 import sh.portus.presentation.browser.BrowserIntent
 import sh.portus.presentation.browser.ViewerRequest
+import sh.portus.presentation.common.ThemeVariant
 import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.hosts.HostsEffect
 import sh.portus.presentation.hosts.HostsIntent
@@ -101,7 +102,7 @@ fun PortusAppRoot(
     deviceAuthenticator: DeviceAuthenticator?,
     incomingShares: Flow<List<String>>,
     appVersion: String,
-    onDarkThemeChanged: (Boolean) -> Unit = {},
+    onThemeChanged: (theme: ThemeVariant, isDark: Boolean) -> Unit = { _, _ -> },
     hostsViewModel: HostsViewModel = koinViewModel(),
     browserViewModel: BrowserViewModel = koinViewModel(),
     settingsViewModel: SettingsViewModel = koinViewModel(),
@@ -209,8 +210,8 @@ fun PortusAppRoot(
         }
     }
 
-    LaunchedEffect(themeStyle) {
-        onDarkThemeChanged(themeStyle != PortusThemeStyle.LIGHT)
+    LaunchedEffect(settingsState.preferencesLoaded, settingsState.themeVariant, themeStyle) {
+        if (settingsState.preferencesLoaded) onThemeChanged(settingsState.themeVariant, themeStyle != PortusThemeStyle.LIGHT)
     }
 
     // Each time the app comes to the front (the launch too) the open sessions must answer their
