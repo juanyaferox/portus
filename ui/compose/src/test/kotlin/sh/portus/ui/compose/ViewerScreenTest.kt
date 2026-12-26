@@ -19,8 +19,10 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
@@ -43,6 +45,7 @@ import sh.portus.presentation.viewer.ViewerContentUi
 import sh.portus.presentation.viewer.ViewerEffect
 import sh.portus.presentation.viewer.ViewerIntent
 import sh.portus.presentation.viewer.ViewerStore
+import sh.portus.presentation.viewer.ViewerWindow
 import sh.portus.ui.compose.viewer.ViewerScreen
 
 /** Moving through a text file: where a search and its results leave the reader. */
@@ -167,6 +170,23 @@ class ViewerScreenTest {
         content = text("another file")
         compose.waitForIdle()
         compose.onNodeWithText("another file").assertExists()
+    }
+
+    @Test
+    fun tailViewHidesFakeLineNumbers() {
+        show(
+            text("last request 99999\nlast request 100000").copy(
+                window = ViewerWindow.TAIL,
+                windowLabel = "Últimos 1 MB de 230 MB",
+                canSwitchWindow = true,
+                showLineNumbers = true,
+            ),
+        )
+        compose.onNodeWithText("last request 99999").assertExists()
+        compose.onNodeWithText("1").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Más acciones").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Números de línea").assertDoesNotExist()
     }
 
     private fun copySelection(): String {

@@ -49,6 +49,10 @@ sealed interface ViewerContentUi {
         val currentMatch: Int = -1,
         val error: UiMessage? = null,
     ) : ViewerContentUi {
+        /** A tail slice starts mid-file, so numbering from 1 would be false. */
+        val canShowLineNumbers: Boolean get() = window != ViewerWindow.TAIL
+        val showsLineNumbers: Boolean get() = showLineNumbers && canShowLineNumbers
+
         val matchLabel: String
             get() = when {
                 searchQuery.isBlank() || (isSearching && matches.isEmpty()) -> ""

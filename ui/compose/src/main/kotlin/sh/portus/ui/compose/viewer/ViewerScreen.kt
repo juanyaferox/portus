@@ -202,7 +202,9 @@ private fun ViewerTopBar(
                 onDismissRequest = { menuOpen = false },
             ) {
                 if (content is ViewerContentUi.Text && !content.isBinary) {
-                    MenuEntry("Números de línea", PortusIcons.Hash) { menuOpen = false; onIntent(ViewerIntent.ToggleLineNumbers) }
+                    if (content.canShowLineNumbers) {
+                        MenuEntry("Números de línea", PortusIcons.Hash) { menuOpen = false; onIntent(ViewerIntent.ToggleLineNumbers) }
+                    }
                     MenuEntry("Aumentar texto", PortusIcons.ZoomIn) { onIntent(ViewerIntent.ZoomIn) }
                     MenuEntry("Reducir texto", PortusIcons.ZoomOut) { onIntent(ViewerIntent.ZoomOut) }
                     if (content.canSwitchWindow) {
@@ -377,14 +379,14 @@ private fun TextLines(
         } else {
             val longest = remember(content.lines) { content.lines.maxOfOrNull { it.text.length } ?: 0 }
             val textWidth = with(density) { (charWidthPx * (longest + 2)).toDp() }
-            maxOf(viewportWidth, textWidth + (if (content.showLineNumbers) gutterWidth else 0.dp) + 20.dp)
+            maxOf(viewportWidth, textWidth + (if (content.showsLineNumbers) gutterWidth else 0.dp) + 20.dp)
         }
         val horizontal = rememberScrollState()
         LaunchedEffect(scrollTarget) {
             val target = scrollTarget ?: return@LaunchedEffect
             val line = content.lines.getOrNull(target.line)
             if (line != null) with(density) {
-                val textStart = if (content.showLineNumbers) gutterWidth.roundToPx() else UNNUMBERED_START.roundToPx()
+                val textStart = if (content.showsLineNumbers) gutterWidth.roundToPx() else UNNUMBERED_START.roundToPx()
                 val textWidth = constraints.maxWidth - textStart - LINE_END.roundToPx()
                 val at = measurer.measure(
                     text = line.text,
@@ -418,7 +420,7 @@ private fun TextLines(
                         line = line,
                         language = content.language,
                         matches = matchesByLine[index].orEmpty(),
-                        showNumbers = content.showLineNumbers,
+                        showNumbers = content.showsLineNumbers,
                         gutterWidth = gutterWidth,
                         textStyle = textStyle,
                         gutterStyle = gutterStyle,

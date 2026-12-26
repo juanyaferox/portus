@@ -208,6 +208,8 @@ class PhaseThreeFourStoresTest {
             assertEquals(ViewerWindow.TAIL, text.window)
             assertTrue(text.canSwitchWindow)
             assertTrue(text.windowLabel!!.startsWith("Últimos"))
+            assertFalse(text.canShowLineNumbers, "tail slice must not show fake line numbers starting at 1")
+            assertFalse(text.showsLineNumbers)
             assertEquals("2026-12-15 INFO request 40000", text.lines.last().text)
             assertEquals(SyntaxLanguage.LOG, text.language)
             assertTrue(h.viewerEffects.any { it is ViewerEffect.ScrollToLine }, "tail opens scrolled to the end")
@@ -221,6 +223,8 @@ class PhaseThreeFourStoresTest {
             h.viewer.dispatch(ViewerIntent.SwitchWindow(ViewerWindow.HEAD))
             h.settleViewer()
             text = h.viewer.state.value.content as ViewerContentUi.Text
+            assertTrue(text.canShowLineNumbers)
+            assertTrue(text.showsLineNumbers)
             assertEquals("2026-12-15 INFO request 1", text.lines.first().text)
             assertTrue(text.windowLabel!!.startsWith("Primeros"))
             assertTrue(text.matches.isEmpty(), "line 39999 is not in the first megabyte")
