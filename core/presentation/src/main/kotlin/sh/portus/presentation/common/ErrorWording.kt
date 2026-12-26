@@ -41,6 +41,9 @@ private fun ErrorKind.wording(): Wording = when (this) {
     ErrorKind.DISCONNECTED -> Wording("Se perdió la conexión") {
         "Se perdió la conexión con el servidor. Vuelve a intentarlo."
     }
+    ErrorKind.TRANSFER_IN_PROGRESS -> Wording("Tiene una transferencia en curso") {
+        "${if (it != null) "«$it»" else "Ese elemento"} tiene una transferencia en curso. Cancélala antes."
+    }
     ErrorKind.CANCELLED -> Wording("Cancelado") { "Operación cancelada." }
     ErrorKind.LOCAL_FILE_UNREADABLE -> Wording("No se pudo leer del móvil") {
         "No se pudo leer ${if (it != null) "«$it»" else "el archivo"} del móvil. Puede que ya no exista."

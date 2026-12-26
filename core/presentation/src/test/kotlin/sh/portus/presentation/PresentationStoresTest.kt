@@ -115,7 +115,6 @@ class PresentationStoresTest {
         val manageHosts = ManageHostsService(hosts, bookmarks, vault, coordinator, SequentialIdGenerator())
         val manageSessions = ManageSessionsService(coordinator)
         val browseRemote = BrowseRemoteService(coordinator)
-        val mutateRemote = MutateRemoteNodeService(coordinator, hosts)
         val transferRemote = TransferRemoteFileService(
             coordinator = coordinator,
             localFileGateway = localFiles,
@@ -124,6 +123,7 @@ class PresentationStoresTest {
             dispatchers = TestDispatcherProvider(dispatcher),
             managerScope = storeScope,
         )
+        val mutateRemote = MutateRemoteNodeService(coordinator, hosts, transferRemote.tasks)
         val managePrefs = ManagePreferencesService(prefs, knownHosts)
 
         val hostsStore = HostsStore(manageHosts, manageSessions, storeScope, transferRemote)

@@ -125,6 +125,9 @@ Cada adaptador Android declara **sus propios permisos** en su `AndroidManifest.x
 * `enqueueDownloads`, `enqueueUploads` y `uploadFolder` devuelven los `TransferId` que encolaron, para que quien los pidió pueda seguirlos hasta el final.
 * Segregación de interfaces (ISP): `SftpBrowserOps` (navegación) separado de `SftpTransferOps` (streaming, rangos, subidas reanudables).
 * `SftpBrowserOps.createFile` crea un archivo vacío y falla con `AlreadyExists` si el nombre está ocupado: nunca vacía un archivo que ya existe. `MutateRemoteNodeUseCase.createFile` comparte con `createDirectory` la comprobación del nombre.
+* Borrar, renombrar y mover (`MutateRemoteNodeService`) miran antes la cola: si una transferencia sin terminar de ese servidor usa alguno de los elementos (`TransferTask.uses`: es él, está dentro o, si va una carpeta entera, lo contiene), no se toca nada y devuelven `SftpError.TransferInProgress` con los nombres y el sentido. Las vistas previas no cuentan.
+  * `deleteAll` devuelve un `DeleteReport`: lo que ya no está y por qué sigue ahí el resto. Un `NotFound` cuenta como borrado, porque `withActiveSession` repite el bloque entero tras reconectar.
+  * `BrowserStore` quita las filas al confirmar (`deleting`) y al terminar solo devuelve las que siguen en el servidor.
 * «Subir carpeta» (`TransferRemoteFileUseCase.uploadFolder`):
   * Toma el primer nombre libre (`carpeta (1)`…), crea la carpeta raíz y encola **una sola tarea** (`TransferTask.folderFiles`) que recorre el árbol SAF en streaming (`LocalSourceGateway.walkFolder`) mientras los workers crean cada subcarpeta al vuelo y suben archivos en paralelo hasta el límite de concurrencia.
   * Cada archivo se abre solo al empezar su subida y se cierra al acabar; lo ya subido se recuerda en memoria para que pausar, reconectar o reintentar solo envíe lo que falta.

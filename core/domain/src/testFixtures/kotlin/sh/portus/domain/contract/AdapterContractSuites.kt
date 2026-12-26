@@ -143,6 +143,10 @@ object SftpEngineContractSuite {
             contractCheck(session.delete(renamedDir, recursive = true).isSuccess) { "delete renamedDir failed" }
             contractCheck(session.delete(copiedDir, recursive = true).isSuccess) { "delete copiedDir failed" }
             contractCheck(session.stat(renamedDir) is DomainResult.Failure) { "Deleted dir still exists" }
+            val deletedAgain = session.delete(renamedDir, recursive = true)
+            contractCheck(deletedAgain is DomainResult.Failure && deletedAgain.error is SftpError.NotFound) {
+                "delete of what is no longer there must fail with NotFound, got $deletedAgain"
+            }
         } finally {
             session.close()
         }

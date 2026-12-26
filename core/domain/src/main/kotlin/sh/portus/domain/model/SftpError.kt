@@ -53,6 +53,11 @@ sealed interface SftpError {
 
     data object Cancelled : SftpError
 
+    /** Refused before touching the server: a transfer still under way is using these [items] of those to change. */
+    data class TransferInProgress(
+        val items: List<BusyItem>,
+    ) : SftpError
+
     /**
      * A failure whose cause the app knows. The [reason], not a message, travels to the UI, which
      * words it; [subject] is something the user recognises (a file name), never an exception text.
@@ -67,6 +72,12 @@ sealed interface SftpError {
         val detail: String,
     ) : SftpError
 }
+
+/** An item to change, by its [name], and whether what is using it is an upload or a download. */
+data class BusyItem(
+    val name: String,
+    val isUpload: Boolean,
+)
 
 enum class FailureReason {
     /** A file on the phone (to upload) could not be opened or read. */

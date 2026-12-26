@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import sh.portus.domain.model.BusyItem
 import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.RemotePath
@@ -32,6 +33,7 @@ class ErrorWordingTest {
         SftpError.InvalidPath("srv//x"),
         SftpError.Disconnected(raw),
         SftpError.Cancelled,
+        SftpError.TransferInProgress(listOf(BusyItem("fotos", isUpload = true))),
         SftpError.Unknown(raw),
     ) + FailureReason.entries.map { SftpError.Failed(it, "foto.jpg") }
 

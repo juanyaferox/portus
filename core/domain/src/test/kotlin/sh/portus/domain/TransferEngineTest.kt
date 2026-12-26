@@ -361,6 +361,26 @@ class TransferEngineTest {
     }
 
     @Test
+    fun `a file whose folder is deleted from the server while it uploads fails naming that folder`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val docs = RemotePath.of("/srv/docs")
+            h.fs.nodes[docs] = FakeSftpSession.dirNode(docs)
+            h.sources.add("ref:big", "big.bin", bytes(40 * 1024))
+            h.fs.chunkGate = { path, sent -> if (sent > 0L) listOf(path, docs).forEach { h.fs.nodes.remove(it); h.fs.contents.remove(it) } }
+
+            val plan = (h.service.planUpload(h.hostId, docs, listOf("ref:big")) as DomainResult.Success).value
+            h.service.enqueueUploads(plan, ConflictPolicy.OVERWRITE)
+            h.scope.advanceUntilIdle()
+
+            assertEquals(TransferState.Failed(SftpError.NotFound(docs)), h.task("big.bin").state)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
     fun `upload plan sanitizes names and deduplicates inside the batch`() = runTest {
         val h = Harness(this)
         try {

@@ -1,7 +1,9 @@
 package sh.portus.ui.compose
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import sh.portus.presentation.common.BlockedChange
 import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.UiMessage
 import sh.portus.ui.compose.common.toSpanishText
@@ -26,5 +28,20 @@ class ErrorTextTest {
     fun theNameTheUserKnowsIsWovenIn() {
         val text = UiMessage.ConnectionError(ErrorKind.UNREACHABLE, "PC").toSpanishText()
         assertTrue(text, text.startsWith("PC no responde"))
+    }
+
+    @Test
+    fun aChangeStoppedByATransferSaysWhatToCancel() {
+        fun text(change: BlockedChange, others: Int = 0, isUpload: Boolean? = true) =
+            UiMessage.BlockedByTransfer(change, "fotos", others, isUpload).toSpanishText()
+
+        assertEquals("«fotos» se está subiendo. Cancela esa subida para poder borrar.", text(BlockedChange.DELETE))
+        assertEquals("«fotos» se está descargando. Cancela esa descarga para poder mover.", text(BlockedChange.MOVE, isUpload = false))
+        assertEquals("«fotos» y 2 más se están subiendo. Cancela esas subidas para poder borrar.", text(BlockedChange.DELETE, others = 2))
+        assertEquals(
+            "«fotos» y 1 más se están transfiriendo. Cancela esas transferencias para poder borrar.",
+            text(BlockedChange.DELETE, others = 1, isUpload = null),
+        )
+        assertEquals("«fotos» se está subiendo. Cancela esa subida para poder renombrar.", text(BlockedChange.RENAME))
     }
 }
