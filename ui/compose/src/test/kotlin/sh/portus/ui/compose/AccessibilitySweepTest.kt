@@ -14,7 +14,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -43,6 +46,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import sh.portus.designsystem.compose.components.PortusProgressBar
 import sh.portus.designsystem.compose.components.PortusSheet
 import sh.portus.designsystem.compose.components.PrintedFileName
 import sh.portus.designsystem.compose.components.portusBackdrop
@@ -125,8 +129,14 @@ import sh.portus.ui.compose.viewer.ViewerScreen
 @Config(qualifiers = "es-w360dp-h640dp-xhdpi")
 class AccessibilitySweepTest {
 
+    /** Android's «Quitar animaciones» gives Compose a duration scale of 0. */
+    private var animationsOff = false
+    private val motion = object : MotionDurationScale {
+        override val scaleFactor get() = if (animationsOff) 0f else 1f
+    }
+
     @get:Rule
-    val compose = createAndroidComposeRule<ComponentActivity>()
+    val compose = createAndroidComposeRule<ComponentActivity>(effectContext = motion)
 
     @Test
     fun atTheNormalFontSize() = sweep("x1")
@@ -179,9 +189,6 @@ class AccessibilitySweepTest {
         compose.onNodeWithText("¿Borrar este acceso rápido?").assertExists()
     }
 
-    /** A screen as the app shows it; [open] taps what brings up its menu. */
-    private class Screen(val name: String, val open: () -> Unit = {}, val content: @Composable () -> Unit)
-
     @Test
     fun whatGoesWrongIsAnnouncedOnce() {
         val announced = mapOf(
@@ -204,6 +211,36 @@ class AccessibilitySweepTest {
         }
     }
 
+    @Test
+    fun withAnimationsOffEverythingIsInItsPlaceAtOnce() {
+        animationsOff = true
+        val moving = mutableListOf<String>()
+        // Not animations: the bar of a notice is a clock, and a photo shows when it has been read.
+        val still = screens().filter { it.name !in setOf("aviso", "visor-foto") }
+        // What was tapped stays lit 150 ms, or a quick tap would not be seen; everything else takes longer to arrive.
+        eachOf(still, wait = { repeat(12) { compose.mainClock.advanceTimeByFrame(); compose.waitForIdle() } }) { screen ->
+            val atOnce = screenshot()
+            compose.mainClock.advanceTimeBy(1000) // As long as a cursor takes to blink.
+            if (!atOnce.sameAs(screenshot())) moving += screen.name
+        }
+        assertEquals(emptyList<String>(), moving)
+    }
+
+    @Test
+    fun aWaitWithNoKnownEndStillShowsWithAnimationsOff() {
+        animationsOff = true
+        compose.setContent {
+            PortusTheme { PortusProgressBar(progress = null, color = Color.Red, trackColor = Color.Black, height = 40.dp) }
+        }
+        compose.waitForIdle()
+        val picture = screenshot()
+        val lit = (0 until picture.width).count { picture.getPixel(it, 40) == Color.Red.toArgb() }
+        assertTrue("$lit of ${picture.width} px lit", lit in picture.width / 10..picture.width * 9 / 10)
+    }
+
+    /** A screen as the app shows it; [open] taps what brings up its menu. */
+    private class Screen(val name: String, val open: () -> Unit = {}, val content: @Composable () -> Unit)
+
     private fun sweep(size: String) {
         val report = StringBuilder()
         eachOf(screens()) { screen ->
@@ -215,7 +252,7 @@ class AccessibilitySweepTest {
         assertEquals("", report.toString())
     }
 
-    private fun eachOf(screens: List<Screen>, look: (Screen) -> Unit) {
+    private fun eachOf(screens: List<Screen>, wait: () -> Unit = ::settle, look: (Screen) -> Unit) {
         var shown by mutableStateOf(screens.first())
         compose.mainClock.autoAdvance = false
         compose.setContent {
@@ -225,9 +262,9 @@ class AccessibilitySweepTest {
         }
         for (screen in screens) {
             compose.runOnIdle { shown = screen }
-            settle()
+            wait()
             screen.open()
-            settle()
+            wait()
             look(screen)
         }
     }
@@ -406,6 +443,12 @@ class AccessibilitySweepTest {
 
     /** What a person would see, windows on top included, to look at by eye. */
     private fun capture(name: String) {
+        val bitmap = screenshot()
+        File("build/sweep").apply { mkdirs() }.resolve("$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+    }
+
+    private fun screenshot(): Bitmap {
         val decor = compose.activity.window.decorView
         val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -416,8 +459,7 @@ class AccessibilitySweepTest {
             view.draw(canvas)
             canvas.restore()
         }
-        File("build/sweep").apply { mkdirs() }.resolve("$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        bitmap.recycle()
+        return bitmap
     }
 
     /** The view of every window, the ones on top last. */
