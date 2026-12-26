@@ -43,6 +43,7 @@ fun PortusSheet(
     onDismissRequest: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (LocalPortusWindowsHidden.current) return
     val colors = PortusThemeTokens.colors
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,

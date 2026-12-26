@@ -19,16 +19,16 @@ internal class UploadPickers(
 
 /**
  * Each pick lands in the server and folder its picker was opened for, wherever the explorer is when
- * the picker answers; backing out of a picker uploads nothing. [beforeLeaving] runs before the app is
- * left for the picker (the app lock must not ask on the way back).
+ * the picker answers; backing out of a picker uploads nothing. [onLeaving] runs once a picker is
+ * really opening (the app lock must not ask on the way back).
  */
 @Composable
 internal fun rememberUploadPickers(
-    beforeLeaving: () -> Unit,
+    onLeaving: () -> Unit,
     onFiles: (hostId: String, folder: String, refs: List<String>) -> Unit,
     onFolder: (hostId: String, folder: String, ref: String) -> Unit,
 ): UploadPickers {
-    val leaving by rememberUpdatedState(beforeLeaving)
+    val leaving by rememberUpdatedState(onLeaving)
     val filesPicked by rememberUpdatedState(onFiles)
     val folderPicked by rememberUpdatedState(onFolder)
     // One picker is up at a time: the server and folder it was opened for, even if Android
@@ -50,13 +50,11 @@ internal fun rememberUploadPickers(
         UploadPickers(
             pickFiles = { host, folder ->
                 target = host to folder
-                leaving()
-                runCatching { files.launch(arrayOf("*/*")) }.onFailure { target = null }
+                runCatching { files.launch(arrayOf("*/*")) }.onSuccess { leaving() }.onFailure { target = null }
             },
             pickFolder = { host, folder ->
                 target = host to folder
-                leaving()
-                runCatching { tree.launch(null) }.onFailure { target = null }
+                runCatching { tree.launch(null) }.onSuccess { leaving() }.onFailure { target = null }
             },
         )
     }

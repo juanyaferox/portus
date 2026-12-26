@@ -907,6 +907,67 @@ class PhaseThreeFourStoresTest {
     }
 
     @Test
+    fun `a fingerprint prompt lost in the background does not leave the lock verifying forever`() = runTest {
+        val h = Harness(this)
+        try {
+            h.prefs.update { it.copy(appLockEnabled = true) }
+            val lock = LockStore(h.managePrefs, h.clock, h.scope)
+            h.scope.advanceUntilIdle()
+            lock.dispatch(LockIntent.AuthenticationStarted)
+
+            // The system drops the prompt with the app and its answer never comes.
+            lock.dispatch(LockIntent.AppBackgrounded)
+            lock.dispatch(LockIntent.AppForegrounded)
+
+            assertTrue(lock.state.value.isLocked)
+            assertFalse(lock.state.value.isAuthenticating)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `an unlock answered once the app is in the background does not excuse the return`() = runTest {
+        val h = Harness(this)
+        try {
+            h.prefs.update { it.copy(appLockEnabled = true, appLockGrace = LockGracePeriod(30)) }
+            val lock = LockStore(h.managePrefs, h.clock, h.scope)
+            h.scope.advanceUntilIdle()
+
+            lock.dispatch(LockIntent.AuthenticationStarted)
+            lock.dispatch(LockIntent.AppBackgrounded)
+            lock.dispatch(LockIntent.AuthenticationSucceeded)
+            h.clock.currentMillis += 31_000
+            lock.dispatch(LockIntent.AppForegrounded)
+
+            assertTrue(lock.state.value.isLocked)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `closing an external sheet without leaving the app clears the skip for the next exit`() = runTest {
+        val h = Harness(this)
+        try {
+            h.prefs.update { it.copy(appLockEnabled = true, appLockGrace = LockGracePeriod(30)) }
+            val lock = LockStore(h.managePrefs, h.clock, h.scope)
+            h.scope.advanceUntilIdle()
+            lock.dispatch(LockIntent.AuthenticationSucceeded)
+
+            lock.dispatch(LockIntent.ExpectExternalActivity)
+            lock.dispatch(LockIntent.ExternalActivityOver)
+
+            lock.dispatch(LockIntent.AppBackgrounded)
+            h.clock.currentMillis += 31_000
+            lock.dispatch(LockIntent.AppForegrounded)
+            assertTrue(lock.state.value.isLocked)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
     fun `settings expose every phase 4 personalization option`() = runTest {
         val h = Harness(this)
         try {

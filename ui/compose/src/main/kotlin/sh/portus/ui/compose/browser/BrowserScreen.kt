@@ -1566,8 +1566,6 @@ private fun InputDialog(
     isSending: Boolean = false,
 ) {
     val canConfirm = value.isNotBlank() && !isSending
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(focus) { focus.requestFocus() }
     PortusDialog(
         onDismissRequest = onDismiss,
         eyebrow = eyebrow,
@@ -1576,6 +1574,8 @@ private fun InputDialog(
         onConfirm = onConfirm,
         confirmEnabled = canConfirm,
     ) {
+        val focus = remember { FocusRequester() }
+        LaunchedEffect(focus) { focus.requestFocus() }
         PortusTextField(
             value = value,
             onValueChange = onValueChange,

@@ -60,6 +60,8 @@ dependencies {
     implementation(libs.koin.android)
     implementation(libs.koin.androidx.compose)
 
+    testImplementation(testFixtures(project(":core:domain")))
+    testImplementation(libs.compose.ui.test.junit4)
     testImplementation(libs.koin.test)
     testImplementation(libs.junit4)
     testImplementation(libs.robolectric)
