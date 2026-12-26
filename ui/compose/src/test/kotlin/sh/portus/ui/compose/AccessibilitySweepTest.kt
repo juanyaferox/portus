@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.isRoot
@@ -35,6 +36,7 @@ import java.io.File
 import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -180,8 +182,40 @@ class AccessibilitySweepTest {
     /** A screen as the app shows it; [open] taps what brings up its menu. */
     private class Screen(val name: String, val open: () -> Unit = {}, val content: @Composable () -> Unit)
 
+    @Test
+    fun whatGoesWrongIsAnnouncedOnce() {
+        val announced = mapOf(
+            "editor-nuevo" to "Escribe la dirección del servidor",
+            "nueva-carpeta" to "Ya hay algo llamado «nginx» ahí",
+            "bloqueo" to "No se reconoce la huella",
+            "visor-error" to "No se pudo abrir el archivo",
+            "visor-foto-error" to "No se pudo cargar la imagen",
+            "editor-texto" to "Se perdió la conexión",
+            "aviso" to "Se perdió la conexión con nas-casa",
+            // A toast comes with these two, and says it.
+            "sin-permiso" to null,
+            "conexion-perdida" to null,
+        )
+        eachOf(screens().filter { it.name in announced }) { screen ->
+            val regions = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)).fetchSemanticsNodes()
+            val expected = announced[screen.name]
+            assertEquals("${screen.name}: ${regions.map { it.label }}", if (expected == null) 0 else 1, regions.size)
+            if (expected != null) assertTrue("${screen.name}: ${regions.single().label}", regions.single().label.startsWith(expected))
+        }
+    }
+
     private fun sweep(size: String) {
-        val screens = screens()
+        val report = StringBuilder()
+        eachOf(screens()) { screen ->
+            capture("$size-${screen.name}")
+            val problems = problemsOf()
+            if (problems.isNotEmpty()) report.appendLine("## ${screen.name}").appendLine(problems.joinToString("\n") { "  - $it" })
+        }
+        File("build/sweep").apply { mkdirs() }.resolve("$size.txt").writeText(report.toString())
+        assertEquals("", report.toString())
+    }
+
+    private fun eachOf(screens: List<Screen>, look: (Screen) -> Unit) {
         var shown by mutableStateOf(screens.first())
         compose.mainClock.autoAdvance = false
         compose.setContent {
@@ -189,18 +223,13 @@ class AccessibilitySweepTest {
                 key(shown.name) { Box(Modifier.fillMaxSize().portusBackdrop()) { shown.content() } }
             }
         }
-        val report = StringBuilder()
         for (screen in screens) {
             compose.runOnIdle { shown = screen }
             settle()
             screen.open()
             settle()
-            capture("$size-${screen.name}")
-            val problems = problemsOf()
-            if (problems.isNotEmpty()) report.appendLine("## ${screen.name}").appendLine(problems.joinToString("\n") { "  - $it" })
+            look(screen)
         }
-        File("build/sweep").apply { mkdirs() }.resolve("$size.txt").writeText(report.toString())
-        assertEquals("", report.toString())
     }
 
     private fun settle() = repeat(3) {

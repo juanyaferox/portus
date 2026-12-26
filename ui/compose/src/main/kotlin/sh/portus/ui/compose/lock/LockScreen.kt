@@ -20,6 +20,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -110,7 +113,13 @@ fun LockScreen(
             )
             state.lastError?.let { error ->
                 Spacer(Modifier.height(10.dp))
-                Text(error, style = mono.meta, color = colors.danger, textAlign = TextAlign.Center)
+                Text(
+                    error,
+                    style = mono.meta,
+                    color = colors.danger,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
             }
             Spacer(Modifier.height(26.dp))
             PortusPillButton(

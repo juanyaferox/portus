@@ -40,9 +40,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -183,14 +185,14 @@ fun PortusTextField(
     }
 }
 
-/** A field's error in mono and red; also used under a row of fields that share one message. */
+/** A field's error in mono and red, announced as it appears; also used under a row of fields that share one message. */
 @Composable
 fun PortusFieldError(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
         style = PortusThemeTokens.mono.meta,
         color = PortusThemeTokens.colors.danger,
-        modifier = modifier.padding(horizontal = 4.dp),
+        modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(horizontal = 4.dp),
     )
 }
 
