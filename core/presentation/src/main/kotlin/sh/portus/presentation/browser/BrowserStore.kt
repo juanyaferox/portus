@@ -91,7 +91,7 @@ class BrowserStore(
     private val externalOpenRequests = ConcurrentHashMap.newKeySet<TransferId>()
     private val seenUploadCompletions = HashSet<TransferId>()
 
-    /** Folders inside the visible one that uploads were seen heading into (refreshed for once). */
+    /** Folder uploads into the visible folder that it was already refreshed for. */
     private val seenFolderUploads = HashSet<TransferId>()
 
     // Re-projection caches (main thread only, like the rest of the store's mutable state).
