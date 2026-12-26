@@ -163,7 +163,7 @@ class ScreensRenderTest {
             )
         }
         compose.onNodeWithText("srv").assertIsDisplayed()
-        compose.onNodeWithText("LISTA").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Vista en lista").assertIsDisplayed()
         compose.onNodeWithText("conf.d/").assertExists()
         compose.onNodeWithText("docker-compose.yml").assertExists()
     }
@@ -455,7 +455,7 @@ class ScreensRenderTest {
         }
         compose.onNodeWithText("docker-compose.yml").assertExists()
         compose.onNodeWithText("Subir aquí").assertExists()
-        compose.onNodeWithText("4 COL").assertExists()
+        compose.onNodeWithContentDescription("Vista en 4 columnas").assertExists()
         // Grid cells read like list rows: an index, and folders show their mode, not "DIR".
         compose.onNodeWithText("01").assertExists()
         compose.onAllNodesWithText("DIR").assertCountEquals(0)
@@ -947,7 +947,7 @@ class ScreensRenderTest {
         compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()
         capture("browser-grid-scrolled")
-        compose.onNodeWithText("3 COL").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Vista en 3 columnas").assertIsDisplayed()
     }
 
     @Test
@@ -1003,7 +1003,7 @@ class ScreensRenderTest {
                 onGoToHosts = {},
             )
         }
-        compose.onNodeWithText("6 COL").assertExists()
+        compose.onNodeWithContentDescription("Vista en 6 columnas").assertExists()
         // Too long for its lines: the rest fades, the extension stays at the end.
         assertTrue(printed("docker-compose.yml").endsWith(".yml"))
         // At six columns a cell has room for its glyph and name only: no index, no metadata.
@@ -1430,7 +1430,7 @@ class ScreensRenderTest {
         }
         compose.onNodeWithText("CONEXIÓN PERDIDA").assertIsDisplayed()
         compose.onNodeWithText("conf.d/").assertDoesNotExist()
-        compose.onNodeWithText("LISTA").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Vista en lista").assertDoesNotExist()
         compose.onNodeWithContentDescription("Buscar").assertDoesNotExist()
         compose.onNodeWithText("Reconectar").assertIsDisplayed().performClick()
         compose.mainClock.advanceTimeBy(300)

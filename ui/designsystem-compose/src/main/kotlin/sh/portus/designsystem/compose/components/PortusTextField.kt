@@ -40,6 +40,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
@@ -254,12 +255,15 @@ fun PortusWordButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     color: Color = PortusThemeTokens.colors.accent,
+    /** What it does, when the word alone does not say on what: «Ver contraseña». */
+    spoken: String = label,
 ) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .heightIn(min = 48.dp)
             .portusPressable(RoundedCornerShape(12.dp), onClick = onClick)
+            .then(if (spoken != label) Modifier.clearAndSetSemantics { contentDescription = spoken } else Modifier)
             .padding(horizontal = 12.dp),
     ) {
         PortusMicroLabel(text = label, color = color)

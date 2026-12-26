@@ -55,6 +55,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -297,7 +298,7 @@ private fun HostsStatsHero(
             .padding(top = 6.dp)
             .padding(horizontal = 20.dp, vertical = 14.dp),
     ) {
-        Column {
+        Column(Modifier.semantics(mergeDescendants = true) {}) {
             Text(
                 text = hostCount.toString().padStart(2, '0'),
                 style = dot.stat,
@@ -306,7 +307,7 @@ private fun HostsStatsHero(
             Spacer(Modifier.height(6.dp))
             PortusMicroLabel(text = if (hostCount == 1) "servidor" else "servidores")
         }
-        Column {
+        Column(Modifier.semantics(mergeDescendants = true) {}) {
             Text(
                 text = activeSessions.toString().padStart(2, '0'),
                 style = dot.stat,
@@ -616,7 +617,7 @@ private fun QuickBookmarkRow(
             }
             Icon(
                 imageVector = PortusIcons.ArrowUpRight,
-                contentDescription = "Abrir ${bookmark.path}",
+                contentDescription = null,
                 tint = colors.textDim,
                 modifier = Modifier.size(18.dp),
             )
@@ -643,6 +644,7 @@ private fun EmptyHostsState(
             text = "00",
             style = dot.stat.copy(fontSize = 84.sp, lineHeight = 80.sp),
             color = colors.border,
+            modifier = Modifier.clearAndSetSemantics {},
         )
         Spacer(Modifier.height(10.dp))
         PortusMicroLabel(text = "sin servidores sftp")
@@ -818,6 +820,7 @@ private fun HostEditorFields(
                         PortusWordButton(
                             label = if (showPassword) "ocultar" else "ver",
                             onClick = { showPassword = !showPassword },
+                            spoken = if (showPassword) "Ocultar contraseña" else "Ver contraseña",
                         )
                     },
                     modifier = spotOf(EditorField.PASSWORD),
@@ -1092,6 +1095,7 @@ private fun FingerprintBox(label: String, algorithm: String, sha256: String, col
                 PortusWordButton(
                     label = if (copied) "copiada" else "copiar",
                     onClick = { onCopy(); copied = true },
+                    spoken = if (copied) "Huella copiada" else "Copiar huella",
                     // Its touch target reaches past the line, which stays as tall as its label.
                     modifier = Modifier.height(16.dp).wrapContentHeight(unbounded = true),
                 )

@@ -83,8 +83,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -596,6 +600,7 @@ private fun BrowserDirectoryHero(
                     verticalAlignment = Alignment.Bottom,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .semantics(mergeDescendants = true) {}
                         .padding(horizontal = 20.dp, vertical = 2.dp),
                 ) {
                     Text(
@@ -841,7 +846,7 @@ private fun InstrumentControlStrip(
                         )
                         Icon(
                             imageVector = if (sortAsc) PortusIcons.ArrowUp else PortusIcons.ArrowDown,
-                            contentDescription = null,
+                            contentDescription = if (sortAsc) "ascendente" else "descendente",
                             tint = colors.textPrimary,
                             modifier = Modifier.size(12.dp),
                         )
@@ -870,7 +875,11 @@ private fun InstrumentControlStrip(
                     style = mono.micro,
                     color = if (state.showDotfiles) colors.textPrimary else colors.textMuted,
                     modifier = Modifier
-                        .portusPressable(RoundedCornerShape(8.dp), onClick = { onIntent(BrowserIntent.ToggleDotfiles) })
+                        .portusPressable(RoundedCornerShape(8.dp), onClick = { onIntent(BrowserIntent.ToggleDotfiles) }, role = Role.Switch)
+                        .clearAndSetSemantics {
+                            contentDescription = "Archivos ocultos"
+                            toggleableState = ToggleableState(state.showDotfiles)
+                        }
                         .padding(vertical = 8.dp),
                 )
 
@@ -880,6 +889,9 @@ private fun InstrumentControlStrip(
                     color = if (state.gridColumns > 1) colors.accent else colors.textMuted,
                     modifier = Modifier
                         .portusPressable(RoundedCornerShape(8.dp), onClick = { onIntent(BrowserIntent.CycleGridColumns) })
+                        .clearAndSetSemantics {
+                            contentDescription = if (state.gridColumns <= 1) "Vista en lista" else "Vista en ${state.gridColumns} columnas"
+                        }
                         .padding(vertical = 8.dp),
                 )
             }
@@ -889,6 +901,7 @@ private fun InstrumentControlStrip(
                 text = if (state.isUnread) "--" else state.totalCount.toString(),
                 style = dot.counter,
                 color = colors.textPrimary,
+                modifier = if (state.isUnread) Modifier.clearAndSetSemantics {} else Modifier.sayingItems(state.totalCount),
             )
         }
         }
@@ -935,9 +948,12 @@ private fun SubfolderSearchStrip(search: SubfolderSearchUi, count: Int, onStop: 
                     .wrapContentHeight(),
             )
         }
-        Text(text = count.toString(), style = PortusThemeTokens.dot.counter, color = colors.textPrimary)
+        Text(text = count.toString(), style = PortusThemeTokens.dot.counter, color = colors.textPrimary, modifier = Modifier.sayingItems(count))
     }
 }
+
+/** A bare counter says what it counts. */
+private fun Modifier.sayingItems(count: Int): Modifier = semantics { contentDescription = countLabel(count, "elemento", "elementos") }
 
 @Composable
 private fun SelectionControls(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
@@ -1138,6 +1154,7 @@ private fun EmptyFolder(state: BrowserState, onIntent: (BrowserIntent) -> Unit) 
                     text = if (state.isUnread) "--" else "00",
                     style = dot.stat,
                     color = colors.border,
+                    modifier = Modifier.clearAndSetSemantics {},
                 )
                 Spacer(Modifier.height(8.dp))
                 PortusMicroLabel(
@@ -1429,6 +1446,7 @@ private fun MetaKvTile(
     val mono = PortusThemeTokens.mono
     Column(
         modifier = modifier
+            .semantics(mergeDescendants = true) {}
             .background(colors.surface, RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
@@ -1529,6 +1547,7 @@ internal fun BookmarksSheetContent(
                             onClick = { onIntent(BrowserIntent.OpenBookmark(bookmark.path)) },
                             pressedScale = 0.98f,
                         )
+                        .then(if (bookmark.isCurrent) Modifier.semantics { stateDescription = "Carpeta abierta" } else Modifier)
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -1768,6 +1787,7 @@ private fun NoSessionEmptyState(
             text = "00",
             style = dot.stat,
             color = colors.border,
+            modifier = Modifier.clearAndSetSemantics {},
         )
         Spacer(Modifier.height(10.dp))
         PortusMicroLabel(text = "ninguna sesión abierta")

@@ -281,7 +281,7 @@ class AppLockTest {
         assertLocked(false)
         assertWindows(2)
         compose.onNode(hasSetTextAction() and hasText("oficina")).assertExists()
-        compose.onNodeWithText("VER").performClick()
+        compose.onNodeWithContentDescription("Ver contraseña").performClick()
         compose.onNode(hasSetTextAction() and hasText("demo")).assertExists()
     }
 

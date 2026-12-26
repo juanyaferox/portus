@@ -27,6 +27,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -196,7 +198,7 @@ fun TransfersSheetContent(
                                 .fillMaxWidth()
                                 .padding(horizontal = 20.dp, vertical = 6.dp),
                         ) {
-                            Row(verticalAlignment = Alignment.Bottom) {
+                            Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.semantics(mergeDescendants = true) {}) {
                                 Text(
                                     text = if (state.summaryProgress != null) pct.toString() else "--",
                                     style = dot.heroPercent,
@@ -383,7 +385,7 @@ private fun TelemetryCell(
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
-    Column(modifier = modifier.padding(vertical = 10.dp)) {
+    Column(modifier = modifier.semantics(mergeDescendants = true) {}.padding(vertical = 10.dp)) {
         PortusMicroLabel(text = label, color = colors.textDim)
         Spacer(Modifier.height(4.dp))
         if (monoValue) {
@@ -445,7 +447,8 @@ private fun InstrumentTransferQueueRow(
             pressedScale = 0.98f,
         )
     } else {
-        Modifier
+        // One stop for all it says, like the rows that open.
+        Modifier.semantics(mergeDescendants = true) {}
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -511,7 +514,7 @@ private fun InstrumentTransferQueueRow(
                     }
                 }
                 TransferStatusUi.COMPLETED -> {
-                    Text("✓", style = mono.meta, color = colors.accent)
+                    Text("✓", style = mono.meta, color = colors.accent, modifier = Modifier.semantics { contentDescription = "Terminada" })
                 }
                 TransferStatusUi.QUEUED -> {
                     Text("en espera", style = mono.meta, color = colors.textMuted)

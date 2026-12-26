@@ -27,6 +27,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -177,7 +178,7 @@ fun PortusSheetHeader(
 fun PortusEmptyReadout(label: String, text: String, modifier: Modifier = Modifier) {
     val colors = PortusThemeTokens.colors
     Column(modifier = modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
-        Text(text = "00", style = PortusThemeTokens.dot.stat, color = colors.border)
+        Text(text = "00", style = PortusThemeTokens.dot.stat, color = colors.border, modifier = Modifier.clearAndSetSemantics {})
         Spacer(Modifier.height(8.dp))
         PortusMicroLabel(text = label, color = colors.textDim)
         Spacer(Modifier.height(8.dp))

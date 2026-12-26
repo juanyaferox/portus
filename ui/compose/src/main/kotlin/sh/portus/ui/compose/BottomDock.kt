@@ -22,6 +22,7 @@ import sh.portus.designsystem.compose.components.PortusDockCapsule
 import sh.portus.designsystem.compose.components.PortusDockKey
 import sh.portus.designsystem.compose.components.PortusInflate
 import sh.portus.designsystem.compose.icons.PortusIcons
+import sh.portus.presentation.common.countLabel
 
 /** What the floating dock holds: the tabs, the explorer's selection actions or its «+» bar. */
 internal enum class DockMode { TABS, SELECTION, ADD }
@@ -74,7 +75,11 @@ internal fun PortusBottomDock(
                             PortusTab.entries.forEach { tab ->
                                 PortusDockKey(
                                     icon = tab.icon,
-                                    contentDescription = tab.label,
+                                    contentDescription = if (tab == PortusTab.BROWSER && transferBadge > 0) {
+                                        "${tab.label}, ${countLabel(transferBadge, "transferencia en curso", "transferencias en curso")}"
+                                    } else {
+                                        tab.label
+                                    },
                                     onClick = { onSelectTab(tab) },
                                     selected = tab == activeTab,
                                     role = Role.Tab,
