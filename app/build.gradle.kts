@@ -27,9 +27,16 @@ android {
         }
     }
 
+    // Every text of the app is Spanish; the libraries bring theirs in some eighty languages.
+    androidResources {
+        localeFilters += "es"
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            // Messages of BouncyCastle's certificate reviewer, which the app does not have.
+            excludes += "/org/bouncycastle/x509/*.properties"
         }
     }
 }
@@ -53,6 +60,8 @@ dependencies {
     implementation(libs.koin.android)
     implementation(libs.koin.androidx.compose)
 
+    testImplementation(testFixtures(project(":core:domain")))
+    testImplementation(libs.compose.ui.test.junit4)
     testImplementation(libs.koin.test)
     testImplementation(libs.junit4)
     testImplementation(libs.robolectric)

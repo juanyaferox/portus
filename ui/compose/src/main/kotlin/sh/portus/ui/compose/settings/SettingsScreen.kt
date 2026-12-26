@@ -1,9 +1,12 @@
 package sh.portus.ui.compose.settings
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.unit.DpSize
 import sh.portus.designsystem.compose.components.DockClearance
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,10 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,7 +40,10 @@ import sh.portus.designsystem.compose.components.PortusDottedDivider
 import sh.portus.designsystem.compose.components.PortusMicroLabel
 import sh.portus.designsystem.compose.components.PortusSectionLabel
 import sh.portus.designsystem.compose.components.PortusSegmentedSelector
+import sh.portus.designsystem.compose.components.PortusSwitch
+import sh.portus.designsystem.compose.components.PortusWordButton
 import sh.portus.designsystem.compose.components.dotMatrixBackground
+import sh.portus.designsystem.compose.components.portusPressable
 import sh.portus.designsystem.compose.icons.PortusIcons
 import sh.portus.designsystem.compose.theme.InstrumentSansFamily
 import sh.portus.designsystem.compose.theme.PortusThemeTokens
@@ -260,10 +263,10 @@ fun SettingsScreen(
             }
 
             item(key = "transfers") {
-                PortusSectionLabel("Transferencias", modifier = Modifier.padding(horizontal = 6.dp))
+                PortusSectionLabel("Descargas", modifier = Modifier.padding(horizontal = 6.dp))
                 Spacer(Modifier.height(6.dp))
                 SettingsCard(padded = true) {
-                    CardTitle("Transferencias simultáneas", "Las vistas previas no ocupan plaza en la cola")
+                    CardTitle("Descargas y subidas a la vez", "Las vistas previas no ocupan plaza en la cola")
                     Spacer(Modifier.height(12.dp))
                     PortusSegmentedSelector(
                         options = (1..5).map { it to "$it" },
@@ -354,11 +357,11 @@ fun SettingsScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        TextButton(
+                        PortusWordButton(
+                            label = "revocar",
                             onClick = { onIntent(SettingsIntent.RevokeKnownHost(kh.host, kh.port)) },
-                        ) {
-                            PortusMicroLabel(text = "revocar", color = colors.danger)
-                        }
+                            color = colors.danger,
+                        )
                     }
                 }
             }
@@ -435,11 +438,11 @@ private fun AccentSwatch(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(44.dp)
+                .portusPressable(CircleShape, onClick = onClick, role = Role.RadioButton)
                 .clip(CircleShape)
                 .then(
                     if (selected) Modifier.border(2.dp, colors.textPrimary, CircleShape) else Modifier,
                 )
-                .clickable(role = Role.RadioButton, onClick = onClick)
                 .padding(5.dp),
         ) {
             Box(
@@ -481,7 +484,15 @@ private fun SettingSwitchRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled, role = Role.Switch) { onCheckedChange(!checked) }
+            .portusPressable(
+                RoundedCornerShape(20.dp),
+                onClick = { onCheckedChange(!checked) },
+                enabled = enabled,
+                role = Role.Switch,
+                pressedScale = 0.98f,
+                inset = DpSize(6.dp, 6.dp),
+            )
+            .semantics { toggleableState = ToggleableState(checked) }
             .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
@@ -500,17 +511,6 @@ private fun SettingSwitchRow(
                 color = colors.textMuted,
             )
         }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            enabled = enabled,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = colors.onAccent,
-                checkedTrackColor = colors.accent,
-                uncheckedThumbColor = colors.textMuted,
-                uncheckedTrackColor = colors.canvas,
-                uncheckedBorderColor = Color.Transparent,
-            ),
-        )
+        PortusSwitch(checked = checked, enabled = enabled)
     }
 }

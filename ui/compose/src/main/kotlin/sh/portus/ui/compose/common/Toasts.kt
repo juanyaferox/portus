@@ -1,5 +1,6 @@
 package sh.portus.ui.compose.common
 
+import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -46,6 +47,7 @@ class ToastController {
         private set
 
     fun show(message: UiMessage) {
+        if (message.isShownByAndroid()) return
         current = Toast(message)
     }
 
@@ -53,6 +55,10 @@ class ToastController {
         if (toast != null && current === toast) current = null
     }
 }
+
+/** From Android 13 on, the system shows what was copied: a second notice would say it twice. */
+private fun UiMessage.isShownByAndroid(): Boolean =
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && (this is UiMessage.CopiedToClipboard || this == UiMessage.PathCopied)
 
 /** Draws [toasts] where it is placed (above the dock) and closes each one after its time. */
 @Composable
@@ -86,23 +92,37 @@ fun PortusToastHost(toasts: ToastController, modifier: Modifier = Modifier) {
 }
 
 fun UiMessage.toastTone(): ToastTone = when (this) {
+    // All arrived: a confirmation; some did not: a warning; none did: an error.
+    is UiMessage.TransfersFinished -> when {
+        failed == 0 -> ToastTone.SUCCESS
+        done == 0 -> ToastTone.ERROR
+        else -> ToastTone.WARNING
+    }
     is UiMessage.ConnectionError -> when (kind) {
         ErrorKind.CANCELLED -> ToastTone.INFO
         ErrorKind.DISCONNECTED, ErrorKind.NOT_A_DIRECTORY -> ToastTone.WARNING
         else -> ToastTone.ERROR
     }
-    is UiMessage.ValidationError -> ToastTone.ERROR
+    is UiMessage.ValidationError,
+    UiMessage.CopyRefused,
+    -> ToastTone.ERROR
     is UiMessage.ConnectionLost,
+    is UiMessage.BlockedByTransfer,
+    is UiMessage.ServerCopyNotAllowed,
+    is UiMessage.ServerCopyTurnedOff,
     is UiMessage.NoViewerApp,
+    is UiMessage.CopiedPartly,
+    is UiMessage.LocalFileMissing,
     is UiMessage.UploadsSkipped,
+    is UiMessage.PasteSkipped,
+    is UiMessage.FilesUnreadable,
     UiMessage.NothingSelectedToUpload,
     UiMessage.DeviceAuthUnavailable,
     -> ToastTone.WARNING
-    is UiMessage.TransfersQueued,
-    is UiMessage.ArchivesQueued,
-    is UiMessage.UploadsQueued,
+    is UiMessage.DownloadUnderway,
     is UiMessage.SharedFilesReady,
     is UiMessage.ClipboardReady,
+    is UiMessage.ServerCopyNeedsConnection,
     is UiMessage.Disconnected,
     is UiMessage.BookmarkRemoved,
     -> ToastTone.INFO
@@ -110,13 +130,15 @@ fun UiMessage.toastTone(): ToastTone = when (this) {
     is UiMessage.HostDeleted,
     is UiMessage.BookmarkAdded,
     is UiMessage.FolderCreated,
+    is UiMessage.FileCreated,
+    is UiMessage.FileSaved,
     is UiMessage.Renamed,
     is UiMessage.Deleted,
     is UiMessage.ChmodApplied,
     is UiMessage.Copied,
     is UiMessage.Moved,
-    is UiMessage.Downloaded,
     is UiMessage.KnownHostRevoked,
     is UiMessage.CopiedToClipboard,
+    UiMessage.PathCopied,
     -> ToastTone.SUCCESS
 }

@@ -125,8 +125,11 @@ private val SlatePalette = CarbonPalette.copy(
     borderSubtle = Color(0xFF34342F),
     textPrimary = Color(0xFFEDEDE6),
     textMuted = Color(0xFFA8A79E),
-    textDim = Color(0xFF8F8E86),
+    textDim = Color(0xFF908F87),
+    danger = Color(0xFFFF4E41),
+    dangerSoft = Color(0x1AFF4E41),
     scrim = Color(0xCC0A0A09),
+    syntaxComment = Color(0xFF807F78),
 )
 
 /** Pure OLED Instrument variant. */
@@ -155,25 +158,25 @@ private val LightPalette = PortusColors(
     accent = Color(0xFF4A6600),
     accentSoft = Color(0x1F4A6600),
     onAccent = Color(0xFFFFFFFF),
-    info = Color(0xFF0F766E),
-    infoSoft = Color(0x1A0F766E),
-    warn = Color(0xFFB45309),
-    warnSoft = Color(0x1FB45309),
-    danger = Color(0xFFC7261A),
-    dangerSoft = Color(0x1AC7261A),
+    info = Color(0xFF0E736B),
+    infoSoft = Color(0x1A0E736B),
+    warn = Color(0xFF945900),
+    warnSoft = Color(0x1F945900),
+    danger = Color(0xFFC62519),
+    dangerSoft = Color(0x1AC62519),
     folder = Color(0xFF4A6600),
     folderSurface = Color(0x144A6600),
     code = Color(0xFF3F3F3A),
     config = Color(0xFF57564F),
     image = Color(0xFF0F766E),
     scrim = Color(0x80141412),
-    syntaxComment = Color(0xFF7B7A73),
+    syntaxComment = Color(0xFF6D6C65),
     syntaxString = Color(0xFF3F6212),
     syntaxNumber = Color(0xFFBE185D),
     syntaxKey = Color(0xFF0F766E),
     syntaxKeyword = Color(0xFF6D28D9),
     syntaxLiteral = Color(0xFFB91C1C),
-    syntaxVariable = Color(0xFFA16207),
+    syntaxVariable = Color(0xFF9C5F06),
     syntaxSection = Color(0xFF4A6600),
     searchHighlight = Color(0x55D4FF3A),
     searchHighlightActive = Color(0xFF4A6600),
@@ -183,9 +186,9 @@ private data class AccentSpec(val dark: Long, val light: Long, val onDark: Long)
 
 private fun specOf(accent: PortusAccent): AccentSpec = when (accent) {
     PortusAccent.EMERALD -> AccentSpec(0xFFD4FF3A, 0xFF4A6600, 0xFF0B0B0A)
-    PortusAccent.AMBER -> AccentSpec(0xFFFF6B2B, 0xFFC2410C, 0xFF0B0B0A)
-    PortusAccent.CYAN -> AccentSpec(0xFF38F2D6, 0xFF0F766E, 0xFF0B0B0A)
-    PortusAccent.ROSE -> AccentSpec(0xFFFF4D6D, 0xFFBE123C, 0xFF0B0B0A)
+    PortusAccent.AMBER -> AccentSpec(0xFFFF6B2B, 0xFFB04400, 0xFF0B0B0A)
+    PortusAccent.CYAN -> AccentSpec(0xFF38F2D6, 0xFF0B6D88, 0xFF0B0B0A)
+    PortusAccent.ROSE -> AccentSpec(0xFFFF4D6D, 0xFFBE1045, 0xFF0B0B0A)
     PortusAccent.INDIGO -> AccentSpec(0xFF7C9BFF, 0xFF3730A3, 0xFF0B0B0A)
     PortusAccent.VIOLET -> AccentSpec(0xFFB892FF, 0xFF6D28D9, 0xFF0B0B0A)
 }

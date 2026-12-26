@@ -27,12 +27,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,17 +47,21 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
 import java.io.File
 import java.util.concurrent.Executors
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import sh.portus.designsystem.compose.components.PortusSpinner
 import sh.portus.designsystem.compose.theme.PortusThemeTokens
 
 /** Page size in PDF points (1/72 inch). */
@@ -74,22 +78,19 @@ private class PdfDocument private constructor(
 ) {
     val pageCount: Int = renderer.pageCount
 
-    suspend fun pageSizes(): List<PdfPageSize> = withContext(thread) {
-        List(pageCount) { index ->
-            val page = renderer.openPage(index)
-            try {
-                PdfPageSize(page.width.coerceAtLeast(1), page.height.coerceAtLeast(1))
-            } finally {
-                page.close()
-            }
+    suspend fun pageSize(index: Int): PdfPageSize = withContext(thread) {
+        val page = renderer.openPage(index)
+        try {
+            PdfPageSize(page.width.coerceAtLeast(1), page.height.coerceAtLeast(1))
+        } finally {
+            page.close()
         }
     }
 
-    suspend fun render(index: Int, widthPx: Int): Bitmap = withContext(thread) {
+    suspend fun render(index: Int, size: IntSize): Bitmap = withContext(thread) {
         val page = renderer.openPage(index)
         try {
-            val heightPx = (widthPx.toLong() * page.height / page.width.coerceAtLeast(1)).toInt().coerceAtLeast(1)
-            createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888).also { bitmap ->
+            createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888).also { bitmap ->
                 bitmap.eraseColor(android.graphics.Color.WHITE) // pages are transparent by default
                 page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
             }
@@ -112,18 +113,20 @@ private class PdfDocument private constructor(
             val thread = Executors.newSingleThreadExecutor { runnable ->
                 Thread(runnable, "portus-pdf").apply { isDaemon = true }
             }.asCoroutineDispatcher()
+            var opened: PdfDocument? = null
             try {
                 return withContext(thread) {
                     val fd = ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY)
                     try {
-                        PdfDocument(PdfRenderer(fd), fd, thread)
+                        PdfDocument(PdfRenderer(fd), fd, thread).also { opened = it }
                     } catch (t: Throwable) {
                         fd.close()
                         throw t
                     }
                 }
             } catch (t: Throwable) {
-                thread.close()
+                // The viewer was closed while the document opened: nobody else will close it.
+                opened?.close() ?: thread.close()
                 throw t
             }
         }
@@ -132,13 +135,23 @@ private class PdfDocument private constructor(
 
 private sealed interface PdfLoad {
     data object Loading : PdfLoad
-    data class Ready(val document: PdfDocument, val pages: List<PdfPageSize>) : PdfLoad
+    data class Ready(val document: PdfDocument, val firstPage: PdfPageSize) : PdfLoad
     data class Failed(val passwordProtected: Boolean) : PdfLoad
 }
 
 /** Widest bitmap rendered for a page; beyond this, zooming scales the bitmap (memory stays bounded). */
 private const val MAX_RENDER_WIDTH_PX = 2048
 private const val MAX_ZOOM = 4f
+
+/** 64 MB drawn: a canvas refuses a bitmap over 100 MB, and a web page saved as one tall page asks for more. */
+private const val MAX_RENDER_PIXELS = 16 * 1024 * 1024
+
+/** The bitmap of a page [widthPx] wide, smaller when the page is so tall that it would not fit in memory. */
+private fun PdfPageSize.renderedAt(widthPx: Int): IntSize {
+    val heightPx = widthPx.toFloat() * height / width
+    val shrink = min(1f, sqrt(MAX_RENDER_PIXELS / (widthPx * heightPx)))
+    return IntSize((widthPx * shrink).toInt().coerceAtLeast(1), (heightPx * shrink).toInt().coerceAtLeast(1))
+}
 
 /** Pages of a downloaded PDF: vertical scroll, pinch / double-tap zoom and a page indicator. */
 @Composable
@@ -156,7 +169,7 @@ internal fun PdfDocumentView(path: String, onOpenExternally: () -> Unit) {
             return@produceState
         }
         try {
-            value = PdfLoad.Ready(document, document.pageSizes())
+            value = PdfLoad.Ready(document, document.pageSize(0))
         } catch (e: CancellationException) {
             document.close()
             throw e
@@ -170,7 +183,7 @@ internal fun PdfDocumentView(path: String, onOpenExternally: () -> Unit) {
 
     when (val state = load) {
         PdfLoad.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = PortusThemeTokens.colors.accent)
+            PortusSpinner()
         }
         is PdfLoad.Failed -> CenteredMessage(
             title = if (state.passwordProtected) "PDF protegido con contraseña" else "No se pudo abrir el PDF",
@@ -182,12 +195,12 @@ internal fun PdfDocumentView(path: String, onOpenExternally: () -> Unit) {
             primaryLabel = "Abrir con otra app",
             onPrimary = onOpenExternally,
         )
-        is PdfLoad.Ready -> PdfPages(document = state.document, pages = state.pages)
+        is PdfLoad.Ready -> PdfPages(document = state.document, firstPage = state.firstPage)
     }
 }
 
 @Composable
-private fun PdfPages(document: PdfDocument, pages: List<PdfPageSize>) {
+private fun PdfPages(document: PdfDocument, firstPage: PdfPageSize) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
     val density = LocalDensity.current
@@ -197,6 +210,8 @@ private fun PdfPages(document: PdfDocument, pages: List<PdfPageSize>) {
             override fun sizeOf(key: Int, value: Bitmap): Int = value.allocationByteCount
         }
     }
+    // Each page is measured when it comes up; until then it takes the room of the first one.
+    val pageSizes = remember(document) { mutableStateMapOf(0 to firstPage) }
     var zoom by remember { mutableFloatStateOf(1f) }
     val listState = rememberLazyListState()
     val horizontal = rememberScrollState()
@@ -239,11 +254,12 @@ private fun PdfPages(document: PdfDocument, pages: List<PdfPageSize>) {
                     .width(pageWidthDp)
                     .fillMaxHeight(),
             ) {
-                items(count = pages.size, key = { it }) { index ->
+                items(count = document.pageCount, key = { it }) { index ->
                     PdfPageImage(
                         document = document,
                         index = index,
-                        page = pages[index],
+                        page = pageSizes[index] ?: firstPage,
+                        measure = { pageSizes.getOrPut(index) { document.pageSize(index) } },
                         renderWidthPx = (pageWidthPx - with(density) { 24.dp.roundToPx() })
                             .coerceIn(1, MAX_RENDER_WIDTH_PX),
                         cache = cache,
@@ -254,7 +270,7 @@ private fun PdfPages(document: PdfDocument, pages: List<PdfPageSize>) {
 
         val currentPage by remember { derivedStateOf { listState.firstVisibleItemIndex + 1 } }
         Text(
-            text = "$currentPage / ${pages.size}",
+            text = "$currentPage / ${document.pageCount}",
             style = mono.meta,
             color = colors.textPrimary,
             modifier = Modifier
@@ -271,6 +287,7 @@ private fun PdfPageImage(
     document: PdfDocument,
     index: Int,
     page: PdfPageSize,
+    measure: suspend () -> PdfPageSize,
     renderWidthPx: Int,
     cache: LruCache<Int, Bitmap>,
 ) {
@@ -278,13 +295,14 @@ private fun PdfPageImage(
     // Shows whatever is cached for the page (maybe at another zoom) while the right size renders.
     val bitmap by produceState(initialValue = cache.get(index), index, renderWidthPx) {
         val cached = cache.get(index)
-        if (cached != null && cached.width == renderWidthPx) {
-            value = cached
-            return@produceState
-        }
-        if (cached != null) delay(140) // pinch in progress: wait for the size to settle
         val rendered = try {
-            document.render(index, renderWidthPx)
+            val size = measure().renderedAt(renderWidthPx)
+            if (cached != null && cached.width == size.width) {
+                value = cached
+                return@produceState
+            }
+            if (cached != null) delay(140) // pinch in progress: wait for the size to settle
+            document.render(index, size)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -305,7 +323,7 @@ private fun PdfPageImage(
         if (image != null) {
             Image(bitmap = image, contentDescription = "Página ${index + 1}", contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
         } else {
-            CircularProgressIndicator(color = colors.accent, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+            PortusSpinner(size = 22.dp)
         }
     }
 }

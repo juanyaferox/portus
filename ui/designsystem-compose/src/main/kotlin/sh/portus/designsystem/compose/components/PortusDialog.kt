@@ -34,8 +34,11 @@ import androidx.compose.material3.LocalContentColor
 import sh.portus.designsystem.compose.theme.InstrumentSansFamily
 import sh.portus.designsystem.compose.theme.PortusThemeTokens
 
-/** How the confirming pill of a dialog reads: the signal for going on, red for what cannot be undone. */
-enum class DialogTone { SIGNAL, DANGER }
+/**
+ * How the confirming pill of a dialog reads: the signal for going on, red for what cannot be undone.
+ * With [WARNING] going on is the risk: it is the red one, and staying out takes the signal and its place.
+ */
+enum class DialogTone { SIGNAL, DANGER, WARNING }
 
 private val DialogShape = RoundedCornerShape(30.dp)
 
@@ -43,7 +46,8 @@ private val DialogShape = RoundedCornerShape(30.dp)
  * The Instrument dialog: a module on the raised surface (30 dp rounding, faint ink hairline, like
  * menus and toasts) with an optional micro-label [eyebrow], an Instrument Sans [title], its
  * [content], and the dock's pill buttons at the foot: [dismissLabel] on the elevated tone and
- * [confirmLabel] in the signal or, for [DialogTone.DANGER], outlined in red. Without
+ * [confirmLabel] in the signal or, for [DialogTone.DANGER], outlined in red ([DialogTone.WARNING]
+ * gives the signal to the dismiss pill). Without
  * [confirmLabel] only the dismiss pill shows (the content then holds the choices).
  */
 @Composable
@@ -59,6 +63,7 @@ fun PortusDialog(
     confirmEnabled: Boolean = true,
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
+    if (LocalPortusWindowsHidden.current) return
     Dialog(onDismissRequest = onDismissRequest, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
             contentAlignment = Alignment.Center,
@@ -132,50 +137,50 @@ fun PortusDialogPanel(
             }
         }
         Spacer(Modifier.height(20.dp))
-        DialogActions(
-            dismiss = {
-                PortusPillButton(
-                    label = dismissLabel,
-                    onClick = onDismiss,
-                    containerColor = colors.surfaceElevated,
-                    contentColor = colors.textPrimary,
-                )
-            },
-            confirm = confirmLabel?.let { label ->
-                {
-                    when (tone) {
-                        DialogTone.SIGNAL -> PortusPillButton(
-                            label = label,
-                            onClick = onConfirm,
-                            containerColor = colors.accent,
-                            contentColor = colors.onAccent,
-                            enabled = confirmEnabled,
-                        )
-                        DialogTone.DANGER -> PortusPillButton(
-                            label = label,
-                            onClick = onConfirm,
-                            containerColor = Color.Transparent,
-                            contentColor = colors.danger,
-                            borderColor = colors.danger.copy(alpha = 0.45f),
-                            enabled = confirmEnabled,
-                        )
-                    }
+        val staysOut = tone == DialogTone.WARNING
+        val dismiss: @Composable () -> Unit = {
+            PortusPillButton(
+                label = dismissLabel,
+                onClick = onDismiss,
+                containerColor = if (staysOut) colors.accent else colors.surfaceElevated,
+                contentColor = if (staysOut) colors.onAccent else colors.textPrimary,
+            )
+        }
+        val confirm: (@Composable () -> Unit)? = confirmLabel?.let { label ->
+            {
+                when (tone) {
+                    DialogTone.SIGNAL -> PortusPillButton(
+                        label = label,
+                        onClick = onConfirm,
+                        containerColor = colors.accent,
+                        contentColor = colors.onAccent,
+                        enabled = confirmEnabled,
+                    )
+                    DialogTone.DANGER, DialogTone.WARNING -> PortusPillButton(
+                        label = label,
+                        onClick = onConfirm,
+                        containerColor = Color.Transparent,
+                        contentColor = colors.danger,
+                        borderColor = colors.danger.copy(alpha = 0.45f),
+                        enabled = confirmEnabled,
+                    )
                 }
-            },
-        )
+            }
+        }
+        if (staysOut && confirm != null) DialogActions(confirm, dismiss) else DialogActions(dismiss, confirm)
     }
 }
 
 /**
  * The two pills side by side, equal halves, when both labels fit; stacked full width otherwise
- * (confirm on top), so no label is ever cut.
+ * ([main] on top), so no label is ever cut.
  */
 @Composable
-private fun DialogActions(dismiss: @Composable () -> Unit, confirm: (@Composable () -> Unit)?) {
+private fun DialogActions(other: @Composable () -> Unit, main: (@Composable () -> Unit)?) {
     Layout(
         content = {
-            dismiss()
-            confirm?.invoke()
+            other()
+            main?.invoke()
         },
         modifier = Modifier.fillMaxWidth(),
     ) { measurables, constraints ->

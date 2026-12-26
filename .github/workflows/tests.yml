@@ -1,0 +1,78 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      # Robolectric downloads whole Android versions by itself, and Maven Central turns runners away
+      # when they ask too often. Only main saves them: one copy, that every pull request can read.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: robolectric-
+      - name: Domain, presentation and SFTP
+        run: ./gradlew :core:domain:test :core:presentation:test :adapters:sftp-jsch:test
+      - name: Android adapters, design system and app
+        run: >
+          ./gradlew
+          :adapters:database-room:testDebugUnitTest
+          :adapters:prefs-datastore:testDebugUnitTest
+          :adapters:crypto-keystore:testDebugUnitTest
+          :adapters:local-files:testDebugUnitTest
+          :adapters:network-android:testDebugUnitTest
+          :ui:designsystem-compose:testDebugUnitTest
+          :app:testDebugUnitTest
+      # Renders every screen with Robolectric: alone and on one worker, it needs the memory.
+      - name: Screens
+        run: ./gradlew :ui:compose:testDebugUnitTest --max-workers=1
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+      - name: Keep the reports of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports
+          path: "**/build/reports/tests/"
+          retention-days: 7
+
+  release-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      # R8 only runs here, and it is what breaks code loaded by reflection. The APK is not kept:
+      # it is signed with a key of the machine that builds it, so it could not update an install.
+      - name: Lint and release APK
+        run: ./gradlew :app:lintDebug :app:assembleRelease

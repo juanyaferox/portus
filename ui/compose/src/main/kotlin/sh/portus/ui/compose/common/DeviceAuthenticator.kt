@@ -23,12 +23,16 @@ sealed interface AuthResult {
 
 /** Platform services the screens need from the hosting Activity. */
 interface PlatformActions {
+    /** Whether a downloaded file or MediaStore URI still exists on the device. */
+    fun localFileExists(absolutePath: String): Boolean = true
+
     /** Opens a local file (cache or MediaStore URI) with another app. */
     fun openLocalFile(absolutePath: String, fileName: String, mimeType: String): Boolean
 
     fun shareLocalFile(absolutePath: String, fileName: String, mimeType: String): Boolean
 
-    fun copyToClipboard(label: String, text: String)
+    /** False when the system does not take the text. */
+    fun copyToClipboard(label: String, text: String): Boolean
 
     /** Hide app contents from the recents screen (used while the app lock is enabled). */
     fun setSecureRecents(enabled: Boolean) = Unit

@@ -76,19 +76,17 @@ object PortusIcons {
         }
     }
 
+    /** Two faders, one up and one down: the panel of an instrument. */
     val Settings: ImageVector by lazy {
         icon("Settings") {
             strokePath {
-                moveTo(12f, 8.5f)
-                arcTo(3.5f, 3.5f, 0f, true, true, 11.99f, 8.5f)
-                moveTo(12f, 2.5f); lineTo(12f, 5f)
-                moveTo(12f, 19f); lineTo(12f, 21.5f)
-                moveTo(2.5f, 12f); lineTo(5f, 12f)
-                moveTo(19f, 12f); lineTo(21.5f, 12f)
-                moveTo(5.2f, 5.2f); lineTo(7.1f, 7.1f)
-                moveTo(16.9f, 16.9f); lineTo(18.8f, 18.8f)
-                moveTo(18.8f, 5.2f); lineTo(16.9f, 7.1f)
-                moveTo(7.1f, 16.9f); lineTo(5.2f, 18.8f)
+                moveTo(3.5f, 7.5f)
+                arcTo(3.25f, 3.25f, 0f, true, true, 10f, 7.5f)
+                arcTo(3.25f, 3.25f, 0f, true, true, 3.5f, 7.5f)
+                moveTo(10f, 7.5f); lineTo(20.5f, 7.5f)
+                moveTo(3.5f, 16.5f); lineTo(14f, 16.5f)
+                arcTo(3.25f, 3.25f, 0f, true, true, 20.5f, 16.5f)
+                arcTo(3.25f, 3.25f, 0f, true, true, 14f, 16.5f)
             }
         }
     }
@@ -637,6 +635,28 @@ object PortusIcons {
                 lineTo(5f, 19.5f); quadTo(5f, 21f, 6.5f, 21f); lineTo(17.5f, 21f)
                 quadTo(19f, 21f, 19f, 19.5f); lineTo(19f, 5.5f); quadTo(19f, 4f, 17.5f, 4f); lineTo(15f, 4f)
                 moveTo(9f, 2.5f); lineTo(15f, 2.5f); lineTo(15f, 5.5f); lineTo(9f, 5.5f); close()
+            }
+        }
+    }
+
+    val Undo: ImageVector by lazy {
+        icon("Undo") {
+            strokePath {
+                moveTo(9f, 14f); lineTo(4f, 9f); lineTo(9f, 4f)
+                moveTo(4f, 9f); lineTo(14.5f, 9f)
+                arcTo(5.5f, 5.5f, 0f, false, true, 14.5f, 20f)
+                lineTo(11f, 20f)
+            }
+        }
+    }
+
+    val Redo: ImageVector by lazy {
+        icon("Redo") {
+            strokePath {
+                moveTo(15f, 14f); lineTo(20f, 9f); lineTo(15f, 4f)
+                moveTo(20f, 9f); lineTo(9.5f, 9f)
+                arcTo(5.5f, 5.5f, 0f, false, false, 9.5f, 20f)
+                lineTo(13f, 20f)
             }
         }
     }

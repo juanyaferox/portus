@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.hasSetTextAction
@@ -51,12 +52,16 @@ import sh.portus.presentation.browser.BookmarkItemUi
 import sh.portus.presentation.browser.BookmarksSheetUi
 import sh.portus.presentation.browser.HostPickUi
 import sh.portus.presentation.common.ValidationReason
+import sh.portus.presentation.hosts.HostAccess
 import sh.portus.presentation.hosts.HostEditorFormUi
 import sh.portus.presentation.transfers.TransfersState
 import sh.portus.ui.compose.browser.BookmarksSheetContent
 import sh.portus.ui.compose.browser.HostPickerContent
 import sh.portus.ui.compose.common.toSpanishText
 import sh.portus.ui.compose.hosts.HostEditorSheetContent
+import sh.portus.presentation.hosts.HostsIntent
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performScrollTo
 import sh.portus.ui.compose.transfers.TransfersSheetContent
 
 /**
@@ -178,9 +183,9 @@ class InstrumentFormsTest {
             ) {
                 PortusDialogPanel(
                     eyebrow = "servidor remoto",
-                    title = "¿Eliminar 3 elementos?",
+                    title = "¿Borrar 3 elementos?",
                     onDismiss = {},
-                    confirmLabel = "Eliminar",
+                    confirmLabel = "Borrar",
                     tone = DialogTone.DANGER,
                 ) {
                     PortusDialogText("Se borran para siempre del servidor: no van a ninguna papelera.")
@@ -192,7 +197,7 @@ class InstrumentFormsTest {
                     dismissLabel = "Seguir conectado",
                     tone = DialogTone.DANGER,
                 ) {
-                    PortusDialogText("Hay 2 transferencias en curso con este servidor. Si cierras la sesión, se cancelarán.")
+                    PortusDialogText("Hay 2 descargas o subidas en curso con este servidor. Si cierras la sesión, se cancelarán.")
                 }
             }
         }
@@ -236,6 +241,71 @@ class InstrumentFormsTest {
         }
     }
 
+    private fun renderEditorWith(form: HostEditorFormUi, intents: MutableList<HostsIntent>) {
+        show {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                PortusSheetBody { HostEditorSheetContent(form = form, onIntent = { intents += it }) }
+            }
+        }
+        compose.onNodeWithText("Copiar en el servidor").performScrollTo()
+    }
+
+    private val savedServer = HostEditorFormUi(editingHostId = "nas", name = "NAS", host = "10.8.0.4", username = "ferox")
+
+    @Test
+    fun anotherAddressAsksForThePasswordAgain() {
+        val moved = savedServer.copy(host = "192.0.2.9", saved = savedServer, validationError = ValidationReason.RETYPE_PASSWORD)
+        renderEditor("sheet-host-edit-password-again", moved)
+        compose.onNodeWithText("Vacío = mantener la guardada").assertDoesNotExist()
+    }
+
+    @Test
+    fun anotherAddressAsksForThePassphraseAgain() {
+        val saved = savedServer.copy(access = HostAccess.SSH_KEY, hasSavedPassphrase = true)
+        val moved = saved.copy(host = "192.0.2.9", saved = saved, validationError = ValidationReason.RETYPE_PASSPHRASE)
+        renderEditor("sheet-host-edit-passphrase-again", moved)
+        compose.onNodeWithText("Opcional").assertDoesNotExist()
+    }
+
+    @Test
+    fun turningOnCopyOnTheServerAsksForTheCheck() {
+        val intents = mutableListOf<HostsIntent>()
+        renderEditorWith(savedServer, intents)
+        compose.onNodeWithText("Solo para servidores sin copia por SFTP").assertIsDisplayed()
+
+        compose.onNodeWithText("Copiar en el servidor").performClick()
+        assertEquals(listOf<HostsIntent>(HostsIntent.SetCopyOnServer(true)), intents.toList())
+    }
+
+    @Test
+    fun copyOnTheServerOnSaysSoAndTurnsOff() {
+        val intents = mutableListOf<HostsIntent>()
+        renderEditorWith(savedServer.copy(copyOnServer = true), intents)
+        capture("sheet-host-edit-copy-on-server")
+        compose.onNodeWithText("Usa cp si el servidor no copia por SFTP").assertIsDisplayed()
+
+        compose.onNodeWithText("Copiar en el servidor").assertIsOn().performClick()
+        assertEquals(listOf<HostsIntent>(HostsIntent.SetCopyOnServer(false)), intents.toList())
+    }
+
+    @Test
+    fun whileCheckingTheSwitchWaits() {
+        val intents = mutableListOf<HostsIntent>()
+        renderEditorWith(savedServer.copy(checkingServerCopy = true), intents)
+        compose.onNodeWithText("Comprobando que el servidor deja usar cp…").assertIsDisplayed()
+
+        compose.onNodeWithText("Copiar en el servidor").performClick()
+        assertTrue("nothing while the check runs: $intents", intents.isEmpty())
+    }
+
+    @Test
+    fun aPathOverADialogKeepsItsCapitals() {
+        show {
+            PortusDialogPanel(title = "Hay un archivo igual", eyebrow = "/srv/Fotos/2026", confirmLabel = "Seguir", onConfirm = {}, onDismiss = {}) {}
+        }
+        compose.onNodeWithText("/srv/Fotos/2026").assertExists()
+    }
+
     @Test
     fun serversSheet() {
         show {
@@ -243,7 +313,7 @@ class InstrumentFormsTest {
                 PortusSheetBody {
                     HostPickerContent(
                         hosts = listOf(
-                            HostPickUi("pc", "PC", "ferox@feroxmain.duckdns.org:2222", "emerald", isConnected = true),
+                            HostPickUi("pc", "PC", "ferox@servidor1.example.org:2222", "emerald", isConnected = true),
                             HostPickUi("nas", "NAS", "admin@10.8.0.4:22", "sky", isConnected = false),
                         ),
                         onIntent = {},
@@ -305,6 +375,6 @@ class InstrumentFormsTest {
             }
         }
         capture("sheet-downloads-empty")
-        compose.onNodeWithText("SIN TRANSFERENCIAS").assertExists()
+        compose.onNodeWithText("SIN DESCARGAS").assertExists()
     }
 }

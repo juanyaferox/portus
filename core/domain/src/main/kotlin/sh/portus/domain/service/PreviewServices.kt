@@ -11,13 +11,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.EditableText
 import sh.portus.domain.model.HostId
+import sh.portus.domain.model.LineEnding
+import sh.portus.domain.model.MAX_EDITABLE_TEXT_BYTES
 import sh.portus.domain.model.PreviewClassifier
 import sh.portus.domain.model.PreviewWindow
+import sh.portus.domain.model.RemoteFileVersion
 import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.TextCharset
+import sh.portus.domain.model.TextFileFormat
 import sh.portus.domain.model.TextPreview
 import sh.portus.domain.model.ThumbnailKind
 import sh.portus.domain.model.ThumbnailMode
@@ -29,8 +35,12 @@ import sh.portus.domain.port.inbound.ThumbnailUseCase
 import sh.portus.domain.port.outbound.DispatcherProvider
 import sh.portus.domain.port.outbound.NetworkMonitor
 import sh.portus.domain.port.outbound.PreferencesRepository
+import sh.portus.domain.port.outbound.SftpSession
 import sh.portus.domain.port.outbound.ThumbnailStore
+import java.io.IOException
+import java.io.OutputStream
 import java.nio.ByteBuffer
+import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
@@ -55,13 +65,9 @@ class PreviewRemoteFileService(
             ?: return@withActiveSession DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
 
         // Follow symlinks (e.g. sites-enabled/default -> ../sites-available/default) so size is the target's.
-        val realPath = when (val rp = session.realPath(path)) {
-            is DomainResult.Success -> rp.value
-            is DomainResult.Failure -> path
-        }
-        val node = when (val st = session.stat(realPath)) {
-            is DomainResult.Failure -> return@withActiveSession st
-            is DomainResult.Success -> st.value
+        val node = when (val found = session.follow(path)) {
+            is DomainResult.Failure -> return@withActiveSession found
+            is DomainResult.Success -> found.value
         }
         if (node.isNavigableDirectory) {
             return@withActiveSession DomainResult.err(SftpError.InvalidPath(path.value))
@@ -69,8 +75,9 @@ class PreviewRemoteFileService(
 
         val budget = maxBytes.coerceAtLeast(1)
         val reportedSize = node.sizeBytes
-        val start = if (window == PreviewWindow.TAIL && reportedSize > budget) reportedSize - budget else 0L
-        val bytes = when (val read = ops.readRange(realPath, start, budget)) {
+        val tailStart = (reportedSize - budget).let { it + it % 2 } // even: UTF-16 characters start there
+        val start = if (window == PreviewWindow.TAIL && reportedSize > budget) tailStart else 0L
+        val bytes = when (val read = ops.readRange(node.path, start, budget)) {
             is DomainResult.Failure -> return@withActiveSession read
             is DomainResult.Success -> read.value
         }
@@ -79,7 +86,15 @@ class PreviewRemoteFileService(
         val effectiveWindow = if (start > 0L) PreviewWindow.TAIL else PreviewWindow.HEAD
         val hasMoreAfter = start + bytes.size < totalBytes || (reportedSize <= 0L && bytes.size >= budget)
 
-        if (TextPreviewDecoder.looksBinary(bytes)) {
+        var utf16 = if (start == 0L) TextPreviewDecoder.utf16Of(bytes) else null
+        var isBinary = utf16 == null && TextPreviewDecoder.looksBinary(bytes)
+        if (isBinary && start > 0L) {
+            // The end of a UTF-16 file looks binary; the mark that tells it is at the beginning.
+            val fileStart = ops.readRange(node.path, 0L, 2) as? DomainResult.Success
+            utf16 = fileStart?.let { TextPreviewDecoder.utf16Of(it.value) }
+            isBinary = utf16 == null
+        }
+        if (isBinary) {
             return@withActiveSession DomainResult.ok(
                 TextPreview(
                     path = path,
@@ -99,7 +114,12 @@ class PreviewRemoteFileService(
             bytes = bytes,
             startsMidFile = start > 0L,
             endsMidFile = hasMoreAfter,
+            utf16 = utf16,
         )
+        val editable = EditableText(decoded.format, node.version).takeIf {
+            reportedSize == bytes.size.toLong() && reportedSize <= MAX_EDITABLE_TEXT_BYTES &&
+                TextPreviewDecoder.encode(decoded.text, decoded.format).getOrNull().contentEquals(bytes)
+        }
         DomainResult.ok(
             TextPreview(
                 path = path,
@@ -111,14 +131,34 @@ class PreviewRemoteFileService(
                 language = PreviewClassifier.languageOf(path.name),
                 charsetName = decoded.charsetName,
                 isBinary = false,
+                editable = editable,
             ),
         )
     }
 }
 
-/** Pure text decoding helpers for partial file reads (testable without any I/O). */
+/** More links in a row than any real path has: it goes round in circles. */
+private const val MAX_LINKS = 16
+
+/** The file or folder [path] ends up in. Some servers only tidy the path up in `realpath`, so its links are followed here too. */
+internal suspend fun SftpSession.follow(path: RemotePath): DomainResult<RemoteNode, SftpError> {
+    var target = realPath(path).getOrNull() ?: path
+    repeat(MAX_LINKS) {
+        val found = stat(target)
+        val link = found.getOrNull() as? RemoteNode.Symlink ?: return found
+        target = target.parent().resolve(link.targetPath)
+    }
+    return DomainResult.err(SftpError.InvalidPath(path.value))
+}
+
+internal val RemoteNode.version: RemoteFileVersion
+    get() = RemoteFileVersion(sizeBytes, modifiedAtEpochMillis)
+
+/** Pure helpers to read the text of a file, whole or a part of it, and to write it back (testable without any I/O). */
 object TextPreviewDecoder {
-    data class Decoded(val text: String, val charsetName: String)
+    data class Decoded(val text: String, val format: TextFileFormat) {
+        val charsetName: String get() = format.charset.displayName
+    }
 
     fun looksBinary(bytes: ByteArray): Boolean {
         val n = minOf(bytes.size, 8192)
@@ -133,40 +173,88 @@ object TextPreviewDecoder {
         return suspicious * 100 / n > 10
     }
 
-    fun decode(bytes: ByteArray, startsMidFile: Boolean, endsMidFile: Boolean): Decoded {
+    /** The UTF-16 variant of a file, told by the byte order mark it starts with. */
+    fun utf16Of(fileStart: ByteArray): TextCharset? =
+        listOf(TextCharset.UTF_16_LE, TextCharset.UTF_16_BE).firstOrNull { fileStart.startsWith(it.mark) }
+
+    fun decode(bytes: ByteArray, startsMidFile: Boolean, endsMidFile: Boolean, utf16: TextCharset? = null): Decoded {
+        val (raw, charset) = if (utf16 != null) {
+            val from = if (startsMidFile) 0 else utf16.mark.size
+            String(bytes, from, (bytes.size - from) / 2 * 2, utf16.charset) to utf16
+        } else {
+            decodeBytes(bytes, startsMidFile, endsMidFile)
+        }
+        val text = withPlainBreaks(raw)
+        // Drop the partial first line, when a line break is reasonably close.
+        val firstBreak = if (startsMidFile) text.indexOf('\n') else -1
+        return Decoded(
+            text = if (firstBreak in 0 until 16 * 1024) text.substring(firstBreak + 1) else text,
+            format = TextFileFormat(
+                charset = charset,
+                hasMark = !startsMidFile && charset.mark.isNotEmpty() && bytes.startsWith(charset.mark),
+                lineEnding = lineEndingOf(raw),
+            ),
+        )
+    }
+
+    /** The bytes of a file with this [text] in [format]; fails, naming it, with a character that does not fit in it. */
+    fun encode(text: String, format: TextFileFormat): DomainResult<ByteArray, SftpError> {
+        val written = withPlainBreaks(text).replace("\n", format.lineEnding.characters)
+        val charset = format.charset.charset
+        val encoded = try {
+            charset.newEncoder().encode(CharBuffer.wrap(written))
+        } catch (_: CharacterCodingException) {
+            val fitting = charset.newEncoder()
+            val misfit = written.codePoints().toArray().map { String(Character.toChars(it)) }.first { !fitting.canEncode(it) }
+            return DomainResult.err(SftpError.Failed(FailureReason.CHARACTER_NOT_IN_ENCODING, misfit))
+        }
+        val mark = if (format.hasMark) format.charset.mark else ByteArray(0)
+        return DomainResult.ok(mark + ByteArray(encoded.remaining()).also(encoded::get))
+    }
+
+    private fun withPlainBreaks(text: String): String = text.replace("\r\n", "\n").replace('\r', '\n')
+
+    /** The one its first line has; a file that mixes them does not encode back to itself. */
+    private fun lineEndingOf(raw: String): LineEnding {
+        val firstBreak = raw.indexOfAny(charArrayOf('\r', '\n'))
+        return when {
+            firstBreak < 0 || raw[firstBreak] == '\n' -> LineEnding.LF
+            raw.startsWith(LineEnding.CRLF.characters, firstBreak) -> LineEnding.CRLF
+            else -> LineEnding.CR
+        }
+    }
+
+    private fun ByteArray.startsWith(start: ByteArray): Boolean = size >= start.size && start.indices.all { this[it] == start[it] }
+
+    private fun decodeBytes(bytes: ByteArray, startsMidFile: Boolean, endsMidFile: Boolean): Pair<String, TextCharset> {
         var from = 0
         var to = bytes.size
 
         if (startsMidFile) {
-            // Skip UTF-8 continuation bytes left over from a split character...
+            // Skip UTF-8 continuation bytes left over from a split character.
             while (from < to && (bytes[from].toInt() and 0xC0) == 0x80) from++
-            // ...and the partial first line, when a line break is reasonably close.
-            val scanLimit = minOf(to, from + 16 * 1024)
-            for (i in from until scanLimit) {
-                if (bytes[i] == '\n'.code.toByte()) {
-                    from = i + 1
-                    break
-                }
-            }
-        } else if (to - from >= 3 &&
-            bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()
-        ) {
-            from = 3 // UTF-8 BOM
+        } else if (bytes.startsWith(TextCharset.UTF_8.mark)) {
+            from = TextCharset.UTF_8.mark.size
         }
 
         if (endsMidFile) to = trimIncompleteUtf8Tail(bytes, from, to)
 
-        val slice = ByteBuffer.wrap(bytes, from, (to - from).coerceAtLeast(0))
-        val utf8 = StandardCharsets.UTF_8.newDecoder()
+        val length = (to - from).coerceAtLeast(0)
+        val strictUtf8 = StandardCharsets.UTF_8.newDecoder()
             .onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT)
-        val (raw, charset) = try {
-            utf8.decode(slice).toString() to "UTF-8"
+        return try {
+            strictUtf8.decode(ByteBuffer.wrap(bytes, from, length)).toString() to TextCharset.UTF_8
         } catch (_: CharacterCodingException) {
-            String(bytes, from, (to - from).coerceAtLeast(0), StandardCharsets.ISO_8859_1) to "ISO-8859-1"
+            // A UTF-8 file with some broken bytes still has more good accents than bad ones.
+            val utf8 = String(bytes, from, length, StandardCharsets.UTF_8)
+            val broken = utf8.count { it == '\uFFFD' }
+            if (utf8.count { it > '\u007F' } >= broken * 2) {
+                utf8 to TextCharset.UTF_8
+            } else {
+                String(bytes, from, length, TextCharset.WINDOWS_1252.charset) to TextCharset.WINDOWS_1252
+            }
         }
-        val normalized = raw.replace("\r\n", "\n").replace('\r', '\n')
-        return Decoded(normalized, charset)
     }
 
     /** Drops a trailing, incomplete multi-byte UTF-8 sequence cut by the end of the read window. */
@@ -261,10 +349,23 @@ class ThumbnailService(
                         limiter.withPermit {
                             if (!mayFetch()) return@withPermit
                             val stored = store.store(cacheKey, kind) { out ->
+                                val limit = BoundedOutputStream(out, maxSourceBytes)
                                 // Never reconnect for a thumbnail: a closed session must stay closed.
-                                coordinator.withConnectedSession(hostId) { session ->
-                                    session.transferOps?.downloadTo(node.path, out)
-                                        ?: DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
+                                val downloaded = try {
+                                    coordinator.withConnectedSession(hostId) { session ->
+                                        session.transferOps?.downloadTo(
+                                            path = node.path,
+                                            destination = limit,
+                                            isCancelled = { limit.exceeded },
+                                        ) ?: DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
+                                    }
+                                } catch (_: ThumbnailLimitExceeded) {
+                                    DomainResult.err(SftpError.Unknown("Miniatura demasiado grande"))
+                                }
+                                if (limit.exceeded) {
+                                    DomainResult.err(SftpError.Unknown("Miniatura demasiado grande"))
+                                } else {
+                                    downloaded
                                 }
                             }
                             when (stored) {
@@ -318,5 +419,38 @@ class ThumbnailService(
             val digest = MessageDigest.getInstance("SHA-1").digest(raw.toByteArray(StandardCharsets.UTF_8))
             return digest.joinToString("") { "%02x".format(it) }
         }
+    }
+
+    private class ThumbnailLimitExceeded : IOException("Thumbnail source exceeds size limit")
+
+    private class BoundedOutputStream(
+        private val delegate: OutputStream,
+        private val limitBytes: Long,
+    ) : OutputStream() {
+        @Volatile
+        var exceeded: Boolean = false
+            private set
+        private var written: Long = 0L
+
+        override fun write(b: Int) {
+            if (written + 1L > limitBytes) {
+                exceeded = true
+                throw ThumbnailLimitExceeded()
+            }
+            delegate.write(b)
+            written += 1L
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (len <= 0) return
+            if (written + len > limitBytes) {
+                exceeded = true
+                throw ThumbnailLimitExceeded()
+            }
+            delegate.write(b, off, len)
+            written += len
+        }
+
+        override fun flush() = delegate.flush()
     }
 }

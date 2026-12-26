@@ -22,8 +22,11 @@ sealed interface LockIntent {
     data object AppBackgrounded : LockIntent
     data object AppForegrounded : LockIntent
 
-    /** Portus itself is about to open another activity (file picker, viewer, share): do not lock on return. */
+    /** Portus itself is opening another activity (file picker, viewer, share): do not lock on return. */
     data object ExpectExternalActivity : LockIntent
+
+    /** That activity is over, whether or not it ever sent Portus to the background: the next exit counts. */
+    data object ExternalActivityOver : LockIntent
     data object AuthenticationStarted : LockIntent
     data object AuthenticationSucceeded : LockIntent
     data class AuthenticationFailed(val message: String?) : LockIntent
@@ -74,6 +77,8 @@ class LockStore(
         when (intent) {
             LockIntent.AppBackgrounded -> {
                 if (backgroundedAt == null) backgroundedAt = clock.nowEpochMillis()
+                // The system drops its prompt with the app and may never answer: the button must work.
+                _state.update { it.copy(isAuthenticating = false) }
             }
             LockIntent.AppForegrounded -> {
                 val since = backgroundedAt
@@ -90,6 +95,7 @@ class LockStore(
                 }
             }
             LockIntent.ExpectExternalActivity -> expectingExternalActivity = true
+            LockIntent.ExternalActivityOver -> expectingExternalActivity = false
             LockIntent.AuthenticationStarted -> _state.update { it.copy(isAuthenticating = true, lastError = null) }
             LockIntent.AuthenticationSucceeded -> _state.update {
                 it.copy(isLocked = false, isAuthenticating = false, lastError = null)

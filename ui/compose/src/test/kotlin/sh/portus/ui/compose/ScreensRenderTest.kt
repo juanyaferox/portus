@@ -83,6 +83,7 @@ import sh.portus.presentation.common.ErrorKind
 import sh.portus.presentation.common.FileVisualKind
 import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.hosts.BookmarkChipUi
+import sh.portus.presentation.hosts.HostAccess
 import sh.portus.presentation.hosts.HostCardStatus
 import sh.portus.presentation.hosts.HostCardUi
 import sh.portus.presentation.hosts.HostsIntent
@@ -159,13 +160,43 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.onNodeWithText("srv").assertIsDisplayed()
         compose.onNodeWithText("LISTA").assertIsDisplayed()
         compose.onNodeWithText("conf.d/").assertExists()
         compose.onNodeWithText("docker-compose.yml").assertExists()
+    }
+
+    @Test
+    fun theListingFollowsThePhotoTheViewerShowsOnTop() {
+        var columns by mutableStateOf(1)
+        var viewed by mutableStateOf<String?>(null)
+        val photo = sampleBrowser(columns = 1).items.first { it.fullName == "photo.jpg" }
+        val photos = List(60) { photo.copy(path = "/srv/f$it.jpg", fullName = "f$it.jpg", displayName = "f$it.jpg") }
+        render("browser-viewed-photo") {
+            BrowserScreen(
+                state = sampleBrowser(columns).copy(items = photos, totalCount = photos.size),
+                transfers = TransfersState(),
+                onIntent = {},
+                onTransfersIntent = {},
+                onGoToHosts = {},
+                viewedPath = viewed,
+            )
+        }
+        fun settle() = repeat(3) {
+            compose.mainClock.advanceTimeBy(500)
+            compose.waitForIdle()
+        }
+        for (layout in listOf(1, 3)) {
+            viewed = null
+            columns = layout
+            settle()
+            compose.onNodeWithText("f50.jpg").assertDoesNotExist()
+            viewed = "/srv/f50.jpg"
+            settle()
+            compose.onNodeWithText("f50.jpg").assertIsDisplayed()
+        }
     }
 
     @Test
@@ -178,7 +209,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = { transfersIntents += it },
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.onNodeWithContentDescription("Más acciones").performClick()
@@ -186,6 +216,78 @@ class ScreensRenderTest {
         compose.onNodeWithText("Descargas").assertIsDisplayed().performClick()
         compose.mainClock.advanceTimeBy(300)
         assertEquals(listOf<TransfersIntent>(TransfersIntent.OpenSheet), transfersIntents)
+    }
+
+    @Test
+    fun theExplorerMenuLeavesCreatingAndUploadingToThePlusBar() {
+        render("browser-more-menu-no-create") {
+            BrowserScreen(
+                state = sampleBrowser(columns = 1),
+                transfers = TransfersState(),
+                onIntent = {},
+                onTransfersIntent = {},
+                onGoToHosts = {},
+            )
+        }
+        compose.onNodeWithContentDescription("Más acciones").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Accesos rápidos").assertIsDisplayed()
+        compose.onNodeWithText("Nueva carpeta").assertDoesNotExist()
+        compose.onNodeWithText("Subir archivos").assertDoesNotExist()
+    }
+
+    @Test
+    fun whatIsOnTheClipboardWaitsBehindPegarNotInABannerAtTheTop() {
+        val folder = sampleBrowser(columns = 1)
+        render("browser-clipboard-no-banner") {
+            BrowserScreen(
+                state = folder.copy(
+                    clipboard = sh.portus.presentation.browser.ClipboardUi(
+                        sourceHostId = folder.activeHostId!!,
+                        paths = listOf("/srv/app.log"),
+                        mode = sh.portus.presentation.browser.ClipboardMode.COPY,
+                    ),
+                ),
+                transfers = TransfersState(),
+                onIntent = {},
+                onTransfersIntent = {},
+                onGoToHosts = {},
+            )
+        }
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("1 elemento para copiar aquí").assertDoesNotExist()
+    }
+
+    private fun pressBackWithTheBarOpen(canNavigateBack: Boolean): List<sh.portus.presentation.browser.BrowserIntent> {
+        val intents = mutableListOf<sh.portus.presentation.browser.BrowserIntent>()
+        render("browser-add-bar-back") {
+            BrowserScreen(
+                state = sampleBrowser(columns = 1).copy(addBarOpen = true, canNavigateBack = canNavigateBack),
+                transfers = TransfersState(),
+                onIntent = { intents += it },
+                onTransfersIntent = {},
+                onGoToHosts = {},
+            )
+        }
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        return intents
+    }
+
+    @Test
+    fun backClosesThePlusBarBeforeLeavingTheFolder() {
+        assertEquals(
+            listOf<sh.portus.presentation.browser.BrowserIntent>(sh.portus.presentation.browser.BrowserIntent.CloseAddBar),
+            pressBackWithTheBarOpen(canNavigateBack = true),
+        )
+    }
+
+    @Test
+    fun backClosesThePlusBarEvenAtTheTopFolder() {
+        assertEquals(
+            listOf<sh.portus.presentation.browser.BrowserIntent>(sh.portus.presentation.browser.BrowserIntent.CloseAddBar),
+            pressBackWithTheBarOpen(canNavigateBack = false),
+        )
     }
 
     @Test
@@ -206,7 +308,6 @@ class ScreensRenderTest {
                 onIntent = { intents += it },
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.onNodeWithContentDescription("Carpeta superior").assertIsDisplayed().assertIsEnabled().performClick()
@@ -228,7 +329,6 @@ class ScreensRenderTest {
                 onIntent = { intents += it },
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.onNodeWithContentDescription("Carpeta superior").assertIsDisplayed().assertIsNotEnabled().performClick()
@@ -245,7 +345,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.onNodeWithText("srv").assertIsDisplayed()
@@ -270,7 +369,6 @@ class ScreensRenderTest {
                     onIntent = {},
                     onTransfersIntent = {},
                     onGoToHosts = {},
-                    onPickFilesToUpload = {},
                 )
                 PortusBottomFade(height = 132.dp, modifier = Modifier.align(Alignment.BottomCenter))
                 PortusDockCapsule(
@@ -318,7 +416,6 @@ class ScreensRenderTest {
                     onIntent = {},
                     onTransfersIntent = {},
                     onGoToHosts = {},
-                    onPickFilesToUpload = {},
                 )
                 PortusBottomFade(height = DockClearance + 16.dp, modifier = Modifier.align(Alignment.BottomCenter))
                 PortusDockCapsule(
@@ -354,7 +451,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.onNodeWithText("docker-compose.yml").assertExists()
@@ -430,7 +526,6 @@ class ScreensRenderTest {
                         onIntent = {},
                         onTransfersIntent = {},
                         onGoToHosts = {},
-                        onPickFilesToUpload = {},
                     )
                 }
             }
@@ -481,7 +576,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         // kebab-case breaks after the hyphen, snake_case after an underscore, PascalCase before a capital.
@@ -537,7 +631,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.waitUntil(timeoutMillis = 5_000) {
@@ -770,7 +863,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         val reference = heightOf("conf.d/")
@@ -794,7 +886,6 @@ class ScreensRenderTest {
                     onIntent = {},
                     onTransfersIntent = {},
                     onGoToHosts = {},
-                    onPickFilesToUpload = {},
                 )
             }
         }
@@ -826,7 +917,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         val list = compose.onNode(hasScrollToIndexAction())
@@ -851,7 +941,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(4)
@@ -876,7 +965,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         // Only the selection counter reads "01": no cell carries an index.
@@ -898,7 +986,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.onAllNodesWithText("01").assertCountEquals(0)
@@ -914,7 +1001,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.onNodeWithText("6 COL").assertExists()
@@ -940,7 +1026,6 @@ class ScreensRenderTest {
                 onIntent = {},
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         // "01" is both the selection counter and the first cell's index.
@@ -1239,8 +1324,8 @@ class ScreensRenderTest {
                 state = HostsState(
                     hosts = listOf(
                         HostCardUi(
-                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@feroxmain.duckdns.org:2222",
-                            username = "ferox", accentKey = "emerald", usesSshKey = false, status = HostCardStatus.Idle,
+                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@servidor1.example.org:2222",
+                            username = "ferox", accentKey = "emerald", access = HostAccess.PASSWORD, status = HostCardStatus.Idle,
                             initialPath = "~/portus",
                             bookmarks = listOf(
                                 BookmarkChipUi("b1", "portus", "~/portus"),
@@ -1250,7 +1335,7 @@ class ScreensRenderTest {
                         ),
                         HostCardUi(
                             id = "2", name = "nas-casa", initials = "NC", addressDisplay = "ferox@10.8.0.5:22",
-                            username = "ferox", accentKey = "amber", usesSshKey = true, status = HostCardStatus.Connected,
+                            username = "ferox", accentKey = "amber", access = HostAccess.SSH_KEY, status = HostCardStatus.Connected,
                             initialPath = "/srv", bookmarks = emptyList(),
                             lastConnectedAtEpochMillis = System.currentTimeMillis(),
                         ),
@@ -1278,8 +1363,8 @@ class ScreensRenderTest {
                 state = HostsState(
                     hosts = listOf(
                         HostCardUi(
-                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@feroxmain.duckdns.org:2222",
-                            username = "ferox", accentKey = "emerald", usesSshKey = false, status = HostCardStatus.Lost,
+                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@servidor1.example.org:2222",
+                            username = "ferox", accentKey = "emerald", access = HostAccess.PASSWORD, status = HostCardStatus.Lost,
                             initialPath = "~/portus", bookmarks = emptyList(),
                             lastConnectedAtEpochMillis = System.currentTimeMillis() - 600_000L,
                         ),
@@ -1291,6 +1376,34 @@ class ScreensRenderTest {
             )
         }
         compose.onNodeWithText("CONEXIÓN PERDIDA").assertIsDisplayed()
+        compose.onNodeWithText("RECONECTAR").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Reconectar a PC").assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        assertEquals(listOf<Any>(HostsIntent.Connect("1")), intents.toList())
+    }
+
+    @Test
+    fun lastHostTheUserDisconnectedOffersToReconnectWithoutAWarning() {
+        val intents = mutableListOf<HostsIntent>()
+        render("hosts-closed") {
+            HostsScreen(
+                state = HostsState(
+                    hosts = listOf(
+                        HostCardUi(
+                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@servidor1.example.org:2222",
+                            username = "ferox", accentKey = "emerald", access = HostAccess.PASSWORD, status = HostCardStatus.Closed,
+                            initialPath = "~/portus", bookmarks = emptyList(),
+                            lastConnectedAtEpochMillis = System.currentTimeMillis() - 600_000L,
+                        ),
+                    ),
+                    activeSessionCount = 0,
+                    isLoading = false,
+                ),
+                onIntent = { intents += it },
+            )
+        }
+        compose.onNodeWithText("SIN CONEXIÓN").assertIsDisplayed()
+        compose.onNodeWithText("CONEXIÓN PERDIDA").assertDoesNotExist()
         compose.onNodeWithText("RECONECTAR").assertIsDisplayed()
         compose.onNodeWithContentDescription("Reconectar a PC").assertIsDisplayed().performClick()
         compose.mainClock.advanceTimeBy(300)
@@ -1313,7 +1426,6 @@ class ScreensRenderTest {
                 onIntent = { intents += it },
                 onTransfersIntent = {},
                 onGoToHosts = {},
-                onPickFilesToUpload = {},
             )
         }
         compose.onNodeWithText("CONEXIÓN PERDIDA").assertIsDisplayed()
@@ -1333,8 +1445,8 @@ class ScreensRenderTest {
                 state = HostsState(
                     hosts = listOf(
                         HostCardUi(
-                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@feroxmain.duckdns.org:2222",
-                            username = "ferox", accentKey = "emerald", usesSshKey = false, status = HostCardStatus.Idle,
+                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@servidor1.example.org:2222",
+                            username = "ferox", accentKey = "emerald", access = HostAccess.PASSWORD, status = HostCardStatus.Idle,
                             initialPath = "~/portus", bookmarks = emptyList(),
                         ),
                     ),
@@ -1357,7 +1469,7 @@ class ScreensRenderTest {
     private fun renderToasts(style: PortusThemeStyle) {
         val messages = listOf(
             UiMessage.FolderCreated("backups"),
-            UiMessage.TransfersQueued(3, "Descargas/Portus"),
+            UiMessage.TransfersFinished(isUpload = true, done = 3, failed = 0, destination = "/srv/fotos"),
             UiMessage.UploadsSkipped(2),
             UiMessage.ConnectionError(ErrorKind.UNREACHABLE, "10.8.0.5"),
             UiMessage.Renamed("nginx.conf", "nginx.conf.bak"),
@@ -1456,27 +1568,27 @@ class ScreensRenderTest {
             status: TransferStatusUi,
             detail: String,
             progress: Float?,
-            route: String,
         ) = TransferItemUi(
             id = id,
             fileName = name,
             hostName = "nas-casa",
-            routeText = route,
             direction = direction,
             status = status,
             progressFraction = progress,
             detailText = detail,
+            canOpen = status == TransferStatusUi.COMPLETED,
+            canShare = status == TransferStatusUi.COMPLETED && direction != TransferDirectionUi.UPLOAD,
             canPause = status == TransferStatusUi.RUNNING || status == TransferStatusUi.QUEUED || status == TransferStatusUi.RETRYING,
             canResume = status == TransferStatusUi.PAUSED,
-            canRetry = status == TransferStatusUi.FAILED,
-            canCancel = status != TransferStatusUi.COMPLETED && status != TransferStatusUi.FAILED,
+            canRetry = status == TransferStatusUi.FAILED || status == TransferStatusUi.CANCELLED,
+            canCancel = status != TransferStatusUi.COMPLETED && status != TransferStatusUi.FAILED && status != TransferStatusUi.CANCELLED,
         )
         val items = listOf(
-            t("1", "backup.tar.gz", TransferDirectionUi.DOWNLOAD, TransferStatusUi.RUNNING, "512 MB / 1.2 GB (42%) · 38 MB/s · ~18 s", 0.42f, "nas-casa → Descargas/Portus"),
-            t("2", "IMG_2026.jpg", TransferDirectionUi.UPLOAD, TransferStatusUi.RETRYING, "Conexión perdida · reintento 2/8 · 41%", 0.41f, "→ nas-casa:/srv/fotos"),
-            t("3", "movie.mkv", TransferDirectionUi.DOWNLOAD, TransferStatusUi.PAUSED, "En pausa · 1 GB / 3.9 GB", 0.26f, "nas-casa → Descargas/Portus"),
-            t("4", "deploy.sh", TransferDirectionUi.UPLOAD, TransferStatusUi.COMPLETED, "Subido · 2 KB", 1f, "→ nas-casa:/srv"),
-            t("5", "secret.key", TransferDirectionUi.DOWNLOAD, TransferStatusUi.FAILED, "Sin permiso en esa carpeta", null, "nas-casa → Descargas/Portus"),
+            t("1", "backup.tar.gz", TransferDirectionUi.DOWNLOAD, TransferStatusUi.RUNNING, "512 MB / 1.2 GB (42%) · 38 MB/s · ~18 s", 0.42f),
+            t("2", "IMG_2026.jpg", TransferDirectionUi.UPLOAD, TransferStatusUi.RETRYING, "Conexión perdida · reintento 2/8 · 41%", 0.41f),
+            t("3", "movie.mkv", TransferDirectionUi.DOWNLOAD, TransferStatusUi.PAUSED, "En pausa · 1 GB / 3.9 GB", 0.26f),
+            t("4", "deploy.sh", TransferDirectionUi.UPLOAD, TransferStatusUi.COMPLETED, "2 KB · nas-casa:/srv", 1f),
+            t("5", "secret.key", TransferDirectionUi.DOWNLOAD, TransferStatusUi.FAILED, "Sin permiso en esa carpeta", null),
         )
         return TransfersState(
             items = items,

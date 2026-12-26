@@ -5,10 +5,16 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FailureReason
+import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.outbound.SecretVault
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -26,12 +32,27 @@ interface SecretBlobStore {
     fun remove(key: String)
 }
 
+/**
+ * AES-GCM with the key of [keyProvider]. A key the Keystore holds but can no longer use (after an OS
+ * update or a restore) is swapped for a new one with [replaceKey], so secrets can be saved again.
+ * Any other failure leaves the key alone: it may pass, and that key still reads what is saved.
+ */
 class AesGcmCipher(
     private val keyProvider: () -> SecretKey,
+    private val replaceKey: () -> SecretKey,
 ) : SecretCipher {
-    override fun encrypt(plainText: ByteArray): ByteArray {
+    override fun encrypt(plainText: ByteArray): ByteArray =
+        try {
+            encrypt(plainText, keyProvider())
+        } catch (_: UnrecoverableKeyException) {
+            encrypt(plainText, replaceKey())
+        } catch (_: InvalidKeyException) {
+            encrypt(plainText, replaceKey())
+        }
+
+    private fun encrypt(plainText: ByteArray, key: SecretKey): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, keyProvider())
+        cipher.init(Cipher.ENCRYPT_MODE, key)
         val iv = cipher.iv
         val encrypted = cipher.doFinal(plainText)
         return ByteBuffer.allocate(4 + iv.size + encrypted.size)
@@ -67,8 +88,11 @@ class AndroidKeystoreKeyProvider(
     fun getOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = keyStore.getKey(keyAlias, null) as? SecretKey
-        if (existing != null) return existing
+        return existing ?: createKey()
+    }
 
+    /** Takes the place of the current key, if there is one: what that one encrypted reads as missing. */
+    fun createKey(): SecretKey {
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val spec = KeyGenParameterSpec.Builder(
             keyAlias,
@@ -90,8 +114,9 @@ class AndroidKeystoreKeyProvider(
 class SharedPrefsSecretBlobStore(context: Context) : SecretBlobStore {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    /** On disk before it returns: the server that points to this secret is saved right after. */
     override fun put(key: String, encodedValue: String) {
-        prefs.edit().putString(key, encodedValue).apply()
+        if (!prefs.edit().putString(key, encodedValue).commit()) throw IOException("Secret not written")
     }
 
     override fun get(key: String): String? = prefs.getString(key, null)
@@ -112,13 +137,18 @@ class KeystoreSecretVault(
 
     constructor(context: Context) : this(
         blobStore = SharedPrefsSecretBlobStore(context),
-        cipher = AesGcmCipher(AndroidKeystoreKeyProvider()::getOrCreateKey),
+        cipher = AndroidKeystoreKeyProvider().let { AesGcmCipher(it::getOrCreateKey, it::createKey) },
     )
 
     override suspend fun store(secretId: String, secretValue: String) = withContext(Dispatchers.IO) {
-        val encrypted = cipher.encrypt(secretValue.toByteArray(StandardCharsets.UTF_8))
-        val encoded = Base64.getEncoder().encodeToString(encrypted)
-        blobStore.put(secretId, encoded)
+        runCatching {
+            val encrypted = cipher.encrypt(secretValue.toByteArray(StandardCharsets.UTF_8))
+            val encoded = Base64.getEncoder().encodeToString(encrypted)
+            blobStore.put(secretId, encoded)
+        }.fold(
+            onSuccess = { DomainResult.ok(Unit) },
+            onFailure = { DomainResult.err(SftpError.Failed(FailureReason.SECRET_NOT_STORED)) },
+        )
     }
 
     override suspend fun retrieve(secretId: String): String? = withContext(Dispatchers.IO) {

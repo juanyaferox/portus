@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- SFTP over the network (the pure-JVM SFTP adapter has no manifest of its own).
          Adapter-specific permissions/services live in each adapter's manifest. -->
@@ -20,11 +21,15 @@
         android:roundIcon="@mipmap/ic_launcher_emerald"
         android:supportsRtl="true"
         android:theme="@style/Theme.Portus">
+        <!-- Portrait only, whatever the phone's auto-rotate says. The launcher aliases and the
+             shares all open this activity, so they stay upright too. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
-            android:windowSoftInputMode="adjustResize">
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize"
+            tools:ignore="LockedOrientationActivity">
             <!-- The launcher entry lives in the aliases below, one per accent colour. -->
 
             <!-- "Compartir" desde cualquier app: los archivos esperan a que elijas la carpeta destino -->

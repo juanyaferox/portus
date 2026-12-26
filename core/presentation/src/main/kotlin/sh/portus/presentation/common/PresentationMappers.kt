@@ -84,20 +84,47 @@ internal fun SftpError.toUiMessage(): UiMessage.ConnectionError = when (this) {
     is SftpError.InvalidPath -> UiMessage.ConnectionError(ErrorKind.INVALID_PATH, raw.takeIf { it.isNotBlank() })
     is SftpError.Disconnected -> UiMessage.ConnectionError(ErrorKind.DISCONNECTED)
     SftpError.Cancelled -> UiMessage.ConnectionError(ErrorKind.CANCELLED)
+    is SftpError.TransferInProgress -> UiMessage.ConnectionError(ErrorKind.TRANSFER_IN_PROGRESS, items.firstOrNull()?.name)
     is SftpError.Failed -> UiMessage.ConnectionError(reason.toErrorKind(), subject)
+    is SftpError.OnServer -> error.toUiMessage().copy(server = server)
     is SftpError.Unknown -> UiMessage.ConnectionError(ErrorKind.UNKNOWN)
+}
+
+/** Why [change] was not done: the transfer to cancel first, or any other failure in its own words. */
+internal fun SftpError.toUiMessage(change: BlockedChange): UiMessage {
+    val busy = (this as? SftpError.TransferInProgress)?.items ?: return toUiMessage()
+    return UiMessage.BlockedByTransfer(change, busy.first().name, busy.size - 1, busy.map { it.isUpload }.distinct().singleOrNull())
+}
+
+/** Why the server did not take a name, as its field says it. */
+internal fun SftpError.toNameError(): UiMessage = when (this) {
+    is SftpError.AlreadyExists -> UiMessage.ValidationError(ValidationReason.NAME_TAKEN)
+    is SftpError.InvalidPath -> UiMessage.ValidationError(ValidationReason.INVALID_NAME)
+    else -> toUiMessage(BlockedChange.RENAME)
 }
 
 private fun FailureReason.toErrorKind(): ErrorKind = when (this) {
     FailureReason.LOCAL_FILE_UNREADABLE -> ErrorKind.LOCAL_FILE_UNREADABLE
     FailureReason.LOCAL_SAVE_FAILED -> ErrorKind.LOCAL_SAVE_FAILED
     FailureReason.LOCAL_STORAGE_FULL -> ErrorKind.LOCAL_STORAGE_FULL
+    FailureReason.REMOTE_STORAGE_FULL -> ErrorKind.REMOTE_STORAGE_FULL
+    FailureReason.CHARACTER_NOT_IN_ENCODING -> ErrorKind.CHARACTER_NOT_IN_ENCODING
+    FailureReason.FOLDER_NOT_WRITABLE -> ErrorKind.FOLDER_NOT_WRITABLE
     FailureReason.REMOTE_FILE_CHANGED -> ErrorKind.REMOTE_FILE_CHANGED
     FailureReason.NOT_RESUMABLE -> ErrorKind.NOT_RESUMABLE
     FailureReason.NOT_SUPPORTED -> ErrorKind.NOT_SUPPORTED
+    FailureReason.SPECIAL_FILE -> ErrorKind.SPECIAL_FILE
+    FailureReason.OTHER_DISK -> ErrorKind.OTHER_DISK
+    FailureReason.INTO_ITSELF -> ErrorKind.INTO_ITSELF
     FailureReason.HOST_MISSING -> ErrorKind.HOST_MISSING
     FailureReason.NO_SAVED_CREDENTIALS -> ErrorKind.NO_SAVED_CREDENTIALS
+    FailureReason.PASSWORD_REQUIRED -> ErrorKind.PASSWORD_REQUIRED
+    FailureReason.SECRET_NOT_STORED -> ErrorKind.SECRET_NOT_STORED
+    FailureReason.PRIVATE_KEY_INVALID -> ErrorKind.PRIVATE_KEY_INVALID
+    FailureReason.KEY_PASSPHRASE_REJECTED -> ErrorKind.KEY_PASSPHRASE_REJECTED
     FailureReason.INCOMPLETE_HOST -> ErrorKind.INCOMPLETE_HOST
+    FailureReason.SERVER_TIMED_OUT -> ErrorKind.SERVER_TIMED_OUT
+    FailureReason.ENCRYPTION_MISMATCH -> ErrorKind.ENCRYPTION_MISMATCH
 }
 
 /** The last segment the user knows the item by (`/` stays `/`). */

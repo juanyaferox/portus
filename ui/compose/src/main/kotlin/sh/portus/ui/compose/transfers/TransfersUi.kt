@@ -3,7 +3,6 @@ package sh.portus.ui.compose.transfers
 import androidx.compose.ui.text.TextStyle
 import sh.portus.designsystem.compose.components.PortusFileName
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,7 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -36,10 +34,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import sh.portus.designsystem.compose.components.PortusActionBanner
+import sh.portus.designsystem.compose.components.DialogTone
 import sh.portus.designsystem.compose.components.PortusDialog
 import sh.portus.designsystem.compose.components.PortusDialogText
 import sh.portus.designsystem.compose.components.PortusEmptyReadout
+import sh.portus.designsystem.compose.components.PortusIconButton
 import sh.portus.designsystem.compose.components.PortusSheetHeader
 import sh.portus.designsystem.compose.components.PortusWordButton
 import sh.portus.designsystem.compose.components.portusPressable
@@ -57,13 +56,15 @@ import sh.portus.designsystem.compose.icons.PortusIcons
 import sh.portus.designsystem.compose.theme.InstrumentSansFamily
 import sh.portus.designsystem.compose.theme.PortusThemeTokens
 import sh.portus.presentation.common.countLabel
+import sh.portus.presentation.transfers.CancelAllConfirmUi
 import sh.portus.presentation.transfers.ConflictChoice
+import sh.portus.presentation.transfers.NameConflictUi
+import sh.portus.presentation.transfers.NoRoomUi
 import sh.portus.presentation.transfers.PendingShareUi
 import sh.portus.presentation.transfers.TransferItemUi
 import sh.portus.presentation.transfers.TransferStatusUi
 import sh.portus.presentation.transfers.TransfersIntent
 import sh.portus.presentation.transfers.TransfersState
-import sh.portus.presentation.transfers.UploadConflictUi
 
 /** Live compact Instrument telemetry strip shown in Browser while transfers are active. */
 @Composable
@@ -80,9 +81,9 @@ fun TransferStrip(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
+            .portusPressable(RoundedCornerShape(18.dp), onClick = onOpen, pressedScale = 0.98f)
             .clip(RoundedCornerShape(18.dp))
-            .background(colors.surface)
-            .clickable(role = Role.Button, onClick = onOpen),
+            .background(colors.surface),
     ) {
         PortusProgressBar(
             progress = state.summaryProgress.takeUnless { state.isWaitingForNetwork },
@@ -114,14 +115,53 @@ fun TransferStrip(
     }
 }
 
+/** Discreet Instrument strip shown in Browser while a remote mutation runs («Borrando 3…», «Copiando…»). */
+@Composable
+fun OperationStrip(label: String) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(colors.surface),
+    ) {
+        PortusProgressBar(
+            progress = null,
+            color = colors.accent,
+            trackColor = colors.surfaceElevated,
+            height = 3.dp,
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+        ) {
+            PortusSignalDot(active = true, activeColor = colors.accent, size = 7.dp)
+            Text(
+                text = label,
+                style = mono.meta,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
 /**
  * Option B Instrument transfer readout sheet (Panel 4):
  * - Header with signal dot + transfer context + circular close button
- * - Giant Doto Black percentage over subtle dot-grid
- * - 14-segment hardware LED progress bar
- * - 2×2 dotted telemetry grid (velocidad, restante, enviado/transferido, destino)
- * - Compact queue list with mini progress bars, `✓ hecho`, and per-row controls
- * - Pill footer (`Pausar` / `Reanudar` + red-outlined `Cancelar`)
+ * - Scrollable body that takes the space left between header and footer (never pushes pills off-screen):
+ *   - Giant Doto Black percentage over subtle dot-grid
+ *   - 14-segment hardware LED progress bar
+ *   - 2×2 dotted telemetry grid (velocidad, restante, enviado/transferido, destino)
+ *   - Compact queue list with mini progress bars, finished size + destination, and per-row controls
+ * - Pinned pill footer (`Pausar` / `Reanudar` + red-outlined `Cancelar`)
  */
 @Composable
 fun TransfersSheetContent(
@@ -139,87 +179,92 @@ fun TransfersSheetContent(
             eyebrow = "descargas y subidas",
             title = state.heroTitle ?: "Descargas",
             onClose = onClose,
-            closeDescription = "Cerrar transferencias",
+            closeDescription = "Cerrar descargas",
         )
 
-        if (hasActiveOrPaused) {
-            val pct = ((state.summaryProgress ?: 0f) * 100f).toInt().coerceIn(0, 100)
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false),
+        ) {
+            if (hasActiveOrPaused) {
+                item(key = "telemetry") {
+                    val pct = ((state.summaryProgress ?: 0f) * 100f).toInt().coerceIn(0, 100)
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.Bottom) {
+                                Text(
+                                    text = if (state.summaryProgress != null) pct.toString() else "--",
+                                    style = dot.heroPercent,
+                                    color = signalColor,
+                                )
+                                Text(
+                                    text = "%",
+                                    style = dot.heroUnit,
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.padding(bottom = 10.dp),
+                                )
+                            }
+                        }
 
-            // Giant dot-matrix percentage hero
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-            ) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(
-                        text = if (state.summaryProgress != null) pct.toString() else "--",
-                        style = dot.heroPercent,
-                        color = signalColor,
-                    )
-                    Text(
-                        text = "%",
-                        style = dot.heroUnit,
-                        color = colors.textPrimary,
-                        modifier = Modifier.padding(bottom = 10.dp),
-                    )
+                        PortusSegmentedBar(
+                            progress = state.summaryProgress.takeUnless { state.isWaitingForNetwork },
+                            activeColor = signalColor,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                        )
+
+                        Spacer(Modifier.height(10.dp))
+                        TransferTelemetryGrid(
+                            speedLabel = state.speedLabel ?: "—",
+                            etaLabel = state.etaLabel ?: "—",
+                            transferredLabel = state.transferredLabel ?: "—",
+                            destinationLabel = state.destinationLabel ?: "—",
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        PortusDottedDivider(modifier = Modifier.padding(horizontal = 20.dp))
+                    }
                 }
             }
 
-            // 14-segment hardware LED progress bar
-            PortusSegmentedBar(
-                progress = state.summaryProgress.takeUnless { state.isWaitingForNetwork },
-                activeColor = signalColor,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
-            )
-
-            // 2×2 dotted telemetry grid
-            Spacer(Modifier.height(10.dp))
-            TransferTelemetryGrid(
-                speedLabel = state.speedLabel ?: "—",
-                etaLabel = state.etaLabel ?: "—",
-                transferredLabel = state.transferredLabel ?: "—",
-                destinationLabel = state.destinationLabel ?: "—",
-                modifier = Modifier.padding(horizontal = 20.dp),
-            )
-            Spacer(Modifier.height(8.dp))
-            PortusDottedDivider(modifier = Modifier.padding(horizontal = 20.dp))
-        }
-
-        if (state.items.isEmpty()) {
-            // Reached from the menu with nothing queued: say so in the empty-readout language.
-            PortusEmptyReadout(
-                label = "sin transferencias",
-                text = "Las descargas, subidas y vistas previas aparecerán aquí y seguirán al terminar, hasta que las limpies.",
-            )
-        } else {
-            // Queue header + clear button
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
-            ) {
-                PortusMicroLabel(text = "cola · ${state.items.size}")
-                if (state.finishedCount > 0) {
-                    PortusWordButton(label = "limpiar", onClick = { onIntent(TransfersIntent.ClearFinished) })
+            if (state.items.isEmpty()) {
+                item(key = "empty") {
+                    PortusEmptyReadout(
+                        label = "sin descargas",
+                        text = "Las descargas, subidas y vistas previas aparecerán aquí y seguirán al terminar, hasta que las limpies.",
+                    )
                 }
-            }
+            } else {
+                item(key = "queue-header") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+                    ) {
+                        PortusMicroLabel(text = "cola · ${state.items.size}")
+                        if (state.finishedCount > 0) {
+                            PortusWordButton(label = "limpiar", onClick = { onIntent(TransfersIntent.ClearFinished) })
+                        }
+                    }
+                }
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 280.dp)
-                    .padding(horizontal = 20.dp),
-            ) {
                 items(state.items, key = { it.id }) { item ->
-                    InstrumentTransferQueueRow(item = item, onIntent = onIntent)
+                    InstrumentTransferQueueRow(
+                        item = item,
+                        onIntent = onIntent,
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
                 }
             }
         }
 
-        // Bottom pill action bar
+        // Bottom pill action bar stays pinned even on small screens or large font scales.
         if (hasActiveOrPaused) {
             Spacer(Modifier.height(14.dp))
             Row(
@@ -257,6 +302,35 @@ fun TransfersSheetContent(
                 )
             }
         }
+    }
+}
+
+@Composable
+fun CancelAllTransfersDialog(
+    confirm: CancelAllConfirmUi,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val title = if (confirm.count == 1) {
+        "¿Cancelar la transferencia?"
+    } else {
+        "¿Cancelar ${confirm.count} transferencias?"
+    }
+    val body = if (confirm.bytesDoneLabel != null) {
+        "Se perderán ${confirm.bytesDoneLabel} ya transferidos y se borrarán los archivos a medias."
+    } else {
+        "Se detendrán todas las transferencias en curso y se borrarán los archivos a medias."
+    }
+    PortusDialog(
+        onDismissRequest = onDismiss,
+        eyebrow = "descargas y subidas",
+        title = title,
+        confirmLabel = "Cancelar todo",
+        onConfirm = onConfirm,
+        dismissLabel = "Seguir",
+        tone = DialogTone.DANGER,
+    ) {
+        PortusDialogText(body)
     }
 }
 
@@ -345,6 +419,7 @@ private fun TelemetryCell(
 private fun InstrumentTransferQueueRow(
     item: TransferItemUi,
     onIntent: (TransfersIntent) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
@@ -355,23 +430,37 @@ private fun InstrumentTransferQueueRow(
         TransferStatusUi.PAUSED -> colors.info
         else -> colors.textMuted
     }
-    val showDetailSubline = item.status == TransferStatusUi.RETRYING ||
+    val showDetailSubline = item.isFolder ||
+        item.status == TransferStatusUi.COMPLETED ||
+        item.status == TransferStatusUi.CANCELLED ||
+        item.status == TransferStatusUi.RETRYING ||
         item.status == TransferStatusUi.FAILED ||
         item.status == TransferStatusUi.PAUSED ||
         item.status == TransferStatusUi.PREPARING
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    val rowTapModifier = if (item.canOpen) {
+        Modifier.portusPressable(
+            shape = RoundedCornerShape(12.dp),
+            onClick = { onIntent(TransfersIntent.OpenFinished(item.id)) },
+            pressedScale = 0.98f,
+        )
+    } else {
+        Modifier
+    }
+
+    Column(modifier = modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
+                .then(rowTapModifier)
                 .heightIn(min = 48.dp)
                 .padding(vertical = 6.dp),
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                 PortusFileName(
-                    fullName = item.fileName,
-                    isDirectory = false,
+                    fullName = if (item.isFolder) "${item.fileName}/" else item.fileName,
+                    isDirectory = item.isFolder,
                     style = TextStyle(fontFamily = InstrumentSansFamily, fontSize = 14.5.sp),
                     maxLines = 1,
                 )
@@ -379,7 +468,11 @@ private fun InstrumentTransferQueueRow(
                     Text(
                         text = item.detailText,
                         style = mono.meta,
-                        color = statusColor,
+                        color = if (item.status == TransferStatusUi.COMPLETED || item.status == TransferStatusUi.CANCELLED) {
+                            colors.textMuted
+                        } else {
+                            statusColor
+                        },
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -418,7 +511,7 @@ private fun InstrumentTransferQueueRow(
                     }
                 }
                 TransferStatusUi.COMPLETED -> {
-                    Text("✓ hecho", style = mono.meta, color = colors.accent)
+                    Text("✓", style = mono.meta, color = colors.accent)
                 }
                 TransferStatusUi.QUEUED -> {
                     Text("en espera", style = mono.meta, color = colors.textMuted)
@@ -429,6 +522,9 @@ private fun InstrumentTransferQueueRow(
                 else -> Unit
             }
 
+            if (item.canShare) {
+                RowAction(PortusIcons.Share, "Compartir", colors.textMuted) { onIntent(TransfersIntent.ShareFinished(item.id)) }
+            }
             if (item.canPause) {
                 RowAction(PortusIcons.Pause, "Pausar", colors.textMuted) { onIntent(TransfersIntent.Pause(item.id)) }
             }
@@ -454,16 +550,17 @@ private fun RowAction(icon: ImageVector, description: String, tint: Color, onCli
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(36.dp)
-            .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick),
+            .portusPressable(CircleShape, onClick = onClick),
     ) {
         Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(16.dp))
     }
 }
 
+/** What to do with the names already taken where files are being uploaded or, if not [isUpload], pasted. */
 @Composable
-fun UploadConflictDialog(
-    conflict: UploadConflictUi,
+fun NameConflictDialog(
+    conflict: NameConflictUi,
+    isUpload: Boolean,
     onChoice: (ConflictChoice) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -472,17 +569,19 @@ fun UploadConflictDialog(
     val preview = conflict.conflictingNames.take(4).joinToString("\n")
     val more = if (conflict.conflictingNames.size > 4) "\n… y ${conflict.conflictingNames.size - 4} más" else ""
     val clashes = conflict.conflictingNames.size
+    val items = if (isUpload) "archivos" else "elementos"
+    val place = if (isUpload) "el servidor" else "la carpeta"
     PortusDialog(
         onDismissRequest = onDismiss,
         eyebrow = conflict.destinationPath,
-        title = if (clashes == 1) "Ya existe en el servidor" else "$clashes ya existen en el servidor",
-        dismissLabel = "Cancelar subida",
+        title = if (clashes == 1) "Ya existe en $place" else "$clashes ya existen en $place",
+        dismissLabel = if (isUpload) "Cancelar subida" else "Cancelar",
     ) {
         PortusDialogText(
             when {
                 conflict.totalCount == 1 -> "Ya hay un elemento con ese nombre en esa carpeta:"
-                clashes == 1 -> "1 de ${conflict.totalCount} archivos tiene el mismo nombre que uno del servidor:"
-                else -> "$clashes de ${conflict.totalCount} archivos tienen el mismo nombre que otros del servidor:"
+                clashes == 1 -> "1 de ${conflict.totalCount} $items tiene el mismo nombre que otro que ya está en $place:"
+                else -> "$clashes de ${conflict.totalCount} $items tienen el mismo nombre que otros que ya están en $place:"
             },
         )
         Text(
@@ -496,13 +595,32 @@ fun UploadConflictDialog(
         )
         if (conflict.directoryConflicts > 0) {
             PortusDialogText(
-                text = "Los que coinciden con una carpeta se guardarán siempre con otro nombre.",
+                text = "Las carpetas no se reemplazan: lo nuevo se guarda con otro nombre.",
                 color = colors.textDim,
             )
         }
-        ConflictOption("Reemplazar", "Sustituye los archivos del servidor", colors.danger) { onChoice(ConflictChoice.REPLACE) }
+        if (conflict.canReplace) {
+            ConflictOption("Reemplazar", "Sustituye los archivos que ya están", colors.danger) { onChoice(ConflictChoice.REPLACE) }
+        }
         ConflictOption("Mantener ambos", "Guarda los nuevos como «nombre (1).ext»", colors.accent) { onChoice(ConflictChoice.KEEP_BOTH) }
-        ConflictOption("Omitir", "Sube solo los que no existen", colors.textPrimary) { onChoice(ConflictChoice.SKIP) }
+        ConflictOption("Omitir", "${if (isUpload) "Sube" else "Pega"} solo los que no existen", colors.textPrimary) {
+            onChoice(ConflictChoice.SKIP)
+        }
+    }
+}
+
+/** Before an upload bigger than what is left on the server: said once, and the user may go on. */
+@Composable
+fun NoRoomDialog(noRoom: NoRoomUi, onUpload: () -> Unit, onDismiss: () -> Unit) {
+    PortusDialog(
+        onDismissRequest = onDismiss,
+        eyebrow = noRoom.destinationPath,
+        title = "No cabe en el servidor",
+        confirmLabel = "Subir igualmente",
+        onConfirm = onUpload,
+        tone = DialogTone.DANGER,
+    ) {
+        PortusDialogText("Ocupa ${noRoom.size} y en ese disco solo hay ${noRoom.free} libres.")
     }
 }
 
@@ -523,30 +641,58 @@ private fun ConflictOption(title: String, subtitle: String, tint: Color, onClick
     }
 }
 
-/** Banner for files shared from another app, waiting for a destination folder. */
+/**
+ * Files shared from another app, waiting for a folder: how many and how big, then the first name
+ * (cut in the middle, so its extension shows) beside the one thing to do. Without a folder open
+ * ([onUploadHere] null) the second line says what is missing.
+ */
 @Composable
 fun PendingShareBanner(
     pending: PendingShareUi,
-    destinationLabel: String?,
     isBusy: Boolean,
     onUploadHere: (() -> Unit)?,
     onDiscard: () -> Unit,
 ) {
-    val names = pending.fileNames.take(2).joinToString(", ") + if (pending.count > 2) " +${pending.count - 2}" else ""
-    val shared = countLabel(pending.count, "archivo compartido", "archivos compartidos")
-    val text = if (destinationLabel != null) {
-        "$shared · ${pending.totalSizeLabel} → $destinationLabel\n$names"
-    } else {
-        "$shared · ${pending.totalSizeLabel}. Conéctate y abre la carpeta destino.\n$names"
-    }
-    PortusActionBanner(text = text, leading = PortusIcons.Upload) {
-        PortusWordButton(label = "Descartar", onClick = onDiscard)
-        if (onUploadHere != null) {
-            PortusMiniPill(
-                label = if (isBusy) "Comprobando…" else "Subir aquí",
-                active = true,
-                onClick = { if (!isBusy) onUploadHere() },
+    val colors = PortusThemeTokens.colors
+    val names = pending.fileNames.firstOrNull().orEmpty() + if (pending.count > 1) " y ${pending.count - 1} más" else ""
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .background(colors.surface, RoundedCornerShape(24.dp))
+            .padding(start = 16.dp, end = 4.dp, top = 2.dp, bottom = 14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "${countLabel(pending.count, "archivo compartido", "archivos compartidos")} · ${pending.totalSizeLabel}",
+                fontFamily = InstrumentSansFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 15.sp,
+                color = colors.textPrimary,
+                modifier = Modifier.weight(1f),
             )
+            PortusIconButton(PortusIcons.Close, "Descartar los archivos compartidos", onDiscard, size = 48.dp, iconSize = 16.dp)
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(end = 12.dp),
+        ) {
+            Text(
+                text = if (onUploadHere != null) names else "Abre antes la carpeta de destino.",
+                style = PortusThemeTokens.mono.meta,
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.MiddleEllipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (onUploadHere != null) {
+                PortusMiniPill(
+                    label = if (isBusy) "Comprobando…" else "Subir aquí",
+                    active = true,
+                    onClick = { if (!isBusy) onUploadHere() },
+                )
+            }
         }
     }
 }
