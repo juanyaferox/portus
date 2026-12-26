@@ -27,6 +27,11 @@ android {
         }
     }
 
+    // Every text of the app is Spanish; the libraries bring theirs in some eighty languages.
+    androidResources {
+        localeFilters += "es"
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
