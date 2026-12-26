@@ -581,6 +581,12 @@ internal class JschSftpSession(
         }
     }
 
+    override suspend fun freeBytes(path: RemotePath): Long? {
+        val disk = execute(path) { channel.statVFS(path.value) }.getOrNull() ?: return null
+        // Some virtual disks answer with everything at zero.
+        return if (disk.blocks > 0L) disk.fragmentSize * disk.availBlocks else null
+    }
+
     override suspend fun mkdir(path: RemotePath): DomainResult<Unit, SftpError> = execute(path) {
         channel.mkdir(path.value)
     }

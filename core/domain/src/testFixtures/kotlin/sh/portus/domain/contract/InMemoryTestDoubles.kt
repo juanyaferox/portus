@@ -2,6 +2,7 @@ package sh.portus.domain.contract
 
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -323,6 +324,9 @@ class FakeRemoteFileSystem(
     /** Mimics servers with posix-rename@openssh.com (rename replaces an existing target). */
     var posixRename: Boolean = false
 
+    /** What is left on the disk; null mimics servers without statvfs@openssh.com. */
+    var freeBytes: Long? = null
+
     /** Files whose reads fail with the given error (e.g. PermissionDenied for a root-owned file). */
     val unreadable = LinkedHashMap<RemotePath, SftpError>()
 
@@ -587,6 +591,11 @@ class FakeSftpSession(
         fs.unreadable[path]?.let { return DomainResult.err(it) }
         val children = nodes.values.filter { it.path != path && it.path.parent() == path }
         return DomainResult.ok(children)
+    }
+
+    override suspend fun freeBytes(path: RemotePath): Long? {
+        yield() // It is another question to the server: its answer comes after the listing.
+        return fs.freeBytes
     }
 
     override suspend fun stat(path: RemotePath): DomainResult<RemoteNode, SftpError> {

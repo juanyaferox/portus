@@ -81,6 +81,7 @@ import sh.portus.ui.compose.hosts.HostsScreen
 import sh.portus.ui.compose.hosts.TofuVerificationDialog
 import sh.portus.ui.compose.lock.LockScreen
 import sh.portus.ui.compose.settings.SettingsScreen
+import sh.portus.ui.compose.transfers.NoRoomDialog
 import sh.portus.ui.compose.transfers.TransfersSheetContent
 import sh.portus.ui.compose.transfers.UploadConflictDialog
 import sh.portus.ui.compose.viewer.ViewerScreen
@@ -442,6 +443,14 @@ fun PortusAppRoot(
             }
 
             BrowserPasteSheet(state = browserState, onIntent = browserViewModel::dispatch)
+
+            transfersState.noRoom?.let { noRoom ->
+                NoRoomDialog(
+                    noRoom = noRoom,
+                    onUpload = { transfersViewModel.dispatch(TransfersIntent.UploadAnyway) },
+                    onDismiss = { transfersViewModel.dispatch(TransfersIntent.DismissNoRoom) },
+                )
+            }
 
             transfersState.uploadConflict?.let { conflict ->
                 UploadConflictDialog(

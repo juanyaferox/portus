@@ -175,10 +175,13 @@ data class UploadPlan(
     val hostId: HostId,
     val destinationDir: RemotePath,
     val items: List<PlannedUpload>,
+    /** What is left on the destination's disk; null when the server does not say. */
+    val freeBytes: Long? = null,
 ) {
     val conflicts: List<PlannedUpload> get() = items.filter { it.conflictsWithExisting }
     val hasConflicts: Boolean get() = items.any { it.conflictsWithExisting }
     val totalBytes: Long get() = items.sumOf { it.source.sizeBytes.coerceAtLeast(0L) }
+    val fits: Boolean get() = freeBytes == null || totalBytes <= freeBytes
 }
 
 /**

@@ -1,6 +1,7 @@
 package sh.portus.presentation
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -51,6 +52,9 @@ import sh.portus.presentation.browser.BrowserDialogUi
 import sh.portus.presentation.browser.BrowserEffect
 import sh.portus.presentation.browser.BrowserIntent
 import sh.portus.presentation.browser.BrowserStore
+import sh.portus.presentation.browser.ClipboardMode
+import sh.portus.presentation.browser.FolderSizeUi
+import sh.portus.presentation.browser.PasteSheetUi
 import sh.portus.presentation.browser.SelectionThumbnails
 import sh.portus.presentation.browser.ViewerRequest
 import sh.portus.presentation.common.AccentVariant
@@ -64,6 +68,7 @@ import sh.portus.presentation.lock.LockStore
 import sh.portus.presentation.settings.SettingsIntent
 import sh.portus.presentation.settings.SettingsStore
 import sh.portus.presentation.transfers.ConflictChoice
+import sh.portus.presentation.transfers.NoRoomUi
 import sh.portus.presentation.transfers.TransferStatusUi
 import sh.portus.presentation.transfers.TransfersEffect
 import sh.portus.presentation.transfers.TransfersIntent
@@ -302,6 +307,132 @@ class PhaseThreeFourStoresTest {
             h.browser.dispatch(BrowserIntent.ClickItem("/srv/nginx.conf"))
             h.scope.advanceUntilIdle()
             assertEquals("text/plain", h.browserEffects.filterIsInstance<BrowserEffect.OpenLocalFile>().single().mimeType)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `an upload that does not fit asks once, keeps the shared files, and goes on if told to`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.fs.freeBytes = 1_000
+            h.sources.add("content://shared/1", "video.mp4", ByteArray(3_000))
+            h.transfersStore.dispatch(TransfersIntent.StageSharedFiles(listOf("content://shared/1")))
+            h.scope.advanceUntilIdle()
+
+            h.transfersStore.dispatch(TransfersIntent.UploadStagedHere(hostId, "/srv"))
+            h.scope.advanceUntilIdle()
+            assertEquals(NoRoomUi("/srv", size = "2.9 KB", free = "1000 B"), h.transfersStore.state.value.noRoom)
+            assertNull(h.fs.contents[RemotePath.of("/srv/video.mp4")], "nothing goes up before the user decides")
+
+            h.transfersStore.dispatch(TransfersIntent.DismissNoRoom)
+            h.scope.advanceUntilIdle()
+            assertNull(h.transfersStore.state.value.noRoom)
+            assertNotNull(h.transfersStore.state.value.pendingShare, "they can still go to another server")
+
+            h.transfersStore.dispatch(TransfersIntent.UploadStagedHere(hostId, "/srv"))
+            h.scope.advanceUntilIdle()
+            h.transfersStore.dispatch(TransfersIntent.UploadAnyway)
+            h.scope.advanceUntilIdle()
+            assertNull(h.transfersStore.state.value.noRoom)
+            assertNull(h.transfersStore.state.value.pendingShare)
+            assertEquals(3_000, h.fs.contents[RemotePath.of("/srv/video.mp4")]?.size)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `the open folder says what is left on its disk, and the paste sheet when a copy does not fit`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            assertNull(h.browser.state.value.freeSpace, "a server that does not say it shows nothing")
+
+            h.fs.freeBytes = 4_000
+            h.browser.dispatch(BrowserIntent.NavigateToPath("/srv/conf.d"))
+            h.scope.advanceUntilIdle()
+            assertEquals("3.9 KB", h.browser.state.value.freeSpace)
+
+            fun sheetFor(mode: ClipboardMode): PasteSheetUi {
+                h.browser.dispatch(BrowserIntent.NavigateToPath("/srv"))
+                h.scope.advanceUntilIdle()
+                h.browser.dispatch(BrowserIntent.StageClipboard(listOf("/srv/photo.png"), mode))
+                h.browser.dispatch(BrowserIntent.NavigateToPath("/srv/conf.d"))
+                h.scope.advanceUntilIdle()
+                h.browser.dispatch(BrowserIntent.OpenPasteSheet)
+                return h.browser.state.value.pasteSheet!!
+            }
+            assertEquals("3.9 KB", sheetFor(ClipboardMode.COPY).shortOfSpace)
+            assertNull(sheetFor(ClipboardMode.MOVE).shortOfSpace, "moving takes no more room")
+            h.fs.freeBytes = 4_096
+            assertNull(sheetFor(ClipboardMode.COPY).shortOfSpace)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `what is left on the disk stays while its folder reloads, and goes when the server changes`() = runTest {
+        val h = Harness(this)
+        try {
+            val nas = h.connect()
+            h.connect("vps", "10.8.0.6")
+            h.browser.dispatch(BrowserIntent.ActivateHost(nas))
+            h.fs.freeBytes = 4_000
+            h.browser.dispatch(BrowserIntent.Refresh)
+            h.scope.advanceUntilIdle()
+
+            val shown = mutableListOf<String?>()
+            val watching = h.scope.launch { h.browser.state.collect { shown += it.freeSpace } }
+            h.browser.dispatch(BrowserIntent.Refresh)
+            h.scope.advanceUntilIdle()
+            assertEquals(setOf("3.9 KB"), shown.toSet())
+            watching.cancel()
+
+            h.fs.listGate = { awaitCancellation() }
+            h.browser.dispatch(BrowserIntent.ActivateHost(h.browser.state.value.tabs.single { it.hostName == "vps" }.hostId))
+            h.scope.advanceUntilIdle()
+            assertNull(h.browser.state.value.freeSpace, "that was the other server's")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `the inspector counts what a folder takes while it is open`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            h.fs.putFile(RemotePath.of("/srv/conf.d/a.conf"), ByteArray(2_048))
+            val gate = Channel<Unit>(Channel.UNLIMITED)
+            h.fs.listGate = { path -> if (path.name == "conf.d") gate.receive() }
+            fun inspector() = h.browser.state.value.inspector
+
+            h.browser.dispatch(BrowserIntent.OpenChmodBatch(listOf("/srv/conf.d", "/srv/photo.png")))
+            assertTrue(inspector()!!.hasFolders)
+            assertNull(inspector()!!.sizeFormatted)
+            h.browser.dispatch(BrowserIntent.MeasureInspected)
+            h.scope.advanceUntilIdle()
+            assertEquals(FolderSizeUi("4 KB", files = 1, unreadableFolders = 0, isCounting = true), inspector()!!.folderSize)
+            gate.send(Unit)
+            h.scope.advanceUntilIdle()
+            assertEquals(FolderSizeUi("6 KB", files = 2, unreadableFolders = 0, isCounting = false), inspector()!!.folderSize)
+
+            h.browser.dispatch(BrowserIntent.MeasureInspected)
+            h.scope.advanceUntilIdle()
+            h.browser.dispatch(BrowserIntent.DismissInspector)
+            h.scope.advanceUntilIdle()
+            gate.send(Unit)
+            h.scope.advanceUntilIdle()
+            assertNotNull(gate.tryReceive().getOrNull(), "closing the sheet ends the count")
+            assertNull(inspector())
+            assertEquals(emptyList<UiMessage>(), h.browserMessages())
+
+            h.browser.dispatch(BrowserIntent.OpenChmodBatch(listOf("/srv/report.pdf", "/srv/photo.png")))
+            assertEquals("6 KB", inspector()!!.sizeFormatted, "files alone need no counting")
         } finally {
             h.close()
         }
