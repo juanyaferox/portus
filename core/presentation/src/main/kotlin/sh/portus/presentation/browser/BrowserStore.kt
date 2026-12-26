@@ -614,12 +614,12 @@ class BrowserStore(
         loadDirectory(HostId(hostId), path, mode)
     }
 
+    private fun isViewing(hostId: HostId, folder: RemotePath): Boolean =
+        _state.value.activeHostId == hostId.value && RemotePath.of(_state.value.currentPath) == folder
+
     /** Refreshes only while the explorer is still showing [folder] on [hostId]. */
     private fun refreshIfViewing(hostId: HostId, folder: RemotePath) {
-        val current = _state.value
-        if (current.activeHostId == hostId.value && RemotePath.of(current.currentPath) == folder) {
-            refresh(isPullRefresh = false)
-        }
+        if (isViewing(hostId, folder)) refresh(isPullRefresh = false)
     }
 
     private fun loadDirectory(
@@ -661,6 +661,8 @@ class BrowserStore(
                             breadcrumbs = breadcrumbsOf(resolved),
                             searchOpen = if (moved) false else it.searchOpen,
                             searchQuery = if (moved) "" else it.searchQuery,
+                            // What was selected while it opened belongs to the folder left behind.
+                            selectionMode = it.selectionMode && !moved,
                             isLoading = false,
                             isRefreshing = false,
                             openingPath = null,
@@ -975,7 +977,7 @@ class BrowserStore(
             }
             is BrowserDialogUi.Rename -> sendName(dialog, { UiMessage.Renamed(dialog.currentName, it) }) {
                 mutateRemote.rename(HostId(hostId), RemotePath.of(dialog.targetPath), dialog.newName).also { renamed ->
-                    if (renamed is DomainResult.Success) _state.update { it.copy(selectionMode = false, selectedPaths = emptySet()) }
+                    if (renamed is DomainResult.Success && isViewing(HostId(hostId), RemotePath.of(dialog.targetPath).parent())) clearSelectionState()
                 }
             }
             is BrowserDialogUi.DeleteConfirm -> delete(HostId(hostId), dialog.paths.map { RemotePath.of(it) })

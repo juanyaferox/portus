@@ -724,4 +724,38 @@ class BrowserPlaceTest {
         assertEquals(SessionLinkUi.Connected, h.state.link)
         assertEquals("alfa:/srv [www, a.txt]", h.state.place())
     }
+
+    @Test
+    fun `Selecting while another folder opens selects nothing once that folder is there`() = browse { h ->
+        h.openBoth()
+        val answer = CompletableDeferred<Unit>()
+        h.alfa.fs.listGate = { answer.await() }
+
+        h.send(BrowserIntent.ClickItem("/srv/www"), BrowserIntent.LongPressItem("/srv/a.txt"))
+        answer.complete(Unit)
+        h.scope.advanceUntilIdle()
+
+        assertEquals("alfa:/srv/www [index.html]", h.state.place())
+        assertFalse(h.state.selectionMode)
+    }
+
+    @Test
+    fun `A rename that ends after moving on leaves alone what is selected there`() = browse { h ->
+        h.openBoth()
+        val gate = CompletableDeferred<Unit>()
+        h.alfa.fs.renameGate = { _, _ -> gate.await() }
+
+        h.send(
+            BrowserIntent.OpenRename("/srv/a.txt"),
+            BrowserIntent.UpdateDialogInput("c.txt"),
+            BrowserIntent.ConfirmDialog,
+            BrowserIntent.ActivateHost(h.beta.id.value),
+            BrowserIntent.LongPressItem("/srv/b.txt"),
+        )
+        gate.complete(Unit)
+        h.scope.advanceUntilIdle()
+
+        assertEquals(setOf("/srv/b.txt"), h.state.selectedPaths)
+        assertEquals(listOf("b.txt"), h.state.items.filter { it.isSelected }.map { it.fullName })
+    }
 }
