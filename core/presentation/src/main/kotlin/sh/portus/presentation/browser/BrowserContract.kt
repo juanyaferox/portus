@@ -272,9 +272,6 @@ data class BrowserState(
     /** The folder above exists: false only at the root. */
     val canNavigateUp: Boolean get() = currentPath != "/"
     val activeHostName: String? get() = tabs.firstOrNull { it.hostId == activeHostId }?.hostName
-
-    /** Display name of [openingPath] (e.g. «www» or «/»), or null when no folder is opening. */
-    val openingName: String? get() = openingPath?.let { it.substringAfterLast('/').ifEmpty { "/" } }
 }
 
 /** What the integrated viewer should open (presentation-level, no Android types). */

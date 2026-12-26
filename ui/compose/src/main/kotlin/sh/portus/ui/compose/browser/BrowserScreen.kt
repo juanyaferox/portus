@@ -5,6 +5,8 @@ import sh.portus.designsystem.compose.components.PortusMenuItem
 import sh.portus.designsystem.compose.components.PortusMenu
 import sh.portus.designsystem.compose.components.CellHeader
 import sh.portus.designsystem.compose.components.DockClearance
+import sh.portus.designsystem.compose.components.PortusMotion
+import sh.portus.designsystem.compose.components.PortusRunningPixels
 import sh.portus.designsystem.compose.components.PortusScreenSwitch
 import sh.portus.designsystem.compose.components.PortusAppear
 import sh.portus.designsystem.compose.components.topFadingEdge
@@ -12,6 +14,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -66,11 +69,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import sh.portus.designsystem.compose.components.DialogTone
 import sh.portus.designsystem.compose.components.PortusDialog
 import sh.portus.designsystem.compose.components.PortusDialogText
@@ -248,7 +254,6 @@ fun BrowserScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ColumnScope.BrowserFolderBody(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
-    val colors = PortusThemeTokens.colors
     // File list (columns == 1) or grid (columns >= 2), with pinch-to-zoom between modes
     Box(
         modifier = Modifier
@@ -273,17 +278,41 @@ private fun ColumnScope.BrowserFolderBody(state: BrowserState, onIntent: (Browse
                 modifier = Modifier.fillMaxSize(),
             ) { shown ->
                 when {
-                    shown.isLoading && shown.items.isEmpty() -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = colors.accent)
-                        }
-                    }
+                    shown.items.isEmpty() && shown.openingPath == shown.currentPath -> OpeningFolder(shown)
                     shown.items.isEmpty() -> EmptyFolder(state = shown, onIntent = onIntent)
                     shown.gridColumns <= 1 -> InstrumentFileList(state = shown, onIntent = onIntent)
                     else -> FileGrid(state = shown, onIntent = onIntent)
                 }
             }
         }
+    }
+}
+
+/** The folder being opened, once it takes long enough to need saying; a quick one shows no sign. */
+@Composable
+private fun slowlyOpening(state: BrowserState): String? {
+    var slow by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.openingPath) {
+        if (state.openingPath != null) delay(SLOW_OPENING_MILLIS)
+        slow = state.openingPath
+    }
+    return slow.takeIf { it == state.openingPath }
+}
+
+private const val SLOW_OPENING_MILLIS = 150L
+
+/** Nothing listed yet: the light that runs on a tapped row, in the middle. */
+@Composable
+private fun OpeningFolder(state: BrowserState) {
+    if (slowlyOpening(state) == null) return
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier.fillMaxSize().padding(bottom = 96.dp),
+    ) {
+        PortusRunningPixels()
+        Spacer(Modifier.height(12.dp))
+        PortusMicroLabel(text = "abriendo carpeta")
     }
 }
 
@@ -530,6 +559,10 @@ private fun BrowserPathBreadcrumbs(
         state.breadcrumbs.dropLast(1)
     }
 
+    // What opens slowly and is not a row that says so itself: a folder on this path, a bookmark, a
+    // step back. The path tells it.
+    val opening = slowlyOpening(state)?.takeIf { path -> path != state.currentPath && state.items.none { it.path == path } }
+
     LaunchedEffect(visibleSegments) {
         scrollState.animateScrollTo(scrollState.maxValue)
     }
@@ -575,10 +608,15 @@ private fun BrowserPathBreadcrumbs(
                         color = colors.textDim,
                     )
                 }
+                val ink by animateColorAsState(
+                    targetValue = if (seg.fullPath == opening) colors.accent else if (isLastShown) colors.textMuted else colors.textDim,
+                    animationSpec = PortusMotion.arrive(),
+                    label = "crumb",
+                )
                 Text(
                     text = seg.label,
                     style = mono.path,
-                    color = if (isLastShown) colors.textMuted else colors.textDim,
+                    color = ink,
                     maxLines = 1,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
@@ -593,6 +631,10 @@ private fun BrowserPathBreadcrumbs(
                     color = colors.textDim,
                 )
             }
+        }
+        if (opening != null) {
+            Spacer(Modifier.width(10.dp))
+            PortusRunningPixels(Modifier.semantics { contentDescription = "Abriendo" })
         }
     }
 }
@@ -814,6 +856,7 @@ private fun InstrumentFileList(state: BrowserState, onIntent: (BrowserIntent) ->
     val listState = rememberLazyListState()
     // One width for every row, so names line up: room for the longest number or type.
     val gutterWidth = rememberRowGutterWidth(itemCount = state.items.size, numbered = state.showItemIndex)
+    val opening = slowlyOpening(state)
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(top = 4.dp, bottom = DockClearance + 4.dp),
@@ -840,6 +883,7 @@ private fun InstrumentFileList(state: BrowserState, onIntent: (BrowserIntent) ->
                 dividerVisible = !prevSelected,
                 thumbnail = thumbnail,
                 density = tileDensity,
+                isOpening = item.path == opening,
                 onClick = { onIntent(BrowserIntent.ClickItem(item.path)) },
                 onLongClick = { onIntent(BrowserIntent.LongPressItem(item.path)) },
                 modifier = Modifier.animateItem(),
@@ -851,6 +895,7 @@ private fun InstrumentFileList(state: BrowserState, onIntent: (BrowserIntent) ->
 @Composable
 private fun FileGrid(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
     val gap = if (state.gridColumns <= 3) 8.dp else 6.dp
+    val opening = slowlyOpening(state)
     val tileDensity = state.density.toTileDensity()
     val gridState = rememberLazyGridState()
     LazyVerticalGrid(
@@ -881,6 +926,7 @@ private fun FileGrid(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
                 metaOverflow = item.metaOverflow,
                 columns = state.gridColumns,
                 isSelected = item.isSelected,
+                isOpening = item.path == opening,
                 onClick = { onIntent(BrowserIntent.ClickItem(item.path)) },
                 onLongClick = { onIntent(BrowserIntent.LongPressItem(item.path)) },
                 thumbnail = thumbnail,

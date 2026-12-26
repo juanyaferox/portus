@@ -630,7 +630,6 @@ class BrowserPlaceTest {
         h.alfa.put("/srv/", "/srv/www/", "/srv/www/index.html", "/srv/a.txt")
         h.open(h.alfa)
         assertNull(h.state.openingPath)
-        assertNull(h.state.openingName)
 
         // Opening /srv/www while /srv's items are still visible exposes what is opening.
         val openGate = CompletableDeferred<Unit>()
@@ -638,7 +637,6 @@ class BrowserPlaceTest {
         h.send(BrowserIntent.ClickItem("/srv/www"))
         assertTrue(h.state.isLoading)
         assertEquals("/srv/www", h.state.openingPath)
-        assertEquals("www", h.state.openingName)
         assertTrue(h.state.items.isNotEmpty(), "previous listing stays visible until the new one arrives")
 
         openGate.complete(Unit)

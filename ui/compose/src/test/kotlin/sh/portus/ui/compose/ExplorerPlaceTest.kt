@@ -1,0 +1,162 @@
+package sh.portus.ui.compose
+
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import sh.portus.designsystem.compose.theme.PortusAccent
+import sh.portus.designsystem.compose.theme.PortusTheme
+import sh.portus.designsystem.compose.theme.PortusThemeStyle
+import sh.portus.presentation.browser.BreadcrumbSegmentUi
+import sh.portus.presentation.browser.BrowserIntent
+import sh.portus.presentation.browser.BrowserState
+import sh.portus.presentation.browser.FileItemUi
+import sh.portus.presentation.browser.SessionTabUi
+import sh.portus.presentation.common.FileVisualKind
+import sh.portus.presentation.transfers.TransfersState
+import sh.portus.ui.compose.browser.BrowserScreen
+
+/** The explorer keeps the user's place in every folder and answers each touch for what it was. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w384dp-h832dp-xxhdpi")
+class ExplorerPlaceTest {
+
+    @get:Rule
+    val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private var state by mutableStateOf(BrowserState())
+    private val intents = mutableListOf<BrowserIntent>()
+
+    private fun item(folder: String, name: String, dir: Boolean) = FileItemUi(
+        path = "$folder/$name",
+        fullName = name,
+        displayName = name,
+        kind = if (dir) FileVisualKind.FOLDER else FileVisualKind.CONFIG,
+        extensionBadge = null,
+        isDirectory = dir,
+        isSymlink = false,
+        symlinkTarget = null,
+        isHidden = false,
+        sizeFormatted = "4 KB",
+        sizeBytes = 4096,
+        octalPermissions = "644",
+        rwxPermissions = "rw-r--r--",
+        modeBits = 0x1A4,
+        owner = "ana",
+        group = "ops",
+        modifiedAtEpochMillis = 1_765_000_000_000,
+        isSelected = false,
+    )
+
+    /** [path] open on [host], with folders for the names that end in «/». */
+    private fun folder(path: String, names: List<String>, host: String = "1"): BrowserState {
+        val segments = path.split('/').filter { it.isNotEmpty() }
+        val items = names.map { item(path, it.removeSuffix("/"), dir = it.endsWith("/")) }
+        return BrowserState(
+            tabs = listOf(SessionTabUi(host, "nas", isConnected = true, isActive = true, accentKey = "emerald")),
+            activeHostId = host,
+            currentPath = path,
+            breadcrumbs = listOf(BreadcrumbSegmentUi("/", "/", isCurrent = segments.isEmpty())) +
+                segments.mapIndexed { i, s -> BreadcrumbSegmentUi(s, "/" + segments.take(i + 1).joinToString("/"), isCurrent = i == segments.lastIndex) },
+            items = items,
+            totalCount = items.size,
+            gridColumns = 1,
+        )
+    }
+
+    private val srv = folder("/srv", (10..70).map { "dir$it/" })
+    private val sub = folder("/srv/dir40", (10..70).map { "file$it" })
+
+    @Composable
+    private fun Screen() {
+        PortusTheme(style = PortusThemeStyle.CARBON, accent = PortusAccent.EMERALD) {
+            BrowserScreen(
+                state = state,
+                transfers = TransfersState(),
+                onIntent = { intents += it },
+                onTransfersIntent = {},
+                onGoToHosts = {},
+            )
+        }
+    }
+
+    private fun show(first: BrowserState) {
+        state = first
+        compose.setContent { Screen() }
+        compose.waitForIdle()
+    }
+
+    private fun goTo(next: BrowserState) {
+        state = next
+        pass(1_000)
+    }
+
+    /** Lets [millis] go by, no more: with the clock stopped, what comes later has not happened yet. */
+    private fun pass(millis: Long) {
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(millis)
+        compose.waitForIdle()
+    }
+
+    private fun scrollDown() {
+        compose.onRoot().performTouchInput { swipeUp(startY = height * 0.8f, endY = height * 0.4f, durationMillis = 400) }
+        compose.waitForIdle()
+    }
+
+    private fun top(name: String): Float = compose.onNodeWithText(name).fetchSemanticsNode().boundsInRoot.top
+
+    @Test
+    fun aFolderThatTakesLongSaysItIsOpeningWhereItWasTapped() {
+        show(srv)
+        compose.mainClock.autoAdvance = false
+        state = srv.copy(isLoading = true, openingPath = "/srv/dir12")
+        pass(100)
+        compose.onNodeWithContentDescription("Abriendo", useUnmergedTree = true).assertDoesNotExist()
+
+        pass(150)
+        val sign = compose.onNodeWithContentDescription("Abriendo", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        compose.onAllNodesWithContentDescription("Abriendo", useUnmergedTree = true).assertCountEquals(1)
+        val row = compose.onNodeWithText("dir12/").fetchSemanticsNode().boundsInRoot
+        assertTrue("$sign at the start of $row", sign.center.y in row.top..row.bottom && sign.right < row.left + row.width / 5)
+    }
+
+    @Test
+    fun aFirstFolderThatTakesLongSaysItIsOpeningAndNothingElse() {
+        show(srv)
+        compose.mainClock.autoAdvance = false
+        state = srv.copy(activeHostId = "2", items = emptyList(), isLoading = true, openingPath = "/srv")
+        pass(600)
+        compose.onNodeWithText("ABRIENDO CARPETA").assertIsDisplayed()
+        compose.onNodeWithText("CARPETA VACÍA").assertDoesNotExist()
+    }
+
+    @Test
+    fun aFolderAboveThatTakesLongSaysItIsOpeningOnThePath() {
+        show(sub)
+        compose.mainClock.autoAdvance = false
+        state = sub.copy(isLoading = true, openingPath = "/srv")
+        pass(250)
+        val sign = compose.onNodeWithContentDescription("Abriendo", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val crumb = compose.onNodeWithText("srv", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue("$sign level with $crumb", sign.center.y in crumb.top..crumb.bottom)
+    }
+}

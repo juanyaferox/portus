@@ -55,6 +55,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -409,6 +411,8 @@ fun PortusFileRow(
     gutterWidth: Dp = MinRowGutter,
     /** How [meta] is shortened when no form of it fits: a link's target keeps its start and end. */
     metaOverflow: TextOverflow = TextOverflow.Ellipsis,
+    /** The folder is being opened: running pixels take the left column. */
+    isOpening: Boolean = false,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
@@ -483,6 +487,7 @@ fun PortusFileRow(
                         tint = colors.onAccent,
                         modifier = Modifier.size(16.dp),
                     )
+                    isOpening -> PortusRunningPixels(Modifier.semantics { contentDescription = "Abriendo" })
                     // The photo is drawn behind the row (see sidePhoto); the column stays clear.
                     thumbnail != null -> Unit
                     else -> Text(
