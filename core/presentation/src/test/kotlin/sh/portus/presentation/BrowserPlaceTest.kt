@@ -204,6 +204,11 @@ class BrowserPlaceTest {
         assertEquals(listOf("/", "srv"), h.state.breadcrumbs.map { it.label })
         assertTrue(h.state.isLoading)
 
+        // Thumbnails keep arriving meanwhile, and each batch draws the rows again.
+        h.thumbMap.value = mapOf(ThumbnailUseCase.keyOf(h.alfa.id, RemotePath.of("/srv/www/a.jpg")) to "/cache/a.webp")
+        h.scope.advanceUntilIdle()
+        assertEquals("beta:/srv []", h.state.place())
+
         answer.complete(Unit)
         h.scope.advanceUntilIdle()
         assertEquals("beta:/srv [a.txt, b.txt]", h.state.place())

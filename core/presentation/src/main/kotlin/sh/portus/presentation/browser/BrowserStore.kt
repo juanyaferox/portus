@@ -646,7 +646,6 @@ class BrowserStore(
         }
         loadJob = scope.launch {
             val res = browseRemote.listDirectory(hostId, path)
-            if (coroutineContext[Job] !== loadJob) return@launch
             when (res) {
                 is DomainResult.Success -> {
                     rawNodes = res.value.nodes
