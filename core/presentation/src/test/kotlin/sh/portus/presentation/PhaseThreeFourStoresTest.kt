@@ -45,6 +45,7 @@ import sh.portus.domain.port.inbound.SaveHostRequest
 import sh.portus.domain.port.outbound.AlwaysOnlineNetworkMonitor
 import sh.portus.domain.port.outbound.DispatcherProvider
 import sh.portus.domain.service.BrowseRemoteService
+import sh.portus.domain.service.EditRemoteTextService
 import sh.portus.domain.service.ManageHostsService
 import sh.portus.domain.service.ManagePreferencesService
 import sh.portus.domain.service.ManageSessionsService
@@ -136,6 +137,7 @@ class PhaseThreeFourStoresTest {
         val computing = ArrayDeque<Runnable>()
         val viewer = ViewerStore(
             PreviewRemoteFileService(coordinator),
+            EditRemoteTextService(coordinator),
             transfers,
             object : DispatcherProvider {
                 override val io = dispatcher

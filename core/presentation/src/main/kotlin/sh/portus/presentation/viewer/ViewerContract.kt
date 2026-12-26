@@ -48,6 +48,11 @@ sealed interface ViewerContentUi {
         val matches: List<TextMatchUi> = emptyList(),
         val currentMatch: Int = -1,
         val error: UiMessage? = null,
+        /** The whole file is here, and would be written the way it is. */
+        val canEdit: Boolean = false,
+        /** «Editar» was tapped, and the server is being asked whether it takes changes. */
+        val isOpeningEditor: Boolean = false,
+        val editor: TextEditorUi? = null,
     ) : ViewerContentUi {
         /** A tail slice starts mid-file, so numbering from 1 would be false. */
         val canShowLineNumbers: Boolean get() = window != ViewerWindow.TAIL
@@ -85,6 +90,25 @@ sealed interface ViewerContentUi {
     }
 }
 
+/** A text being edited. The draft lives here and not in what the screen saves of its own: a whole file does not fit there. */
+data class TextEditorUi(
+    val original: String,
+    val draft: String = original,
+    val cursor: Int = 0,
+    val isSaving: Boolean = false,
+    val saveError: UiMessage? = null,
+    val prompt: EditorPromptUi? = null,
+) {
+    val hasChanges: Boolean get() = draft != original
+}
+
+sealed interface EditorPromptUi {
+    data object UnsavedChanges : EditorPromptUi
+
+    /** Someone else changed the file since it was opened; this is what the server has now. */
+    data class RemoteConflict(val sizeLabel: String, val modifiedAtEpochMillis: Long) : EditorPromptUi
+}
+
 enum class MediaKind {
     IMAGE,
     PDF,
@@ -114,6 +138,16 @@ sealed interface ViewerIntent {
     data class SwitchWindow(val window: ViewerWindow) : ViewerIntent
     data object Reload : ViewerIntent
 
+    /** [fromLine]: the first line on screen, where the cursor goes. */
+    data class Edit(val fromLine: Int) : ViewerIntent
+    data class UpdateDraft(val text: String, val cursor: Int) : ViewerIntent
+
+    /** [replace]: also if someone else changed the file (the answer to [EditorPromptUi.RemoteConflict]). */
+    data class SaveDraft(val replace: Boolean = false) : ViewerIntent
+    data object DiscardDraft : ViewerIntent
+    data object LeaveEditor : ViewerIntent
+    data object KeepEditing : ViewerIntent
+
     data object OpenExternally : ViewerIntent
     data object Download : ViewerIntent
     data object Share : ViewerIntent
@@ -127,5 +161,6 @@ sealed interface ViewerEffect {
     /** [done] is told once the clipboard takes the text. */
     data class CopyToClipboard(val label: String, val text: String, val done: UiMessage) : ViewerEffect
     data class ScrollToLine(val line: Int, val column: Int = 0) : ViewerEffect
+    data class FileSaved(val fileName: String) : ViewerEffect
     data class ShowMessage(val message: UiMessage) : ViewerEffect
 }

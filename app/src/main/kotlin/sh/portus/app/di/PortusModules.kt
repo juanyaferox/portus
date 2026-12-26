@@ -20,6 +20,7 @@ import sh.portus.adapter.network.android.AndroidNetworkMonitor
 import sh.portus.adapter.prefs.datastore.PortusDataStoreFactory
 import sh.portus.adapter.sftp.jsch.JschSftpEngine
 import sh.portus.domain.port.inbound.BrowseRemoteUseCase
+import sh.portus.domain.port.inbound.EditRemoteTextUseCase
 import sh.portus.domain.port.inbound.ManageHostsUseCase
 import sh.portus.domain.port.inbound.ManagePreferencesUseCase
 import sh.portus.domain.port.inbound.ManageSessionsUseCase
@@ -45,6 +46,7 @@ import sh.portus.domain.port.outbound.TransferBackgroundBridge
 import sh.portus.domain.model.SftpError
 import sh.portus.presentation.common.failureSentence
 import sh.portus.domain.service.BrowseRemoteService
+import sh.portus.domain.service.EditRemoteTextService
 import sh.portus.domain.service.ManageHostsService
 import sh.portus.domain.service.ManagePreferencesService
 import sh.portus.domain.service.ManageSessionsService
@@ -177,6 +179,7 @@ val domainModule: Module = module {
         }
     }
     single<PreviewRemoteFileUseCase> { PreviewRemoteFileService(get()) }
+    single<EditRemoteTextUseCase> { EditRemoteTextService(get()) }
     single<ThumbnailUseCase> {
         ThumbnailService(
             coordinator = get(),
@@ -229,9 +232,10 @@ val uiComposeModule: Module = module {
     }
     single<ViewerStoreFactory> {
         val preview: PreviewRemoteFileUseCase = get()
+        val editText: EditRemoteTextUseCase = get()
         val transfers: TransferRemoteFileUseCase = get()
         val dispatchers: DispatcherProvider = get()
-        ViewerStoreFactory { scope -> ViewerStore(preview, transfers, dispatchers, scope) }
+        ViewerStoreFactory { scope -> ViewerStore(preview, editText, transfers, dispatchers, scope) }
     }
     single<LockStoreFactory> {
         val managePrefs: ManagePreferencesUseCase = get()
