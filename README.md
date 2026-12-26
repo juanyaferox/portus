@@ -74,6 +74,10 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * Los archivos y subcarpetas sin permiso de lectura se dejan fuera. La fila terminada y la notificación dicen cuántos se omitieron. Los enlaces a carpetas no se siguen (un enlace a `/` metería medio servidor en el `.zip`); los enlaces a archivos se guardan con el contenido del archivo.
 * **Instalar APK:** abrir un `.apk` lo pasa al instalador del sistema. La primera vez Android pide permitir «Instalar apps desconocidas» desde Portus.
 * **Subidas desde el selector del sistema (SAF)** con «Subir» en la barra «+» del explorador, y **desde otras apps** con «Compartir → Subir con Portus» (uno o varios archivos). Si el nombre ya existe se puede **reemplazar, mantener ambos** (`nombre (1).ext`) u **omitir**.
+  * Lo compartido espera a que elijas la carpeta destino, aunque Android cierre la app mientras tanto. Si llega otro archivo antes de subirlo, se juntan. Si cancelas la pregunta de los nombres repetidos, sigue esperando.
+  * Un **texto o enlace** compartido se sube como `.txt`, con el nombre de su asunto o de sus primeras palabras.
+  * Puedes salir de Portus con una subida a medias: lo elegido con el selector se sigue pudiendo leer hasta que termina, y también al reintentar.
+  * Si el móvil no deja leer algún archivo, un aviso dice cuántos. Portus solo lee lo que le ofrecen otras apps: nadie puede colar en un «Compartir» sus archivos internos.
 * **Subir carpeta** (en «Más» de la barra «+»): se elige una carpeta del móvil y se sube entera, con sus subcarpetas, aunque estén vacías.
   * Si en el servidor ya hay una con ese nombre, se sube al lado como `carpeta (1)`; nunca se mezcla con la existente.
   * Viaja como **una sola transferencia** (una fila en la cola y una sola notificación): empieza a subir mientras recorre la carpeta del móvil, crea cada subcarpeta al paso y abre cada archivo solo cuando le toca subir. Si se corta o falla algún archivo, reintentar solo envía lo que falta.

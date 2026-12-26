@@ -442,6 +442,154 @@ class PhaseThreeFourStoresTest {
         }
     }
 
+    private fun Harness.share(vararg names: String) {
+        names.forEach { sources.add("content://shared/$it", it, ByteArray(10), isShared = true) }
+        transfersStore.dispatch(TransfersIntent.StageSharedFiles(names.map { "content://shared/$it" }))
+        scope.advanceUntilIdle()
+    }
+
+    private fun Harness.waiting() = transfersStore.state.value.pendingShare?.fileNames
+
+    @Test
+    fun `a second share joins the one still waiting for its folder`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.share("1.jpg", "2.jpg")
+            h.share("2.jpg", "3.jpg")
+            assertEquals(listOf("1.jpg", "2.jpg", "3.jpg"), h.waiting())
+            assertEquals("30 B", h.transfersStore.state.value.pendingShare?.totalSizeLabel)
+
+            // One more arrives while those are being placed: it stays for the next folder.
+            h.transfersStore.dispatch(TransfersIntent.UploadStagedHere(hostId, "/srv"))
+            h.share("4.jpg")
+            assertEquals(listOf("4.jpg"), h.waiting())
+            assertTrue((1..3).all { h.fs.contents.containsKey(RemotePath.of("/srv/$it.jpg")) })
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a shared text waits next to the shared files and goes up as a txt`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.share("1.jpg")
+            h.transfersStore.dispatch(TransfersIntent.StageSharedText("Compra", "leche, pan"))
+            h.scope.advanceUntilIdle()
+            assertEquals(listOf("1.jpg", "Compra.txt"), h.waiting())
+            assertEquals(UiMessage.SharedFilesReady(1), h.transferMessages().last())
+
+            h.transfersStore.dispatch(TransfersIntent.UploadStagedHere(hostId, "/srv"))
+            h.scope.advanceUntilIdle()
+            assertArrayEquals("leche, pan".toByteArray(), h.fs.contents[RemotePath.of("/srv/Compra.txt")])
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `tapping upload twice places a share only once`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.share("1.jpg")
+            repeat(2) { h.transfersStore.dispatch(TransfersIntent.UploadStagedHere(hostId, "/srv")) }
+            h.scope.advanceUntilIdle()
+            assertEquals(1, h.transfersStore.state.value.items.size)
+            assertNull(h.waiting())
+
+            // The next share is placed as usual.
+            h.share("2.jpg")
+            h.transfersStore.dispatch(TransfersIntent.UploadStagedHere(hostId, "/srv"))
+            h.scope.advanceUntilIdle()
+            assertEquals(2, h.transfersStore.state.value.items.size)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a share whose conflicts are dismissed, or whose folder does not answer, goes on waiting`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.share("nginx.conf")
+            h.transfersStore.dispatch(TransfersIntent.UploadStagedHere(hostId, "/srv/no-existe"))
+            h.scope.advanceUntilIdle()
+            assertEquals(listOf("nginx.conf"), h.waiting())
+
+            h.transfersStore.dispatch(TransfersIntent.UploadStagedHere(hostId, "/srv"))
+            h.scope.advanceUntilIdle()
+            assertNotNull(h.transfersStore.state.value.uploadConflict)
+            h.transfersStore.dispatch(TransfersIntent.DismissConflicts)
+            assertNull(h.transfersStore.state.value.uploadConflict)
+            assertEquals(listOf("nginx.conf"), h.waiting())
+
+            h.transfersStore.dispatch(TransfersIntent.UploadStagedHere(hostId, "/srv/conf.d"))
+            h.scope.advanceUntilIdle()
+            assertNull(h.waiting())
+            assertTrue(h.fs.contents.containsKey(RemotePath.of("/srv/conf.d/nginx.conf")))
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `two uploads with names already taken are asked about one after the other`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.sources.add("content://picked/1", "nginx.conf", "nuevo".toByteArray())
+            h.sources.add("content://picked/2", "photo.png", "foto".toByteArray())
+            h.transfersStore.dispatch(TransfersIntent.UploadFiles(hostId, "/srv", listOf("content://picked/1")))
+            h.transfersStore.dispatch(TransfersIntent.UploadFiles(hostId, "/srv", listOf("content://picked/2")))
+            h.scope.advanceUntilIdle()
+
+            assertEquals(listOf("nginx.conf"), h.transfersStore.state.value.uploadConflict?.conflictingNames)
+            h.transfersStore.dispatch(TransfersIntent.ResolveConflicts(ConflictChoice.REPLACE))
+            assertEquals(listOf("photo.png"), h.transfersStore.state.value.uploadConflict?.conflictingNames)
+            h.transfersStore.dispatch(TransfersIntent.ResolveConflicts(ConflictChoice.KEEP_BOTH))
+            h.scope.advanceUntilIdle()
+
+            assertNull(h.transfersStore.state.value.uploadConflict)
+            assertArrayEquals("nuevo".toByteArray(), h.fs.contents[RemotePath.of("/srv/nginx.conf")])
+            assertArrayEquals("foto".toByteArray(), h.fs.contents[RemotePath.of("/srv/photo (1).png")])
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `picked or shared files that can not be read are counted out loud, never dropped in silence`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.sources.add("content://a/1", "1.jpg", ByteArray(10))
+            h.sources.add("content://a/2", "2.jpg", ByteArray(10))
+
+            h.transfersStore.dispatch(TransfersIntent.UploadFiles(hostId, "/srv", listOf("content://a/1", "content://gone/3", "content://gone/4")))
+            h.scope.advanceUntilIdle()
+            assertEquals(UiMessage.FilesUnreadable(2), h.transferMessages().first())
+            assertEquals(10, h.fs.contents[RemotePath.of("/srv/1.jpg")]?.size, "the others go up")
+
+            h.transferEffects.clear()
+            h.transfersStore.dispatch(TransfersIntent.UploadFiles(hostId, "/srv", listOf("content://gone/3")))
+            h.scope.advanceUntilIdle()
+            assertEquals(listOf<UiMessage>(UiMessage.FilesUnreadable(1)), h.transferMessages())
+
+            // One of these can not be read and two more were refused at the door.
+            h.transferEffects.clear()
+            h.transfersStore.dispatch(TransfersIntent.StageSharedFiles(listOf("content://a/2", "content://gone/3"), refused = 2))
+            h.scope.advanceUntilIdle()
+            assertEquals(listOf<UiMessage>(UiMessage.FilesUnreadable(3)), h.transferMessages())
+            assertEquals(listOf("2.jpg"), h.transfersStore.state.value.pendingShare?.fileNames)
+        } finally {
+            h.close()
+        }
+    }
+
     @Test
     fun `queue items can be paused and resumed, and closing a busy tab asks first`() = runTest {
         val h = Harness(this)

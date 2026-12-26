@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 
 /** The system pickers behind the «+» bar's «Subir» and «Subir carpeta». */
@@ -30,8 +31,9 @@ internal fun rememberUploadPickers(
     val leaving by rememberUpdatedState(beforeLeaving)
     val filesPicked by rememberUpdatedState(onFiles)
     val folderPicked by rememberUpdatedState(onFolder)
-    // One picker is up at a time: the server and folder it was opened for.
-    var target by remember { mutableStateOf<Pair<String, String>?>(null) }
+    // One picker is up at a time: the server and folder it was opened for, even if Android
+    // recreates the app behind it.
+    var target by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
 
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         val (host, folder) = target ?: return@rememberLauncherForActivityResult

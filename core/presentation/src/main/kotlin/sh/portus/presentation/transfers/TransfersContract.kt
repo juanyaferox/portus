@@ -118,8 +118,14 @@ sealed interface TransfersIntent {
     /** «Subir carpeta»: the phone folder [folderRef] (a SAF tree), whole, into [destinationPath]. */
     data class UploadFolder(val hostId: String, val destinationPath: String, val folderRef: String) : TransfersIntent
 
-    /** Files shared from another app: kept until the user chooses where to upload them. */
-    data class StageSharedFiles(val refs: List<String>) : TransfersIntent
+    /**
+     * Files shared from another app: kept until the user chooses where to upload them. [refused]:
+     * how many more came that Portus must not read.
+     */
+    data class StageSharedFiles(val refs: List<String>, val refused: Int = 0) : TransfersIntent
+
+    /** A text or link shared from another app: it waits like a file, and is uploaded as a `.txt`. */
+    data class StageSharedText(val subject: String?, val text: String) : TransfersIntent
     data class UploadStagedHere(val hostId: String, val destinationPath: String) : TransfersIntent
     data object DiscardStagedFiles : TransfersIntent
 

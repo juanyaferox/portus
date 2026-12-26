@@ -13,6 +13,7 @@ import sh.portus.domain.model.ConflictPolicy
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.FolderFiles
 import sh.portus.domain.model.HostId
+import sh.portus.domain.model.LocalSourceInfo
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.RetryReason
 import sh.portus.domain.model.TransferId
@@ -52,7 +53,17 @@ class TransfersStore(
     private val _effects = MutableSharedFlow<TransfersEffect>(extraBufferCapacity = 16)
     val effects: SharedFlow<TransfersEffect> = _effects.asSharedFlow()
 
-    private var pendingPlan: UploadPlan? = null
+    /** What other apps shared and has not been placed in a folder yet. */
+    private var staged: List<LocalSourceInfo> = emptyList()
+
+    /** From the tap that places [staged] until it is queued or taken back: another tap adds nothing. */
+    private var placingShare = false
+
+    /** [sharedRefs]: what it takes from [staged], if it comes from a share. */
+    private class PlannedBatch(val plan: UploadPlan, val sharedRefs: List<String>)
+
+    /** Uploads waiting to know what to do with the names already taken: asked about one by one. */
+    private val conflicted = ArrayDeque<PlannedBatch>()
 
     /** Uploads are told once, when they are up (or failed): never when they are queued. */
     private val batches = TransferBatches(transfers.tasks, scope)
@@ -85,41 +96,70 @@ class TransfersStore(
 
             is TransfersIntent.UploadFiles -> planAndUpload(intent.hostId, intent.destinationPath, intent.refs)
             is TransfersIntent.UploadFolder -> uploadFolder(intent.hostId, intent.destinationPath, intent.folderRef)
-            is TransfersIntent.StageSharedFiles -> stageSharedFiles(intent.refs)
-            is TransfersIntent.UploadStagedHere -> {
-                val pending = _state.value.pendingShare ?: return
-                planAndUpload(intent.hostId, intent.destinationPath, pending.refs, fromShare = true)
-            }
-            TransfersIntent.DiscardStagedFiles -> _state.update { it.copy(pendingShare = null) }
+            is TransfersIntent.StageSharedFiles -> stageSharedFiles(intent.refs, intent.refused)
+            is TransfersIntent.StageSharedText -> stageSharedText(intent.subject, intent.text)
+            is TransfersIntent.UploadStagedHere -> uploadStaged(intent.hostId, intent.destinationPath)
+            TransfersIntent.DiscardStagedFiles -> showStaged(emptyList())
 
             is TransfersIntent.ResolveConflicts -> resolveConflicts(intent.choice)
-            TransfersIntent.DismissConflicts -> {
-                pendingPlan = null
-                _state.update { it.copy(uploadConflict = null) }
+            TransfersIntent.DismissConflicts -> dismissConflicts()
+        }
+    }
+
+    private fun stageSharedFiles(refs: List<String>, refused: Int) {
+        scope.launch {
+            val sources = transfers.describeLocalSources(refs)
+            val unreadable = refs.size - sources.size + refused
+            if (unreadable > 0) emit(UiMessage.FilesUnreadable(unreadable))
+            if (sources.isEmpty()) {
+                if (unreadable == 0) emit(UiMessage.NothingSelectedToUpload)
+                return@launch
+            }
+            joinStaged(sources)
+            // The banner counts them too: what could not be read is the news.
+            if (unreadable == 0) emit(UiMessage.SharedFilesReady(sources.size))
+        }
+    }
+
+    private fun stageSharedText(subject: String?, text: String) {
+        scope.launch {
+            when (val saved = transfers.saveSharedText(subject, text)) {
+                is DomainResult.Failure -> emit(saved.error.toUiMessage())
+                is DomainResult.Success -> {
+                    joinStaged(listOf(saved.value))
+                    emit(UiMessage.SharedFilesReady(1))
+                }
             }
         }
     }
 
-    private fun stageSharedFiles(refs: List<String>) {
-        if (refs.isEmpty()) return
-        scope.launch {
-            val sources = transfers.describeLocalSources(refs)
-            if (sources.isEmpty()) {
-                emit(UiMessage.NothingSelectedToUpload)
-                return@launch
-            }
-            val total = sources.sumOf { it.sizeBytes.coerceAtLeast(0L) }
-            _state.update {
-                it.copy(
-                    pendingShare = PendingShareUi(
-                        refs = sources.map { s -> s.ref },
-                        fileNames = sources.map { s -> s.displayName },
-                        totalSizeLabel = ByteSizeFormatter.format(total),
-                    ),
-                )
-            }
-            emit(UiMessage.SharedFilesReady(sources.size))
+    /** A share may come before the last one has been placed: they wait together. */
+    private fun joinStaged(sources: List<LocalSourceInfo>) = showStaged((staged + sources).distinctBy { it.ref })
+
+    private fun showStaged(sources: List<LocalSourceInfo>) {
+        staged = sources
+        val pending = if (sources.isEmpty()) {
+            null
+        } else {
+            PendingShareUi(
+                refs = sources.map { it.ref },
+                fileNames = sources.map { it.displayName },
+                totalSizeLabel = ByteSizeFormatter.format(sources.sumOf { it.sizeBytes.coerceAtLeast(0L) }),
+            )
         }
+        _state.update { it.copy(pendingShare = pending) }
+    }
+
+    private fun uploadStaged(hostId: String, destinationPath: String) {
+        if (staged.isEmpty() || placingShare) return
+        placingShare = true
+        planAndUpload(hostId, destinationPath, staged.map { it.ref }, fromShare = true)
+    }
+
+    /** [placed]: what was queued. Whatever is not goes on waiting for a folder. */
+    private fun endPlacingShare(placed: List<String>) {
+        placingShare = false
+        showStaged(staged.filterNot { it.ref in placed })
     }
 
     /** Walking a big folder takes a moment: it shows as preparing, like a share being planned. */
@@ -148,43 +188,62 @@ class TransfersStore(
             val planned = transfers.planUpload(HostId(hostId), RemotePath.of(destinationPath), refs)
             _state.update { it.copy(isPlanningUpload = false) }
             when (planned) {
-                is DomainResult.Failure -> emit(planned.error.toUiMessage())
+                is DomainResult.Failure -> {
+                    if (fromShare) endPlacingShare(placed = emptyList())
+                    emit(planned.error.toUiMessage())
+                }
                 is DomainResult.Success -> {
-                    if (fromShare) _state.update { it.copy(pendingShare = null) }
                     val plan = planned.value
+                    if (plan.unreadable > 0) emit(UiMessage.FilesUnreadable(plan.unreadable))
+                    val upload = PlannedBatch(plan, sharedRefs = if (fromShare) refs else emptyList())
                     if (plan.hasConflicts) {
-                        pendingPlan = plan
-                        _state.update {
-                            it.copy(
-                                uploadConflict = UploadConflictUi(
-                                    destinationPath = plan.destinationDir.value,
-                                    conflictingNames = plan.conflicts.map { c -> c.remoteName },
-                                    totalCount = plan.items.size,
-                                    directoryConflicts = plan.conflicts.count { c -> c.conflictsWithDirectory },
-                                ),
-                            )
-                        }
+                        conflicted += upload
+                        askAboutConflicts()
                     } else {
-                        enqueue(plan, ConflictPolicy.KEEP_BOTH)
+                        enqueue(upload, ConflictPolicy.KEEP_BOTH)
                     }
                 }
             }
         }
     }
 
+    private fun askAboutConflicts() {
+        val asked = conflicted.firstOrNull()?.plan
+        _state.update {
+            it.copy(
+                uploadConflict = asked?.let { plan ->
+                    UploadConflictUi(
+                        destinationPath = plan.destinationDir.value,
+                        conflictingNames = plan.conflicts.map { c -> c.remoteName },
+                        totalCount = plan.items.size,
+                        directoryConflicts = plan.conflicts.count { c -> c.conflictsWithDirectory },
+                    )
+                },
+            )
+        }
+    }
+
     private fun resolveConflicts(choice: ConflictChoice) {
-        val plan = pendingPlan ?: return
-        pendingPlan = null
-        _state.update { it.copy(uploadConflict = null) }
+        val upload = conflicted.removeFirstOrNull() ?: return
+        askAboutConflicts()
         val policy = when (choice) {
             ConflictChoice.REPLACE -> ConflictPolicy.OVERWRITE
             ConflictChoice.KEEP_BOTH -> ConflictPolicy.KEEP_BOTH
             ConflictChoice.SKIP -> ConflictPolicy.SKIP
         }
-        scope.launch { enqueue(plan, policy) }
+        scope.launch { enqueue(upload, policy) }
     }
 
-    private suspend fun enqueue(plan: UploadPlan, policy: ConflictPolicy) {
+    private fun dismissConflicts() {
+        val upload = conflicted.removeFirstOrNull() ?: return
+        askAboutConflicts()
+        if (upload.sharedRefs.isNotEmpty()) endPlacingShare(placed = emptyList())
+    }
+
+    private suspend fun enqueue(upload: PlannedBatch, policy: ConflictPolicy) {
+        val plan = upload.plan
+        if (upload.sharedRefs.isNotEmpty()) endPlacingShare(placed = upload.sharedRefs)
+        if (plan.items.isEmpty()) return
         when (val res = transfers.enqueueUploads(plan, policy)) {
             is DomainResult.Failure -> emit(res.error.toUiMessage())
             is DomainResult.Success -> {

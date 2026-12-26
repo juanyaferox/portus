@@ -28,6 +28,13 @@ class TransferNoticeTextTest {
     }
 
     @Test
+    fun filesThePhoneDoesNotLetReadAreCounted() {
+        assertEquals("No se pudo leer 1 archivo del móvil", UiMessage.FilesUnreadable(1).toSpanishText())
+        assertEquals("No se pudieron leer 3 archivos del móvil", UiMessage.FilesUnreadable(3).toSpanishText())
+        assertEquals(ToastTone.WARNING, UiMessage.FilesUnreadable(3).toastTone())
+    }
+
+    @Test
     fun aPhoneFolderIsToldAsTheFolder() {
         assertEquals("Carpeta «vacaciones» subida a /srv/fotos: 12 archivos", up(12, name = "vacaciones", folder = true).toSpanishText())
         assertEquals("Carpeta «vacaciones» subida a /srv/fotos: 1 archivo", up(1, name = "vacaciones", folder = true).toSpanishText())
