@@ -132,6 +132,8 @@ fun BrowserScreen(
     onTransfersIntent: (TransfersIntent) -> Unit,
     onGoToHosts: () -> Unit,
     modifier: Modifier = Modifier,
+    /** The file open in the viewer on top: the listing keeps it in view, to come back to it. */
+    viewedPath: String? = null,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
@@ -206,7 +208,7 @@ fun BrowserScreen(
         }
 
         if (state.canBrowse) {
-            BrowserFolderBody(state = state, onIntent = onIntent)
+            BrowserFolderBody(state = state, viewedPath = viewedPath, onIntent = onIntent)
         } else {
             // No connection: nothing of the folder seen before, only what happened and the way back.
             SessionOfflineState(
@@ -247,7 +249,7 @@ fun BrowserScreen(
 /** The open folder: the list or grid (what is on the clipboard waits behind the «+» bar's «Pegar»). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ColumnScope.BrowserFolderBody(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
+private fun ColumnScope.BrowserFolderBody(state: BrowserState, viewedPath: String?, onIntent: (BrowserIntent) -> Unit) {
     val colors = PortusThemeTokens.colors
     // File list (columns == 1) or grid (columns >= 2), with pinch-to-zoom between modes
     Box(
@@ -279,8 +281,8 @@ private fun ColumnScope.BrowserFolderBody(state: BrowserState, onIntent: (Browse
                         }
                     }
                     shown.items.isEmpty() -> EmptyFolder(state = shown, onIntent = onIntent)
-                    shown.gridColumns <= 1 -> InstrumentFileList(state = shown, onIntent = onIntent)
-                    else -> FileGrid(state = shown, onIntent = onIntent)
+                    shown.gridColumns <= 1 -> InstrumentFileList(state = shown, viewedPath = viewedPath, onIntent = onIntent)
+                    else -> FileGrid(state = shown, viewedPath = viewedPath, onIntent = onIntent)
                 }
             }
         }
@@ -809,9 +811,13 @@ private fun sortControlParts(sort: SortLabel): Pair<String, Boolean> = when (sor
 }
 
 @Composable
-private fun InstrumentFileList(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
+private fun InstrumentFileList(state: BrowserState, viewedPath: String?, onIntent: (BrowserIntent) -> Unit) {
     val tileDensity = state.density.toTileDensity()
     val listState = rememberLazyListState()
+    LaunchedEffect(viewedPath) {
+        val index = state.items.indexOfFirst { it.path == viewedPath }
+        if (index >= 0 && listState.layoutInfo.visibleItemsInfo.none { it.index == index }) listState.scrollToItem(index)
+    }
     // One width for every row, so names line up: room for the longest number or type.
     val gutterWidth = rememberRowGutterWidth(itemCount = state.items.size, numbered = state.showItemIndex)
     LazyColumn(
@@ -849,10 +855,14 @@ private fun InstrumentFileList(state: BrowserState, onIntent: (BrowserIntent) ->
 }
 
 @Composable
-private fun FileGrid(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
+private fun FileGrid(state: BrowserState, viewedPath: String?, onIntent: (BrowserIntent) -> Unit) {
     val gap = if (state.gridColumns <= 3) 8.dp else 6.dp
     val tileDensity = state.density.toTileDensity()
     val gridState = rememberLazyGridState()
+    LaunchedEffect(viewedPath) {
+        val index = state.items.indexOfFirst { it.path == viewedPath }
+        if (index >= 0 && gridState.layoutInfo.visibleItemsInfo.none { it.index == index }) gridState.scrollToItem(index)
+    }
     LazyVerticalGrid(
         state = gridState,
         columns = GridCells.Fixed(state.gridColumns),
