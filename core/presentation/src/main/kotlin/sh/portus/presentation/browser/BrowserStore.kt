@@ -369,7 +369,7 @@ class BrowserStore(
                 _state.update {
                     it.copy(
                         inspector = null,
-                        dialog = BrowserDialogUi.Rename(item.path.value, item.name, item.name),
+                        dialog = BrowserDialogUi.Rename(item.path.value, item.name, item.name, isDirectory = item.isNavigableDirectory),
                     )
                 }
             }
@@ -579,6 +579,8 @@ class BrowserStore(
     private fun navigateTo(path: RemotePath, pushHistory: Boolean, popHistory: Boolean = false) {
         if (!_state.value.canBrowse) return
         val hostId = _state.value.activeHostId ?: return
+        // Tapped again while it opens: it is on its way, and starting over would only take longer.
+        if (_state.value.openingPath == path.value) return
         val cameFrom = RemotePath.of(_state.value.currentPath).takeIf { pushHistory && folderOpened }
         val hadSelection = _state.value.selectionMode || _state.value.selectedPaths.isNotEmpty()
         _state.update {
@@ -702,7 +704,6 @@ class BrowserStore(
                 isLoading = mode == LoadMode.OPEN,
                 isRefreshing = mode == LoadMode.PULL_REFRESH,
                 openingPath = path.value.takeIf { mode == LoadMode.OPEN },
-                errorMessage = null,
             )
         }
         loadJob = scope.launch {
@@ -760,7 +761,8 @@ class BrowserStore(
                             isLoading = false,
                             isRefreshing = false,
                             openingPath = null,
-                            errorMessage = msg,
+                            // Of the folder on screen: another one that did not open leaves it as it was.
+                            errorMessage = if (folderOpened && path.value != it.currentPath) it.errorMessage else msg,
                         )
                     }
                     _effects.emit(BrowserEffect.ShowMessage(msg))

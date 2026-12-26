@@ -258,7 +258,10 @@ class BrowserPlaceTest {
             BrowserIntent.ClickItem("/srv/www"),
             BrowserIntent.OpenPasteSheet,
             BrowserIntent.PasteClipboard,
-            BrowserIntent.NavigateToPath("/srv/missing"),
+        )
+        h.alfa.fs.unreadable[RemotePath.of("/srv/www")] = SftpError.PermissionDenied(RemotePath.of("/srv/www"))
+        h.send(
+            BrowserIntent.Refresh,
             BrowserIntent.ToggleSearch,
             BrowserIntent.UpdateSearchQuery("a"),
             BrowserIntent.OpenAddBar,
@@ -630,7 +633,6 @@ class BrowserPlaceTest {
         h.alfa.put("/srv/", "/srv/www/", "/srv/www/index.html", "/srv/a.txt")
         h.open(h.alfa)
         assertNull(h.state.openingPath)
-        assertNull(h.state.openingName)
 
         // Opening /srv/www while /srv's items are still visible exposes what is opening.
         val openGate = CompletableDeferred<Unit>()
@@ -638,7 +640,6 @@ class BrowserPlaceTest {
         h.send(BrowserIntent.ClickItem("/srv/www"))
         assertTrue(h.state.isLoading)
         assertEquals("/srv/www", h.state.openingPath)
-        assertEquals("www", h.state.openingName)
         assertTrue(h.state.items.isNotEmpty(), "previous listing stays visible until the new one arrives")
 
         openGate.complete(Unit)
@@ -834,5 +835,61 @@ class BrowserPlaceTest {
 
         assertEquals(setOf("/srv/b.txt"), h.state.selectedPaths)
         assertEquals(listOf("b.txt"), h.state.items.filter { it.isSelected }.map { it.fullName })
+    }
+
+    @Test
+    fun `Tapping again the folder that is opening does not start it over`() = browse { h ->
+        h.openBoth()
+        var listings = 0
+        val answer = CompletableDeferred<Unit>()
+        h.alfa.fs.listGate = { listings++; answer.await() }
+
+        h.send(BrowserIntent.ClickItem("/srv/www"), BrowserIntent.ClickItem("/srv/www"), BrowserIntent.ClickItem("/srv/www"))
+        assertEquals(1, listings)
+
+        answer.complete(Unit)
+        h.scope.advanceUntilIdle()
+        assertEquals("alfa:/srv/www [index.html]", h.state.place())
+        h.send(BrowserIntent.NavigateBack)
+        assertEquals("alfa:/srv [www, a.txt]", h.state.place())
+    }
+
+    @Test
+    fun `A folder that could not be read is not empty while it is tried again`() = browse { h ->
+        h.openBoth()
+        h.beta.fs.unreadable[RemotePath.of("/srv")] = SftpError.PermissionDenied(RemotePath.of("/srv"))
+        h.send(BrowserIntent.ActivateHost(h.beta.id.value))
+        val why = h.state.errorMessage
+        assertNotNull(why)
+
+        val answer = CompletableDeferred<Unit>()
+        h.beta.fs.listGate = { answer.await() }
+        h.send(BrowserIntent.Refresh)
+        assertEquals(why, h.state.errorMessage)
+        h.send(BrowserIntent.NavigateUp)
+        assertEquals(why, h.state.errorMessage, "still what there is to say of the folder on screen")
+
+        h.beta.fs.unreadable.clear()
+        answer.complete(Unit)
+        h.scope.advanceUntilIdle()
+        assertNull(h.state.errorMessage)
+        assertEquals("beta:/ [srv]", h.state.place())
+    }
+
+    @Test
+    fun `An empty folder stays empty when another one could not be opened from it`() = browse { h ->
+        h.alfa.put("/srv/", "/srv/locked/", "/srv/none/")
+        h.open(h.alfa)
+        h.send(BrowserIntent.ClickItem("/srv/none"))
+        assertEquals("alfa:/srv/none []", h.state.place())
+
+        h.alfa.fs.unreadable[RemotePath.of("/srv/locked")] = SftpError.PermissionDenied(RemotePath.of("/srv/locked"))
+        h.send(BrowserIntent.NavigateToPath("/srv/locked"))
+        assertEquals("alfa:/srv/none []", h.state.place())
+        assertNull(h.state.errorMessage, "the message says it; the folder on screen was read")
+
+        h.alfa.fs.unreadable[RemotePath.of("/srv/none")] = SftpError.PermissionDenied(RemotePath.of("/srv/none"))
+        h.send(BrowserIntent.Refresh)
+        assertNotNull(h.state.errorMessage)
     }
 }

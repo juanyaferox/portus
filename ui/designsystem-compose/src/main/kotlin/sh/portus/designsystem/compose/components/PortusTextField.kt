@@ -93,11 +93,13 @@ fun PortusTextField(
     inputTransformation: InputTransformation? = null,
     trailing: (@Composable () -> Unit)? = null,
     focusRequester: FocusRequester? = null,
+    /** What is selected as the field opens: nothing, with the cursor at the end (a long path shows its last folder). */
+    initialSelection: TextRange = TextRange(value.length),
     scrollState: ScrollState = rememberScrollState(),
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
 ) {
     val colors = PortusThemeTokens.colors
-    val state = rememberEchoAwareState(value, onValueChange)
+    val state = rememberEchoAwareState(value, initialSelection, onValueChange)
     val focused by interactionSource.collectIsFocusedAsState()
     val signal = when {
         error != null -> colors.danger
@@ -212,16 +214,15 @@ private fun fieldTextStyle(text: FieldText): TextStyle = when (text) {
 }
 
 /**
- * A field state that starts at [value] (cursor at the end, so a long path shows its last folder)
- * and reports every edit through [onValueChange]. A [value] the caller passes back is an echo when
- * it is one of the edits sent and not yet seen; anything else (a reset, a filtered value) replaces
- * the text.
+ * A field state that starts at [value] with [initialSelection] and reports every edit through
+ * [onValueChange]. A [value] the caller passes back is an echo when it is one of the edits sent and
+ * not yet seen; anything else (a reset, a filtered value) replaces the text.
  */
 @Composable
-private fun rememberEchoAwareState(value: String, onValueChange: (String) -> Unit): TextFieldState {
+private fun rememberEchoAwareState(value: String, initialSelection: TextRange, onValueChange: (String) -> Unit): TextFieldState {
     // Not rememberTextFieldState: that one hands what is typed, passwords too, to Android with the
     // app's saved state. The caller holds [value], so nothing is lost.
-    val state = remember { TextFieldState(value, TextRange(value.length)) }
+    val state = remember { TextFieldState(value, initialSelection) }
     val unechoed = remember { ArrayDeque<String>() }
     val latestOnChange by rememberUpdatedState(onValueChange)
     LaunchedEffect(state) {
