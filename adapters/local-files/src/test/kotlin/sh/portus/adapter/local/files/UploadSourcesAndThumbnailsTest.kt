@@ -8,7 +8,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
-import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
@@ -36,6 +35,7 @@ import sh.portus.domain.model.TransferState
 import sh.portus.domain.model.TransferTask
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 
 @RunWith(RobolectricTestRunner::class)
@@ -44,21 +44,10 @@ class UploadSourcesAndThumbnailsTest {
     private val context: Context get() = ApplicationProvider.getApplicationContext()
 
     @Test
-    fun fileSourcesAreDescribedAndReadPositionallyForResumableUploads() = runTest {
+    fun seekableSourcesAreReadPositionallyForResumableUploads() {
         val payload = ByteArray(300_000) { (it % 251).toByte() }
-        val file = File(context.cacheDir, "upload-src.bin").apply { writeBytes(payload) }
-        val gateway = AndroidLocalSourceGateway(context)
-        val ref = Uri.fromFile(file).toString()
-
-        val described = gateway.describe(listOf(ref, Uri.fromFile(File(context.cacheDir, "missing.bin")).toString()))
-        assertEquals(1, described.size)
-        assertEquals("upload-src.bin", described.single().displayName)
-        assertEquals(payload.size.toLong(), described.single().sizeBytes)
-
-        val opened = gateway.open(ref)
-        assertTrue(opened is DomainResult.Success)
-        val source = (opened as DomainResult.Success).value
-        assertEquals(payload.size.toLong(), source.sizeBytes)
+        val channel = FileInputStream(File(context.cacheDir, "upload-src.bin").apply { writeBytes(payload) }).channel
+        val source = ChannelUploadSource(channel, payload.size.toLong(), closeable = channel)
         assertTrue(source.isSeekable)
 
         // Read the tail first, then the head: positional reads are order independent (resume support).

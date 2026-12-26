@@ -29,6 +29,7 @@ import sh.portus.domain.contract.FakeRemoteFileSystem
 import sh.portus.domain.contract.FakeSecretVault
 import sh.portus.domain.contract.FakeSftpEngine
 import sh.portus.domain.contract.FakeSftpSession
+import sh.portus.domain.contract.LocalSourceGatewayContractSuite
 import sh.portus.domain.contract.SequentialIdGenerator
 import sh.portus.domain.contract.TestDispatcherProvider
 import sh.portus.domain.model.ConcurrentTransfers
@@ -37,9 +38,11 @@ import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.LocalFileRef
+import sh.portus.domain.model.LocalSourceInfo
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.RetryReason
 import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.TransferId
 import sh.portus.domain.model.TransferOutcome
 import sh.portus.domain.model.TransferState
 import sh.portus.domain.model.TransferTask
@@ -778,6 +781,43 @@ class TransferEngineTest {
     }
 
     @Test
+    fun `the fake phone files keep the contract of the real ones`() = runTest {
+        val sources = FakeLocalSourceGateway().apply { add("content://photos/1", "1.jpg", bytes(10)) }
+        LocalSourceGatewayContractSuite.verifyAll(
+            sources,
+            picked = LocalSourceInfo("content://photos/1", "1.jpg", 10L),
+            goneRef = "content://photos/2",
+        )
+    }
+
+    private suspend fun Harness.upload(refs: List<String>): List<TransferId> {
+        val plan = (service.planUpload(hostId, RemotePath.of("/srv"), refs) as DomainResult.Success).value
+        return service.enqueueUploads(plan, ConflictPolicy.KEEP_BOTH).idsOrFail()
+    }
+
+    private fun Harness.addPhotos(count: Int, isShared: Boolean = false) = (1..count).map { n ->
+        "content://photos/$n".also { sources.add(it, "$n.jpg", bytes(50, n), isShared) }
+    }
+
+    @Test
+    fun `picked files open when their turn comes, and go up even if the app is left meanwhile`() = runTest {
+        val h = Harness(this, maxConcurrent = 2)
+        try {
+            h.connect()
+            h.upload(h.addPhotos(40))
+            assertEquals(0, h.sources.openCount, "nothing is opened while queuing")
+
+            h.sources.leaveApp()
+            h.scope.advanceUntilIdle()
+            assertEquals(40, h.service.tasks.value.count { it.state is TransferState.Completed })
+            assertTrue(h.sources.mostOpenAtOnce <= 2, "open at once: ${h.sources.mostOpenAtOnce}")
+            assertEquals(emptySet<String>(), h.sources.kept, "each one is let go once it is up")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
     fun `the bridge hears how the last transfer ended before it hears that none is left`() = runTest {
         val heard = mutableListOf<String>()
         val bridge = object : TransferBackgroundBridge by NoOpTransferBackgroundBridge {
@@ -804,6 +844,24 @@ class TransferEngineTest {
             h.scope.advanceUntilIdle()
 
             assertEquals(listOf("a.bin", "none left", "up.txt", "none left"), heard)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `shared files are opened at once, so they go up after the app is left, but never without a limit`() = runTest {
+        val h = Harness(this, maxConcurrent = 2)
+        try {
+            h.connect()
+            h.upload(h.addPhotos(300, isShared = true))
+            assertEquals(TransferRemoteFileService.MAX_OPEN_AHEAD, h.sources.openCount)
+
+            h.sources.leaveApp()
+            h.scope.advanceUntilIdle()
+            val states = h.service.tasks.value.map { it.state }
+            assertEquals(TransferRemoteFileService.MAX_OPEN_AHEAD, states.count { it is TransferState.Completed })
+            assertEquals(300 - TransferRemoteFileService.MAX_OPEN_AHEAD, states.count { it is TransferState.Failed }, "the rest is told, not lost")
         } finally {
             h.close()
         }
@@ -837,6 +895,53 @@ class TransferEngineTest {
             h.service.cancelTransfer(h.task("a.bin").id)
             h.scope.advanceUntilIdle()
             assertEquals(listOf("b.bin") to emptyList<String>(), active to paused)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a failed or cancelled upload can be retried after the app was left, until it is cleared`() = runTest {
+        val h = Harness(this, maxConcurrent = 1)
+        try {
+            h.connect()
+            val (one, two) = h.addPhotos(2)
+            val denied = SftpError.PermissionDenied(RemotePath.of("/srv/1.jpg"))
+            h.fs.transferFaults += FakeRemoteFileSystem.TransferFault(afterBytes = 0L, error = denied, killSession = false)
+            val ids = h.upload(listOf(one, two))
+            h.service.cancelTransfer(ids[1])
+            h.scope.advanceUntilIdle()
+            assertTrue(h.task("1.jpg").state is TransferState.Failed, "state=${h.task("1.jpg").state}")
+
+            h.sources.leaveApp()
+            h.service.retryTransfer(ids[0])
+            h.scope.advanceUntilIdle()
+            assertTrue(h.task("1.jpg").state is TransferState.Completed, "state=${h.task("1.jpg").state}")
+            assertEquals(setOf(two), h.sources.kept, "the cancelled one may still be retried")
+
+            h.service.clearFinished()
+            h.scope.advanceUntilIdle()
+            assertEquals(emptySet<String>(), h.sources.kept)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a file going up twice stays readable until both are done`() = runTest {
+        val h = Harness(this, maxConcurrent = 1)
+        try {
+            h.connect()
+            val refs = h.addPhotos(1)
+            val gate = Channel<Unit>(Channel.UNLIMITED)
+            h.fs.chunkGate = { _, _ -> gate.receive() }
+            h.upload(refs)
+            h.upload(refs)
+            h.sources.leaveApp()
+            repeat(10) { gate.send(Unit) }
+            h.scope.advanceUntilIdle()
+            assertEquals(2, h.service.tasks.value.count { it.state is TransferState.Completed })
+            assertEquals(emptySet<String>(), h.sources.kept)
         } finally {
             h.close()
         }
@@ -880,6 +985,23 @@ class TransferEngineTest {
             canceller.join()
 
             assertEquals(listOf("a.bin", "none left"), heard.toList())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a file gone before it could be queued fails in its row instead of vanishing`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val refs = h.addPhotos(2, isShared = true)
+            val plan = (h.service.planUpload(h.hostId, RemotePath.of("/srv"), refs) as DomainResult.Success).value
+            h.sources.remove(refs[1])
+            assertEquals(2, h.service.enqueueUploads(plan, ConflictPolicy.KEEP_BOTH).idsOrFail().size)
+            h.scope.advanceUntilIdle()
+            assertTrue(h.task("1.jpg").state is TransferState.Completed)
+            assertTrue(h.task("2.jpg").state is TransferState.Failed, "state=${h.task("2.jpg").state}")
         } finally {
             h.close()
         }

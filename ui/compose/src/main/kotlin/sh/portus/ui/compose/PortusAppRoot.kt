@@ -100,7 +100,7 @@ private const val CONNECTION_WATCH_MILLIS = 15_000L
 fun PortusAppRoot(
     platform: PlatformActions,
     deviceAuthenticator: DeviceAuthenticator?,
-    incomingShares: Flow<List<String>>,
+    incomingShares: Flow<TransfersIntent>,
     appVersion: String,
     onDarkThemeChanged: (Boolean) -> Unit = {},
     hostsViewModel: HostsViewModel = koinViewModel(),
@@ -228,9 +228,8 @@ fun PortusAppRoot(
     }
 
     LaunchedEffect(incomingShares) {
-        incomingShares.collect { refs ->
-            if (refs.isEmpty()) return@collect
-            transfersViewModel.dispatch(TransfersIntent.StageSharedFiles(refs))
+        incomingShares.collect { share ->
+            transfersViewModel.dispatch(share)
             viewerViewModel.dispatch(ViewerIntent.Close)
             goTo(if (latestBrowser.canBrowse) PortusTab.BROWSER else PortusTab.HOSTS)
         }

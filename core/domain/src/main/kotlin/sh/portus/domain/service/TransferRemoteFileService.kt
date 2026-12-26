@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -161,6 +162,9 @@ class TransferRemoteFileService(
     private val folderMemories = ConcurrentHashMap<TransferId, FolderUploadMemory>()
     private val bridgeLock = Any()
 
+    /** So that the access to a file is not let go while another upload of it is being queued. */
+    private val accessLock = Mutex()
+
     /** What a folder upload already put on the server, kept across retries so nothing goes up twice. */
     private class FolderUploadMemory(
         val doneFiles: ConcurrentHashMap<String, Long> = ConcurrentHashMap(),
@@ -253,6 +257,9 @@ class TransferRemoteFileService(
     override suspend fun describeLocalSources(refs: List<String>): List<LocalSourceInfo> =
         if (refs.isEmpty()) emptyList() else localSourceGateway.describe(refs)
 
+    override suspend fun saveSharedText(subject: String?, text: String): DomainResult<LocalSourceInfo, SftpError> =
+        localSourceGateway.saveText(sharedTextFileName(subject, text), text)
+
     override suspend fun planUpload(
         hostId: HostId,
         destinationDir: RemotePath,
@@ -260,9 +267,8 @@ class TransferRemoteFileService(
     ): DomainResult<UploadPlan, SftpError> {
         if (refs.isEmpty()) return DomainResult.err(SftpError.InvalidPath("(sin archivos)"))
         val sources = localSourceGateway.describe(refs)
-        if (sources.isEmpty()) {
-            return DomainResult.err(SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE))
-        }
+        val unreadable = refs.size - sources.size
+        if (sources.isEmpty()) return DomainResult.ok(UploadPlan(hostId, destinationDir, emptyList(), unreadable = unreadable))
 
         val listing = coordinator.withActiveSession(hostId) { session -> session.listDirectory(destinationDir) }
         val existing = when (listing) {
@@ -284,7 +290,7 @@ class TransferRemoteFileService(
             )
         }
         val freeBytes = coordinator.withConnectedSession(hostId) { DomainResult.ok(it.freeBytes(destinationDir)) }.getOrNull()
-        return DomainResult.ok(UploadPlan(hostId, destinationDir, items, freeBytes))
+        return DomainResult.ok(UploadPlan(hostId, destinationDir, items, freeBytes, unreadable))
     }
 
     override suspend fun uploadFolder(
@@ -312,7 +318,7 @@ class TransferRemoteFileService(
             folderFiles = FolderFiles(),
         )
         folderMemories[task.id] = FolderUploadMemory().apply { createdDirs.add(root) }
-        val id = enqueueTask(task)
+        val id = enqueueUpload(task, folderRef)
         return DomainResult.ok(FolderUpload(root, transfer = id))
     }
 
@@ -334,7 +340,6 @@ class TransferRemoteFileService(
         policy: ConflictPolicy,
     ): DomainResult<List<TransferId>, SftpError> {
         val enqueued = ArrayList<TransferId>(plan.items.size)
-        var lastError: SftpError? = null
         for (item in plan.items) {
             if (item.conflictsWithExisting && policy == ConflictPolicy.SKIP) continue
             val itemPolicy = when {
@@ -343,28 +348,36 @@ class TransferRemoteFileService(
                 // If a file with that name appears while uploading, never clobber it.
                 else -> ConflictPolicy.KEEP_BOTH
             }
-            val source = when (val opened = localSourceGateway.open(item.source.ref)) {
-                is DomainResult.Failure -> {
-                    lastError = opened.error
-                    continue
-                }
-                is DomainResult.Success -> opened.value
-            }
-            val sizeHint = if (source.sizeBytes >= 0L) source.sizeBytes else item.source.sizeBytes
-            enqueued += enqueueTask(
+            enqueued += enqueueUpload(
                 newTask(
                     hostId = plan.hostId,
                     remotePath = plan.destinationDir.resolve(item.remoteName),
                     purpose = TransferPurpose.UPLOAD,
-                    sizeHintBytes = sizeHint,
+                    sizeHintBytes = item.source.sizeBytes,
                     localSourceRef = item.source.ref,
                     conflictPolicy = itemPolicy,
                 ),
-                uploadSource = source,
+                item.source.ref,
             )
         }
-        val error = lastError
-        return if (enqueued.isEmpty() && error != null) DomainResult.err(error) else DomainResult.ok(enqueued)
+        return DomainResult.ok(enqueued)
+    }
+
+    /**
+     * Queues [task] so that its phone file or folder, [ref], can still be read when its turn comes,
+     * even if the app has been left by then: its access is kept or, when it can not be (a share), it
+     * is opened right now. What can not be opened is queued as well: it fails in its row, in sight.
+     */
+    private suspend fun enqueueUpload(task: TransferTask, ref: String): TransferId = accessLock.withLock {
+        val openNow = !localSourceGateway.keepAccess(ref) && !task.isFolderUpload && uploadSources.size < MAX_OPEN_AHEAD
+        val source = if (openNow) (localSourceGateway.open(ref) as? DomainResult.Success)?.value else null
+        enqueueTask(task, uploadSource = source)
+    }
+
+    /** Lets go of the phone files of [uploads] that no other needs: one that failed or was cancelled can be retried. */
+    private suspend fun releaseAccess(uploads: List<TransferTask>) = accessLock.withLock {
+        val needed = _tasks.value.filter { it.state !is TransferState.Completed }.mapNotNullTo(HashSet()) { it.localSourceRef }
+        uploads.mapNotNull { it.localSourceRef }.filterNot { it in needed }.forEach { localSourceGateway.releaseAccess(it) }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -433,18 +446,15 @@ class TransferRemoteFileService(
         _tasks.value.filter { it.hostId == hostId && it.isUnfinished }.forEach { cancelTransfer(it.id) }
     }
 
-    override fun clearFinished() {
-        _tasks.update { list ->
-            list.filter { it.isFinished }.forEach { folderMemories.remove(it.id) }
-            list.filterNot { it.isFinished }
-        }
-    }
+    override fun clearFinished() = removeFinished { true }
 
-    override fun dismissTransfer(transferId: TransferId) {
-        _tasks.update { list ->
-            if (list.any { it.id == transferId && it.isFinished }) folderMemories.remove(transferId)
-            list.filterNot { it.id == transferId && it.isFinished }
-        }
+    override fun dismissTransfer(transferId: TransferId) = removeFinished { it.id == transferId }
+
+    private fun removeFinished(which: (TransferTask) -> Boolean) {
+        val removed = _tasks.getAndUpdate { list -> list.filterNot { it.isFinished && which(it) } }
+            .filter { it.isFinished && which(it) }
+        removed.forEach { folderMemories.remove(it.id) }
+        managerScope.launch(dispatchers.io) { releaseAccess(removed) }
     }
 
     override fun notifyLocalFileOpened(localFilePath: String) {
@@ -491,8 +501,8 @@ class TransferRemoteFileService(
     }
 
     /**
-     * The source of an upload: the one opened when it was queued, or, for one queued without (a
-     * folder's files), opened now that its turn has come. Either is closed when the run ends.
+     * The source of an upload: the one opened when it was queued, or, for one queued without (its
+     * access is kept), opened now that its turn has come. Either is closed when the run ends.
      */
     private suspend fun sourceFor(task: TransferTask): DomainResult<UploadSource, SftpError> {
         uploadSources[task.id]?.let { return DomainResult.ok(it) }
@@ -1041,6 +1051,7 @@ class TransferRemoteFileService(
                     task.id,
                     TransferState.Completed(TransferOutcome.Uploaded(finalPath, size.coerceAtLeast(0L))),
                 ) { backgroundBridge.onUploadCompleted(it, finalPath) }
+                releaseAccess(listOf(task))
             }
             is DomainResult.Failure -> markFailure(task, control, result.error)
         }
@@ -1383,8 +1394,11 @@ class TransferRemoteFileService(
         result: DomainResult<TransferOutcome.Uploaded, SftpError>,
     ) {
         when (result) {
-            is DomainResult.Success -> reportTerminal(task.id, TransferState.Completed(result.value)) {
-                backgroundBridge.onUploadCompleted(it, result.value.remotePath)
+            is DomainResult.Success -> {
+                reportTerminal(task.id, TransferState.Completed(result.value)) {
+                    backgroundBridge.onUploadCompleted(it, result.value.remotePath)
+                }
+                releaseAccess(listOf(task))
             }
             is DomainResult.Failure -> markFailure(task, control, result.error)
         }
@@ -1461,6 +1475,9 @@ class TransferRemoteFileService(
         private const val UPLOAD_RESUME_SAFETY_BYTES = 256L * 1024
         private const val CLEANUP_TIMEOUT_MS = 15_000L
         private const val FOLDER_WALK_BUFFER = 64
+
+        /** Files held open before their turn; an app may have about a thousand open on Android 8. */
+        internal const val MAX_OPEN_AHEAD = 256
 
         /** Hidden sibling the upload is written to before the atomic rename. */
         fun uploadTempPathFor(finalPath: RemotePath): RemotePath =

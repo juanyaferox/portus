@@ -122,6 +122,18 @@ interface LocalSourceGateway {
      */
     suspend fun open(ref: String): DomainResult<UploadSource, SftpError>
 
+    /**
+     * Keeps [ref], a picked file or folder, readable after the app is left, until [releaseAccess].
+     * False when it can not be: a shared file, or the phone already keeps as many as it can.
+     */
+    suspend fun keepAccess(ref: String): Boolean
+
+    /** Lets go of [ref]: no upload needs it any more. */
+    suspend fun releaseAccess(ref: String)
+
+    /** Writes [text] to a file of Portus's own called [name], to upload it like any other until [releaseAccess]. */
+    suspend fun saveText(name: String, text: String): DomainResult<LocalSourceInfo, SftpError>
+
     /** The picked folder [folderRef]'s own name; null when it can not be read. */
     suspend fun folderName(folderRef: String): String?
 
@@ -136,6 +148,10 @@ interface LocalSourceGateway {
 object NoLocalSourceGateway : LocalSourceGateway {
     override suspend fun describe(refs: List<String>): List<LocalSourceInfo> = emptyList()
     override suspend fun open(ref: String): DomainResult<UploadSource, SftpError> =
+        DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
+    override suspend fun keepAccess(ref: String): Boolean = false
+    override suspend fun releaseAccess(ref: String) = Unit
+    override suspend fun saveText(name: String, text: String): DomainResult<LocalSourceInfo, SftpError> =
         DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
     override suspend fun folderName(folderRef: String): String? = null
     override fun walkFolder(folderRef: String): Flow<LocalFolderEntry> = flow { throw java.io.IOException("No folders here") }

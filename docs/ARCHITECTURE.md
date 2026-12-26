@@ -114,6 +114,9 @@ Cada tecnología externa vive en su propio módulo implementando **solo sus puer
   * `store` devuelve `SECRET_NOT_STORED` si el Keystore falla, nunca lanza. Solo si la clave maestra ya no sirve (tras actualizar Android o restaurar) se crea otra: lo cifrado con la antigua se lee como no guardado. Cada secreto nuevo lleva su propio id y el servidor apunta a él cuando ya está en disco; después se borran los que deja de usar.
 * `:adapter-local-files` → `LocalFileGateway`, `LocalSourceGateway` (SAF / compartir), `ThumbnailStore`, `TransferBackgroundBridge`
   * `LocalSourceGateway.describeFolder` recorre a lo ancho una carpeta elegida con `OpenDocumentTree` y devuelve sus subcarpetas y archivos con su ruta relativa. Pide las columnas con la forma `Bundle` de `query` y las lee por nombre: hay proveedores que ignoran la proyección.
+  * Solo se abre contenido `content://` de otras apps (`Uri.isContentOfAnotherApp`): se comprueba al recibir un «Compartir» y otra vez en el gateway. Un `file://` o un proveedor propio se abriría con los permisos de Portus.
+  * `keepAccess` persiste el permiso de lo elegido en el selector al encolarlo y `releaseAccess` lo suelta cuando ninguna subida lo necesita (al terminar o al quitar su fila). El sistema guarda 512 por app (128 antes de Android 11) y tira los más antiguos sin avisar, así que nunca se piden más. Lo que llega por «Compartir» no se puede persistir: se abre al encolar, hasta 256 archivos a la vez; el resto se abre cuando le toca.
+  * `saveText` guarda un texto compartido en la caché y devuelve un identificador, nunca una ruta.
 * `:adapter-network-android` → `NetworkMonitor`
 
 Ningún adaptador conoce a otro adaptador. Gradle impide los imports cruzados en tiempo de compilación.

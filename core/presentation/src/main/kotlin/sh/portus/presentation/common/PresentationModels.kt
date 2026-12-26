@@ -144,6 +144,9 @@ sealed interface UiMessage {
     /** Nothing was pasted: the [count] items were already in the folder and the user chose to skip them. */
     data class PasteSkipped(val count: Int) : UiMessage
 
+    /** Picked or shared files left out of an upload because the phone does not let them be read. */
+    data class FilesUnreadable(val count: Int) : UiMessage
+
     /**
      * Every transfer one action queued has ended: [done] arrived and [failed] did not (what the user
      * cancelled counts in neither). [name] is the one item when there was just one, or the phone

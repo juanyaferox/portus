@@ -4,6 +4,7 @@ import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -15,6 +16,7 @@ import org.koin.core.annotation.KoinExperimentalAPI
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
 import org.koin.core.module.Module
+import org.koin.core.parameter.parametersOf
 import org.koin.dsl.module
 import org.koin.test.verify.verify
 import org.robolectric.RobolectricTestRunner
@@ -67,6 +69,8 @@ class KoinGraphVerificationTest {
                 Function1::class,
                 // Nor is the intent its notifications open the app with.
                 Intent::class,
+                // koinViewModel makes it from the activity it is called in.
+                SavedStateHandle::class,
             ),
         )
     }
@@ -120,7 +124,7 @@ class KoinGraphVerificationTest {
         assertNotNull(koin.get<HostsViewModel>())
         assertNotNull(koin.get<BrowserViewModel>())
         assertNotNull(koin.get<SettingsViewModel>())
-        assertNotNull(koin.get<TransfersViewModel>())
+        assertNotNull(koin.get<TransfersViewModel> { parametersOf(SavedStateHandle()) })
         assertNotNull(koin.get<ViewerViewModel>())
         assertNotNull(koin.get<LockViewModel>())
     }

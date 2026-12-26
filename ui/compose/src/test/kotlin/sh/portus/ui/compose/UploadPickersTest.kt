@@ -8,6 +8,7 @@ import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.core.app.ActivityOptionsCompat
 import org.junit.Assert.assertEquals
@@ -113,5 +114,23 @@ class UploadPickersTest {
         compose.runOnUiThread { pickers.pickFolder("h2", "/home/ana") }
         answer(Uri.parse("content://docs/tree/notas"))
         assertEquals("sube carpeta content://docs/tree/notas a h2:/home/ana", log.last())
+    }
+
+    @Test
+    fun aPickStillLandsWhenAndroidRecreatesTheAppBehindThePicker() {
+        val recreation = StateRestorationTester(compose)
+        recreation.setContent {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                pickers = rememberUploadPickers(
+                    {},
+                    onFiles = { host, folder, refs -> log += "sube $refs a $host:$folder" },
+                    onFolder = { host, folder, ref -> log += "sube carpeta $ref a $host:$folder" },
+                )
+            }
+        }
+        compose.runOnUiThread { pickers.pickFiles("h1", "/srv/fotos") }
+        recreation.emulateSavedInstanceStateRestore()
+        answer(listOf(Uri.parse("content://docs/a.jpg")))
+        assertEquals("sube [content://docs/a.jpg] a h1:/srv/fotos", log.last())
     }
 }

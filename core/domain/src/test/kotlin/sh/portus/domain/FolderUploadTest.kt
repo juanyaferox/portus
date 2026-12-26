@@ -420,4 +420,24 @@ class FolderUploadTest {
             h.close()
         }
     }
+
+    @Test
+    fun `Leaving the app half way does not stop a folder upload, and its access is let go when it ends`() = runTest {
+        val h = Harness(this, maxConcurrent = 1)
+        try {
+            h.connect()
+            h.addFotos()
+            h.sources.walkGate = { entry -> if (entry.relativePath == "2026/b.jpg") h.sources.leaveApp() }
+
+            h.start()
+            assertEquals(setOf("tree:fotos"), h.sources.kept)
+            h.scope.advanceUntilIdle()
+
+            assertTrue(h.task().state is TransferState.Completed, "state=${h.task().state}")
+            assertArrayEquals(c, h.contentOf("/srv/fotos/2026/dic/c.jpg"))
+            assertEquals(emptySet<String>(), h.sources.kept)
+        } finally {
+            h.close()
+        }
+    }
 }

@@ -181,6 +181,8 @@ data class UploadPlan(
     val items: List<PlannedUpload>,
     /** What is left on the destination's disk; null when the server does not say. */
     val freeBytes: Long? = null,
+    /** Picked or shared files left out because they can not be read. */
+    val unreadable: Int = 0,
 ) {
     val conflicts: List<PlannedUpload> get() = items.filter { it.conflictsWithExisting }
     val hasConflicts: Boolean get() = items.any { it.conflictsWithExisting }
