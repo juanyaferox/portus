@@ -431,14 +431,15 @@ fun PortusAppRoot(
                     .padding(start = 16.dp, end = 16.dp, bottom = DockClearance + 12.dp),
             )
 
-            if (transfersState.sheetOpen) {
-                PortusSheet(onDismissRequest = { transfersViewModel.dispatch(TransfersIntent.DismissSheet) }) {
-                    TransfersSheetContent(
-                        state = transfersState,
-                        onIntent = transfersViewModel::dispatch,
-                        onClose = { transfersViewModel.dispatch(TransfersIntent.DismissSheet) },
-                    )
-                }
+            PortusSheet(
+                transfersState.takeIf { it.sheetOpen },
+                onDismissRequest = { transfersViewModel.dispatch(TransfersIntent.DismissSheet) },
+            ) { shown ->
+                TransfersSheetContent(
+                    state = shown,
+                    onIntent = transfersViewModel::dispatch,
+                    onClose = { transfersViewModel.dispatch(TransfersIntent.DismissSheet) },
+                )
             }
 
             BrowserPasteSheet(state = browserState, onIntent = browserViewModel::dispatch)

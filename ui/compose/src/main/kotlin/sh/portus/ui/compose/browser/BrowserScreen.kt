@@ -216,25 +216,19 @@ fun BrowserScreen(
         }
     }
 
-    state.inspector?.let { inspector ->
-        PortusSheet(onDismissRequest = { onIntent(BrowserIntent.DismissInspector) }) {
-            FileInspectorSheetContent(inspector = inspector, onIntent = onIntent)
-        }
+    PortusSheet(state.inspector, onDismissRequest = { onIntent(BrowserIntent.DismissInspector) }) { inspector ->
+        FileInspectorSheetContent(inspector = inspector, onIntent = onIntent)
     }
 
-    state.hostPicker?.let { hosts ->
-        PortusSheet(onDismissRequest = { onIntent(BrowserIntent.DismissHostPicker) }) {
-            HostPickerContent(hosts = hosts, onIntent = onIntent, onManageHosts = {
-                onIntent(BrowserIntent.DismissHostPicker)
-                onGoToHosts()
-            })
-        }
+    PortusSheet(state.hostPicker, onDismissRequest = { onIntent(BrowserIntent.DismissHostPicker) }) { hosts ->
+        HostPickerContent(hosts = hosts, onIntent = onIntent, onManageHosts = {
+            onIntent(BrowserIntent.DismissHostPicker)
+            onGoToHosts()
+        })
     }
 
-    state.bookmarksSheet?.let { sheet ->
-        PortusSheet(onDismissRequest = { onIntent(BrowserIntent.DismissBookmarks) }) {
-            BookmarksSheetContent(sheet = sheet, onIntent = onIntent)
-        }
+    PortusSheet(state.bookmarksSheet, onDismissRequest = { onIntent(BrowserIntent.DismissBookmarks) }) { sheet ->
+        BookmarksSheetContent(sheet = sheet, onIntent = onIntent)
     }
 
     state.dialog?.let { dialog ->

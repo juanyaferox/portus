@@ -204,10 +204,8 @@ fun HostsScreen(
         }
     }
 
-    state.editor?.let { editor ->
-        PortusSheet(onDismissRequest = { onIntent(HostsIntent.DismissEditor) }) {
-            HostEditorSheetContent(form = editor, onIntent = onIntent)
-        }
+    PortusSheet(state.editor, onDismissRequest = { onIntent(HostsIntent.DismissEditor) }) { editor ->
+        HostEditorSheetContent(form = editor, onIntent = onIntent)
     }
 
     bookmarkToDelete?.let { bookmark ->
