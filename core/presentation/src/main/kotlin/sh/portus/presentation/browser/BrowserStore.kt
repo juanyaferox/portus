@@ -27,6 +27,9 @@ import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SessionStatus
 import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.SortDirection
+import sh.portus.domain.model.SortField
+import sh.portus.domain.model.ThumbnailKind
 import sh.portus.domain.model.ThumbnailMode
 import sh.portus.domain.model.TransferId
 import sh.portus.domain.model.TransferOutcome
@@ -89,6 +92,9 @@ class BrowserStore(
     private var loadJob: Job? = null
     private var loadingPath: RemotePath? = null
 
+    /** Whether the folder on screen was ever listed: one that never opened is no step to go back to. */
+    private var folderOpened = false
+
     /** What the user confirmed deleting and the server is still at: already out of the listing. */
     private val deleting = HashSet<Pair<HostId, RemotePath>>()
     private var lastLoadedSessionKey: Pair<String, Boolean>? = null
@@ -111,10 +117,19 @@ class BrowserStore(
 
     // Re-projection caches (main thread only, like the rest of the store's mutable state).
     private var sortedSource: List<RemoteNode>? = null
-    private var sortedPrefs: UserPreferences? = null
-    private var sortedQuery: String? = null
+    private var sortedKey: SortKey? = null
     private var sortedNodes: List<RemoteNode> = emptyList()
-    private var lastItemsByPath: Map<String, FileItemUi> = emptyMap()
+    private var projectedSource: List<RemoteNode>? = null
+    private var projectedBaseKey: BaseKey? = null
+    private var projectedThumbPolicyKey: ThumbPolicyKey? = null
+    private var projectedNodes: List<RemoteNode> = emptyList()
+    private var projectedItems: List<FileItemUi> = emptyList()
+    private var projectedIndexByPath: Map<String, Int> = emptyMap()
+    private var projectedThumbKinds: Array<ThumbnailKind?> = emptyArray()
+    private var projectedIndexByThumbKey: Map<String, Int> = emptyMap()
+    private var projectedSelected: Set<String> = emptySet()
+    private var projectedThumbnails: Map<String, String> = emptyMap()
+    private var projectedHiddenTotal: Int = 0
 
     init {
         scope.launch {
@@ -199,47 +214,24 @@ class BrowserStore(
                 val currentKey = nextActive?.let { it to isNowConnected }
                 val shouldLoad = nextActive != null && isNowConnected && currentKey != lastLoadedSessionKey
 
+                if (nextActive != previousActive) showHost(activeInfo)
+                historyByHost.keys.retainAll { HostId(it) in sessions }
                 _state.update {
-                    val path = activeInfo?.currentPath?.value ?: it.currentPath
-                    val defPath = activeInfo?.defaultPath?.value ?: it.defaultPath
                     it.copy(
                         tabs = tabs,
-                        activeHostId = nextActive,
-                        currentPath = path,
-                        defaultPath = defPath,
+                        defaultPath = activeInfo?.defaultPath?.value ?: it.defaultPath,
                         canNavigateBack = computeCanNavigateBack(nextActive),
+                        // What was copied can only be pasted on its server.
+                        clipboard = it.clipboard?.takeIf { clip -> clip.hostId in sessions },
                         hostPicker = it.hostPicker?.let { buildHostPicker(connectedIds) },
                         link = link,
                     )
                 }
 
-                if (nextActive == null) {
-                    lastLoadedSessionKey = null
-                    historyByHost.clear()
-                    rawNodes = emptyList()
-                    thumbnails?.cancelPending()
-                    _state.update {
-                        it.copy(
-                            items = emptyList(),
-                            breadcrumbs = emptyList(),
-                            totalCount = 0,
-                            hiddenCount = 0,
-                            canNavigateBack = false,
-                            selectionMode = false,
-                            selectedPaths = emptySet(),
-                            bookmarksSheet = null,
-                        )
-                    }
-                } else if (link != SessionLinkUi.Connected) {
-                    // The explorer hears of the drop: what it listed before is gone, not shown as current.
-                    lastLoadedSessionKey = currentKey
-                    dropListing()
-                } else if (shouldLoad) {
-                    lastLoadedSessionKey = currentKey
-                    loadDirectory(HostId(nextActive), activeInfo.currentPath, isRefresh = false)
-                } else {
-                    lastLoadedSessionKey = currentKey
-                }
+                lastLoadedSessionKey = currentKey
+                // The explorer hears of a drop too: what it listed before is gone, not shown as current.
+                if (nextActive == previousActive && (link != SessionLinkUi.Connected || shouldLoad)) dropListing(activeInfo)
+                if (shouldLoad) loadDirectory(HostId(nextActive), activeInfo.currentPath, LoadMode.OPEN)
             }
         }
     }
@@ -420,28 +412,43 @@ class BrowserStore(
     private fun activateHost(hostId: String) {
         val sessions = manageSessions.observeSessions().value
         val target = sessions[HostId(hostId)] ?: return
-        val link = linkOf(target)
+        if (hostId == _state.value.activeHostId) {
+            if (target.currentPath != RemotePath.of(_state.value.currentPath) || !folderOpened) {
+                navigateTo(target.currentPath, pushHistory = true)
+            }
+            return
+        }
+        showHost(target)
         _state.update { current ->
             current.copy(
-                activeHostId = hostId,
-                defaultPath = target.defaultPath.value,
                 tabs = current.tabs.map { it.copy(isActive = it.hostId == hostId) },
                 canNavigateBack = computeCanNavigateBack(hostId),
-                selectionMode = false,
-                selectedPaths = emptySet(),
-                inspector = null,
-                dialog = null,
-                hostPicker = null,
-                bookmarksSheet = null,
-                link = link,
             )
         }
-        lastLoadedSessionKey = hostId to (link == SessionLinkUi.Connected)
         // A tab without a connection shows that (and offers to reconnect) instead of trying by itself.
-        if (link == SessionLinkUi.Connected) {
-            loadDirectory(HostId(hostId), target.currentPath, isRefresh = false)
-        } else {
-            dropListing()
+        val connected = target.status is SessionStatus.Connected
+        lastLoadedSessionKey = hostId to connected
+        if (connected) loadDirectory(HostId(hostId), target.currentPath, LoadMode.OPEN)
+    }
+
+    /** Puts [info]'s server on screen, or none. Nothing of the one there until now stays: listing, search or questions. */
+    private fun showHost(info: ActiveSessionInfo?) {
+        loadJob?.cancel()
+        dropListing(info)
+        pendingPaste = null
+        _state.update {
+            it.copy(
+                activeHostId = info?.hostId?.value,
+                defaultPath = info?.defaultPath?.value ?: "/",
+                link = linkOf(info),
+                searchOpen = false,
+                searchQuery = "",
+                addBarOpen = false,
+                pasteSheetOpen = false,
+                pasteConflict = null,
+                dialog = null,
+                hostPicker = null,
+            )
         }
     }
 
@@ -452,14 +459,18 @@ class BrowserStore(
         SessionStatus.Connected, null -> SessionLinkUi.Connected
     }
 
-    /** Forgets the folder on screen: its server is not connected, so it can not be shown as current. */
-    private fun dropListing() {
+    /** Forgets the folder on screen: the explorer is where [info]'s session is, with nothing listed there yet. */
+    private fun dropListing(info: ActiveSessionInfo?) {
         rawNodes = emptyList()
+        clearProjectionCache()
+        folderOpened = false
         thumbnails?.cancelPending()
+        val connected = info?.status is SessionStatus.Connected
         _state.update {
             it.copy(
+                currentPath = info?.currentPath?.value ?: "/",
+                breadcrumbs = if (connected) breadcrumbsOf(info.currentPath) else emptyList(),
                 items = emptyList(),
-                breadcrumbs = emptyList(),
                 totalCount = 0,
                 hiddenCount = 0,
                 selectionMode = false,
@@ -471,6 +482,7 @@ class BrowserStore(
                 bookmarksSheet = null,
                 isLoading = false,
                 isRefreshing = false,
+                openingPath = null,
                 errorMessage = null,
             )
         }
@@ -489,7 +501,6 @@ class BrowserStore(
     private fun disconnectNow(hostId: String) {
         scope.launch {
             val hostName = _state.value.tabs.find { it.hostId == hostId }?.hostName ?: hostId
-            historyByHost.remove(hostId)
             manageSessions.disconnect(HostId(hostId))
             _effects.emit(BrowserEffect.ShowMessage(UiMessage.Disconnected(hostName)))
             if (manageSessions.observeSessions().value.isEmpty()) {
@@ -541,29 +552,32 @@ class BrowserStore(
     }
 
     /**
-     * Opens [path]. With [pushHistory] the folder shown now becomes a step back, but only once
-     * [path] has opened: a folder that fails, or that a newer navigation overtakes, was never visited.
+     * Opens [path]. With [pushHistory] the folder shown now becomes a step back, and with [popHistory]
+     * the top step is popped, in both cases only once [path] has opened: a folder that fails, or that
+     * a newer navigation overtakes, never changes the history.
      */
-    private fun navigateTo(path: RemotePath, pushHistory: Boolean) {
+    private fun navigateTo(path: RemotePath, pushHistory: Boolean, popHistory: Boolean = false) {
         if (!_state.value.canBrowse) return
         val hostId = _state.value.activeHostId ?: return
-        val cameFrom = RemotePath.of(_state.value.currentPath).takeIf { pushHistory }
+        val cameFrom = RemotePath.of(_state.value.currentPath).takeIf { pushHistory && folderOpened }
+        val hadSelection = _state.value.selectionMode || _state.value.selectedPaths.isNotEmpty()
         _state.update {
             it.copy(
                 selectionMode = false,
                 selectedPaths = emptySet(),
                 inspector = null,
-                canNavigateBack = computeCanNavigateBack(hostId),
             )
         }
-        loadDirectory(HostId(hostId), path, isRefresh = false, cameFrom = cameFrom)
+        if (hadSelection) reprojectState()
+        loadDirectory(HostId(hostId), path, LoadMode.OPEN, cameFrom = cameFrom, popHistory = popHistory)
     }
 
     /** System back: the folder opened before this one. With none left (the session's first folder) it stays. */
     private fun navigateBack() {
+        if (!_state.value.canBrowse) return
         val hostId = _state.value.activeHostId ?: return
-        val previous = historyByHost[hostId]?.removeLastOrNull() ?: return
-        navigateTo(previous, pushHistory = false)
+        val previous = historyByHost[hostId]?.lastOrNull() ?: return
+        navigateTo(previous, pushHistory = false, popHistory = true)
     }
 
     private fun recordVisit(hostId: String, from: RemotePath) {
@@ -596,39 +610,66 @@ class BrowserStore(
         val path = RemotePath.of(_state.value.currentPath)
         // Another folder is opening: it replaces this one, and reloading this one would undo that.
         if (loadJob?.isActive == true && loadingPath != path) return
-        loadDirectory(HostId(hostId), path, isRefresh = isPullRefresh)
+        val mode = when {
+            isPullRefresh -> LoadMode.PULL_REFRESH
+            // Nothing listed yet: this takes over from the opening it cuts short, and is told as one.
+            !folderOpened -> LoadMode.OPEN
+            else -> LoadMode.SILENT_REFRESH
+        }
+        loadDirectory(HostId(hostId), path, mode)
     }
 
-    private fun loadDirectory(hostId: HostId, path: RemotePath, isRefresh: Boolean, cameFrom: RemotePath? = null) {
+    private fun isViewing(hostId: HostId, folder: RemotePath): Boolean =
+        _state.value.activeHostId == hostId.value && RemotePath.of(_state.value.currentPath) == folder
+
+    /** Refreshes only while the explorer is still showing [folder] on [hostId]. */
+    private fun refreshIfViewing(hostId: HostId, folder: RemotePath) {
+        if (isViewing(hostId, folder)) refresh(isPullRefresh = false)
+    }
+
+    private fun loadDirectory(
+        hostId: HostId,
+        path: RemotePath,
+        mode: LoadMode,
+        cameFrom: RemotePath? = null,
+        popHistory: Boolean = false,
+    ) {
         loadJob?.cancel()
         loadingPath = path
+        _state.update {
+            it.copy(
+                isLoading = mode == LoadMode.OPEN,
+                isRefreshing = mode == LoadMode.PULL_REFRESH,
+                openingPath = path.value.takeIf { mode == LoadMode.OPEN },
+                errorMessage = null,
+            )
+        }
         loadJob = scope.launch {
-            _state.update {
-                it.copy(
-                    isLoading = !isRefresh,
-                    isRefreshing = isRefresh,
-                    errorMessage = null,
-                )
-            }
-            when (val res = browseRemote.listDirectory(hostId, path)) {
+            val res = browseRemote.listDirectory(hostId, path)
+            when (res) {
                 is DomainResult.Success -> {
                     rawNodes = res.value.nodes
+                    folderOpened = true
                     val resolved = res.value.resolvedPath
-                    if (cameFrom != null && cameFrom != resolved) recordVisit(hostId.value, cameFrom)
-                    val segments = resolved.segments()
+                    if (popHistory) {
+                        historyByHost[hostId.value]?.removeLastOrNull()
+                    } else if (cameFrom != null && cameFrom != resolved) {
+                        recordVisit(hostId.value, cameFrom)
+                    }
+                    manageSessions.recordCurrentPath(hostId, resolved)
                     _state.update {
+                        val moved = it.currentPath != resolved.value
                         it.copy(
                             currentPath = resolved.value,
                             canNavigateBack = computeCanNavigateBack(hostId.value),
-                            breadcrumbs = segments.mapIndexed { idx, seg ->
-                                BreadcrumbSegmentUi(
-                                    label = seg.label,
-                                    fullPath = seg.fullPath.value,
-                                    isCurrent = idx == segments.lastIndex,
-                                )
-                            },
+                            breadcrumbs = breadcrumbsOf(resolved),
+                            searchOpen = if (moved) false else it.searchOpen,
+                            searchQuery = if (moved) "" else it.searchQuery,
+                            // What was selected while it opened belongs to the folder left behind.
+                            selectionMode = it.selectionMode && !moved,
                             isLoading = false,
                             isRefreshing = false,
+                            openingPath = null,
                             errorMessage = null,
                         )
                     }
@@ -638,14 +679,22 @@ class BrowserStore(
                 is DomainResult.Failure -> {
                     // The connection dropped: the explorer already shows that (see SessionLinkUi).
                     if (manageSessions.observeSessions().value[hostId]?.status !is SessionStatus.Connected) {
-                        _state.update { it.copy(isLoading = false, isRefreshing = false) }
+                        _state.update { it.copy(isLoading = false, isRefreshing = false, openingPath = null) }
                         return@launch
+                    }
+                    // If we stayed in an already-open folder (e.g. a missing bookmark), keep the session pointing here.
+                    if (folderOpened && _state.value.activeHostId == hostId.value) {
+                        val stayed = RemotePath.of(_state.value.currentPath)
+                        if (manageSessions.observeSessions().value[hostId]?.currentPath != stayed) {
+                            manageSessions.recordCurrentPath(hostId, stayed)
+                        }
                     }
                     val msg = res.error.toUiMessage()
                     _state.update {
                         it.copy(
                             isLoading = false,
                             isRefreshing = false,
+                            openingPath = null,
                             errorMessage = msg,
                         )
                     }
@@ -728,7 +777,7 @@ class BrowserStore(
             if (task.purpose != TransferPurpose.UPLOAD) continue
             if (task.hostId.value == state.activeHostId) {
                 val folder = folderInside(task.remotePath, state.currentPath)
-                if (folder != null && state.items.none { it.fullName == folder } && seenNewFolders.add("${state.currentPath}/$folder")) {
+                if (folder != null && state.items.none { it.fullName == folder } && seenNewFolders.add("${state.activeHostId}:${state.currentPath}/$folder")) {
                     refreshNeeded = true
                 }
             }
@@ -799,12 +848,18 @@ class BrowserStore(
 
     private fun openChmodForPaths(paths: List<String>) {
         if (paths.isEmpty()) return
-        val firstNode = rawNodes.find { it.path.value == paths.first() }
+        val nodesByPath = rawNodes.associateBy { it.path.value }
+        val firstNode = nodesByPath[paths.first()]
         if (paths.size == 1 && firstNode != null) {
             openSingleInspector(firstNode)
             return
         }
-        val basePerms = firstNode?.permissions ?: PosixPermissions.DEFAULT_FILE
+        val dirPaths = paths.filterTo(LinkedHashSet()) { nodesByPath[it]?.isNavigableDirectory == true }
+        val isMixed = dirPaths.isNotEmpty() && dirPaths.size < paths.size
+        // When a batch mixes files and folders, seed from a file so files don't inherit a folder's +x.
+        val seedNode = if (isMixed) paths.firstNotNullOfOrNull { p -> nodesByPath[p]?.takeUnless { it.isNavigableDirectory } } else firstNode
+        val basePerms = seedNode?.permissions ?: PosixPermissions.DEFAULT_FILE
+        val mixedDirs = if (isMixed) dirPaths else emptySet()
         _state.update {
             it.copy(
                 inspector = ChmodEditorUi(
@@ -818,6 +873,8 @@ class BrowserStore(
                     octalDisplay = basePerms.toOctalString(),
                     rwxDisplay = basePerms.toRwxString(),
                     isSingleItem = false,
+                    directoryPaths = mixedDirs,
+                    directoryOctalDisplay = directoryOctalFor(basePerms, mixedDirs),
                 ),
             )
         }
@@ -827,41 +884,66 @@ class BrowserStore(
         val scopeEnum = PermissionScope.entries.getOrNull(scopeRow) ?: return
         val bitEnum = PermissionBit.entries.getOrNull(permCol) ?: return
         _state.update { current ->
-            val insp = current.inspector ?: return@update current
+            // While it applies, what the sheet shows is what the server is getting.
+            val insp = current.inspector?.takeUnless { it.isApplying } ?: return@update current
             val updated = PosixPermissions(insp.modeBits).toggle(scopeEnum, bitEnum)
             current.copy(
                 inspector = insp.copy(
                     modeBits = updated.mode,
                     octalDisplay = updated.toOctalString(),
                     rwxDisplay = updated.toRwxString(),
+                    directoryOctalDisplay = directoryOctalFor(updated, insp.directoryPaths),
                 ),
             )
         }
     }
 
+    private fun directoryOctalFor(perms: PosixPermissions, mixedDirs: Set<String>): String? {
+        if (mixedDirs.isEmpty()) return null
+        val dirPerms = perms.withExecuteWhereRead()
+        return dirPerms.toOctalString().takeIf { dirPerms != perms }
+    }
+
     private fun applyChmod() {
         val hostId = _state.value.activeHostId ?: return
         val insp = _state.value.inspector ?: return
+        if (insp.isApplying) return
+        val targetHost = HostId(hostId)
+        val originFolder = RemotePath.of(_state.value.currentPath)
         val perms = PosixPermissions(insp.modeBits)
-        _state.update { it.copy(inspector = insp.copy(isApplying = true)) }
+        val dirPaths = insp.directoryPaths.mapTo(HashSet()) { RemotePath.of(it) }
+        val dirPerms = if (dirPaths.isNotEmpty()) perms.withExecuteWhereRead() else perms
+        val applying = insp.copy(isApplying = true)
+        _state.update { it.copy(inspector = applying) }
         scope.launch {
             val remotePaths = insp.targetPaths.map { RemotePath.of(it) }
-            when (val res = mutateRemote.chmodAll(HostId(hostId), remotePaths, perms)) {
-                is DomainResult.Success -> {
-                    _state.update {
-                        it.copy(
+            val report = mutateRemote.chmodAll(targetHost, remotePaths, perms, dirPaths, dirPerms)
+            val error = report.error
+            if (error == null) {
+                var clearedSelection = false
+                _state.update { current ->
+                    if (current.inspector == applying) {
+                        clearedSelection = current.selectionMode || current.selectedPaths.isNotEmpty()
+                        current.copy(
                             inspector = null,
                             selectionMode = false,
                             selectedPaths = emptySet(),
                         )
+                    } else {
+                        current
                     }
-                    _effects.emit(BrowserEffect.ShowMessage(UiMessage.ChmodApplied(res.value, perms.toCompactOctal())))
-                    refresh(isPullRefresh = false)
                 }
-                is DomainResult.Failure -> {
-                    _state.update { it.copy(inspector = insp.copy(isApplying = false)) }
-                    _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
+                if (clearedSelection) reprojectState()
+                val dirCompact = dirPerms.toCompactOctal().takeIf { dirPaths.isNotEmpty() && dirPerms != perms }
+                _effects.emit(BrowserEffect.ShowMessage(UiMessage.ChmodApplied(report.changed.size, perms.toCompactOctal(), dirCompact)))
+                refreshIfViewing(targetHost, originFolder)
+            } else {
+                // Never bring back a sheet the user already dismissed (or overwrite a different one).
+                _state.update { current ->
+                    if (current.inspector == applying) current.copy(inspector = applying.copy(isApplying = false)) else current
                 }
+                _effects.emit(BrowserEffect.ShowMessage(error.toUiMessage()))
+                if (report.changed.isNotEmpty()) refreshIfViewing(targetHost, originFolder)
             }
         }
     }
@@ -900,7 +982,7 @@ class BrowserStore(
             }
             is BrowserDialogUi.Rename -> sendName(dialog, { UiMessage.Renamed(dialog.currentName, it) }) {
                 mutateRemote.rename(HostId(hostId), RemotePath.of(dialog.targetPath), dialog.newName).also { renamed ->
-                    if (renamed is DomainResult.Success) _state.update { it.copy(selectionMode = false, selectedPaths = emptySet()) }
+                    if (renamed is DomainResult.Success && isViewing(HostId(hostId), RemotePath.of(dialog.targetPath).parent())) clearSelectionState()
                 }
             }
             is BrowserDialogUi.DeleteConfirm -> delete(HostId(hostId), dialog.paths.map { RemotePath.of(it) })
@@ -927,6 +1009,8 @@ class BrowserStore(
         send: suspend () -> DomainResult<RemotePath, SftpError>,
     ) {
         if (dialog.isSending) return
+        val originHost = _state.value.activeHostId?.let(::HostId) ?: return
+        val originFolder = RemotePath.of(_state.value.currentPath)
         nameBeingSent = dialog
         _state.update { it.copy(dialog = dialog.with(isSending = true, error = null)) }
         scope.launch {
@@ -936,7 +1020,7 @@ class BrowserStore(
             if (open != null) _state.update { it.copy(dialog = refusal?.let { why -> open.with(isSending = false, error = why) }) }
             if (result is DomainResult.Success) {
                 _effects.emit(BrowserEffect.ShowMessage(done(result.value.name)))
-                refresh(isPullRefresh = false)
+                refreshIfViewing(originHost, originFolder)
             } else if (open == null && refusal != null) {
                 _effects.emit(BrowserEffect.ShowMessage(refusal))
             }
@@ -945,6 +1029,7 @@ class BrowserStore(
 
     /** The rows leave the listing at once; whatever the server then does not delete comes back. */
     private fun delete(hostId: HostId, targets: List<RemotePath>) {
+        val originFolder = RemotePath.of(_state.value.currentPath)
         scope.launch {
             val before = _state.value
             val leaving = targets.mapTo(HashSet()) { hostId to it }
@@ -962,7 +1047,7 @@ class BrowserStore(
             reprojectState()
             val message = report.error?.toUiMessage(BlockedChange.DELETE) ?: UiMessage.Deleted(report.deleted.size)
             _effects.emit(BrowserEffect.ShowMessage(message))
-            if (!refused) refresh(isPullRefresh = false)
+            if (!refused) refreshIfViewing(hostId, originFolder)
         }
     }
 
@@ -999,7 +1084,12 @@ class BrowserStore(
         scope.launch {
             val found = mutateRemote.findPasteConflicts(clip.hostId, clip.sources, destDir, moving = clip.mode == ClipboardMode.MOVE)
             when (found) {
-                is DomainResult.Success -> if (found.value.isEmpty()) paste(clip, destDir) else ask(PendingPaste(clip, destDir, found.value))
+                is DomainResult.Success -> when {
+                    found.value.isEmpty() -> paste(clip, destDir)
+                    // Asked on another server it would be taken for a question about that one. It stays copied.
+                    _state.value.activeHostId != clip.sourceHostId -> _state.update { it.copy(isMutating = false) }
+                    else -> ask(PendingPaste(clip, destDir, found.value))
+                }
                 is DomainResult.Failure -> {
                     _state.update { it.copy(isMutating = false) }
                     _effects.emit(BrowserEffect.ShowMessage(found.error.toUiMessage(BlockedChange.MOVE)))
@@ -1056,16 +1146,35 @@ class BrowserStore(
             else -> UiMessage.Copied(pasted.size)
         }
         _effects.emit(BrowserEffect.ShowMessage(message))
-        if (pasted.isNotEmpty()) refresh(isPullRefresh = false)
+        if (pasted.isEmpty()) return
+        refreshIfViewing(clip.hostId, destDir)
+        // Back where it was cut from, the listing still shows what has just left.
+        if (clip.mode == ClipboardMode.MOVE) refreshIfViewing(clip.hostId, clip.sources.first().parent())
     }
 
-    /** Sorting is the expensive part of a re-projection; thumbnails and selection don't change it. */
-    private fun sortedView(query: String): List<RemoteNode> {
-        if (sortedSource !== rawNodes || sortedPrefs != currentPrefs || sortedQuery != query) {
-            sortedNodes = NodeSorter.filterAndSort(rawNodes, currentPrefs, query)
+    private fun clearProjectionCache() {
+        sortedSource = null
+        sortedKey = null
+        sortedNodes = emptyList()
+        projectedSource = null
+        projectedBaseKey = null
+        projectedThumbPolicyKey = null
+        projectedNodes = emptyList()
+        projectedItems = emptyList()
+        projectedIndexByPath = emptyMap()
+        projectedThumbKinds = emptyArray()
+        projectedIndexByThumbKey = emptyMap()
+        projectedSelected = emptySet()
+        projectedThumbnails = emptyMap()
+        projectedHiddenTotal = 0
+    }
+
+    /** Sorting is the expensive part of a re-projection; thumbnails, columns and selection don't change it. */
+    private fun sortedView(key: SortKey): List<RemoteNode> {
+        if (sortedSource !== rawNodes || sortedKey != key) {
+            sortedNodes = NodeSorter.filterAndSort(rawNodes, currentPrefs, key.query)
             sortedSource = rawNodes
-            sortedPrefs = currentPrefs
-            sortedQuery = query
+            sortedKey = key
         }
         return sortedNodes
     }
@@ -1073,64 +1182,186 @@ class BrowserStore(
     private fun reprojectState() {
         val current = _state.value
         val activeHost = current.activeHostId?.let(::HostId)
-        val leaving = deleting.filter { it.first == activeHost }.map { it.second }.toSet()
-        val sorted = sortedView(current.searchQuery).filterNot { it.path in leaving }
-        val hiddenTotal = rawNodes.count { it.isHidden && it.path !in leaving }
+        val leaving = if (deleting.isEmpty() || activeHost == null) {
+            emptySet()
+        } else {
+            deleting.mapNotNullTo(HashSet()) { (host, path) -> path.takeIf { host == activeHost } }
+        }
         val cols = currentPrefs.columns
         val thumbsOn = thumbnails != null && currentPrefs.thumbnailMode != ThumbnailMode.NEVER
-        // A file shows its thumbnail if its kind is on and the user hasn't removed its own.
-        fun canShowThumbnail(node: RemoteNode) =
-            PreviewClassifier.thumbnailKindOf(node)?.let(currentPrefs::showsThumbnailsOf) == true
-        fun showsThumbnail(node: RemoteNode) =
-            thumbsOn && activeHost != null && canShowThumbnail(node) && !currentPrefs.hidesThumbnailOf(activeHost, node.path)
-        val previousItems = lastItemsByPath
-        val uiItems = sorted.map { node ->
-            val symlinkTarget = (node as? RemoteNode.Symlink)?.targetPath
-            val item = FileItemUi(
-                path = node.path.value,
-                fullName = node.name,
-                displayName = NameTruncator.truncate(node.name, cols),
-                kind = FileKindClassifier.classify(node).toUi(),
-                extensionBadge = FileKindClassifier.badgeOf(node),
-                isDirectory = node.isNavigableDirectory,
-                isSymlink = node is RemoteNode.Symlink,
-                symlinkTarget = symlinkTarget,
-                isHidden = node.isHidden,
-                sizeFormatted = when {
-                    symlinkTarget != null -> "→ $symlinkTarget"
-                    node.isNavigableDirectory -> "DIR"
-                    else -> ByteSizeFormatter.format(node.sizeBytes)
-                },
-                sizeBytes = node.sizeBytes,
-                octalPermissions = node.permissions.toCompactOctal(),
-                rwxPermissions = node.permissions.toRwxString(),
-                modeBits = node.permissions.mode,
-                owner = node.owner,
-                group = node.group,
-                modifiedAtEpochMillis = node.modifiedAtEpochMillis,
-                isSelected = node.path.value in current.selectedPaths,
-                thumbnailPath = activeHost?.takeIf { showsThumbnail(node) }
-                    ?.let { host -> thumbnailPaths[ThumbnailUseCase.keyOf(host, node.path)] },
-            )
-            // Same instance for an unchanged file: Compose then skips its tile entirely.
-            previousItems[item.path]?.takeIf { it == item } ?: item
+        val sortKey = SortKey(
+            showDotfiles = currentPrefs.showDotfiles,
+            foldersFirst = currentPrefs.foldersFirst,
+            sortField = currentPrefs.sortField,
+            sortDirection = currentPrefs.sortDirection,
+            query = current.searchQuery,
+        )
+        val baseKey = BaseKey(activeHost, leaving, sortKey, cols)
+        val thumbPolicyKey = ThumbPolicyKey(thumbsOn, currentPrefs.thumbnailKinds, currentPrefs.hiddenThumbnails)
+
+        fun showsThumbnail(idx: Int): Boolean {
+            if (!thumbsOn || activeHost == null) return false
+            val kind = projectedThumbKinds[idx] ?: return false
+            return currentPrefs.showsThumbnailsOf(kind) && !currentPrefs.hidesThumbnailOf(activeHost, projectedNodes[idx].path)
         }
-        lastItemsByPath = uiItems.associateBy { it.path }
-        val selectedWithThumbnails = if (thumbsOn && activeHost != null && current.selectionMode) {
-            sorted.filter { it.path.value in current.selectedPaths && canShowThumbnail(it) }
+
+        if (projectedSource !== rawNodes || projectedBaseKey != baseKey) {
+            val sorted = sortedView(sortKey)
+            val visibleNodes = if (leaving.isEmpty()) sorted else sorted.filterNot { it.path in leaving }
+            val previousByPath = if (projectedItems.isEmpty()) emptyMap() else projectedItems.associateBy { it.path }
+            val indexByPath = HashMap<String, Int>(visibleNodes.size)
+            val thumbKinds = arrayOfNulls<ThumbnailKind>(visibleNodes.size)
+            val indexByThumbKey = HashMap<String, Int>()
+            val uiItems = ArrayList<FileItemUi>(visibleNodes.size)
+            val visibleSelected = if (current.selectedPaths.isEmpty()) emptySet() else LinkedHashSet<String>()
+
+            for (idx in visibleNodes.indices) {
+                val node = visibleNodes[idx]
+                val pathStr = node.path.value
+                indexByPath[pathStr] = idx
+                val selected = pathStr in current.selectedPaths
+                if (selected && visibleSelected is MutableSet<String>) visibleSelected += pathStr
+                val thumbKind = PreviewClassifier.thumbnailKindOf(node)
+                thumbKinds[idx] = thumbKind
+                val thumbKey = if (activeHost != null && thumbKind != null) ThumbnailUseCase.keyOf(activeHost, node.path) else null
+                if (thumbKey != null) indexByThumbKey[thumbKey] = idx
+                val showThumb = thumbKey != null && thumbsOn && currentPrefs.showsThumbnailsOf(thumbKind!!) &&
+                    !currentPrefs.hidesThumbnailOf(activeHost!!, node.path)
+                val symlinkTarget = (node as? RemoteNode.Symlink)?.targetPath
+                val item = FileItemUi(
+                    path = pathStr,
+                    fullName = node.name,
+                    displayName = NameTruncator.truncate(node.name, cols),
+                    kind = FileKindClassifier.classify(node).toUi(),
+                    extensionBadge = FileKindClassifier.badgeOf(node),
+                    isDirectory = node.isNavigableDirectory,
+                    isSymlink = node is RemoteNode.Symlink,
+                    symlinkTarget = symlinkTarget,
+                    isHidden = node.isHidden,
+                    sizeFormatted = when {
+                        symlinkTarget != null -> "→ $symlinkTarget"
+                        node.isNavigableDirectory -> "DIR"
+                        else -> ByteSizeFormatter.format(node.sizeBytes)
+                    },
+                    sizeBytes = node.sizeBytes,
+                    octalPermissions = node.permissions.toCompactOctal(),
+                    rwxPermissions = node.permissions.toRwxString(),
+                    modeBits = node.permissions.mode,
+                    owner = node.owner,
+                    group = node.group,
+                    modifiedAtEpochMillis = node.modifiedAtEpochMillis,
+                    isSelected = selected,
+                    thumbnailPath = if (showThumb) thumbnailPaths[thumbKey] else null,
+                )
+                // Same instance for an unchanged file: Compose then skips its tile entirely.
+                uiItems += previousByPath[pathStr]?.takeIf { it == item } ?: item
+            }
+
+            projectedSource = rawNodes
+            projectedBaseKey = baseKey
+            projectedThumbPolicyKey = thumbPolicyKey
+            projectedNodes = visibleNodes
+            projectedItems = uiItems
+            projectedIndexByPath = indexByPath
+            projectedThumbKinds = thumbKinds
+            projectedIndexByThumbKey = indexByThumbKey
+            projectedSelected = visibleSelected
+            projectedThumbnails = thumbnailPaths
+            projectedHiddenTotal = if (currentPrefs.showDotfiles) 0 else rawNodes.count { it.isHidden && it.path !in leaving }
         } else {
-            emptyList()
+            // Fast path: base rows did not change; patch only the items whose selection or thumbnail changed.
+            val visibleSelected = if (current.selectedPaths.isEmpty()) {
+                emptySet()
+            } else {
+                current.selectedPaths.filterTo(LinkedHashSet()) { it in projectedIndexByPath }
+            }
+            var mutable: ArrayList<FileItemUi>? = null
+            fun ensureMutable(): ArrayList<FileItemUi> = mutable ?: ArrayList(projectedItems).also { mutable = it }
+
+            if (visibleSelected != projectedSelected) {
+                for (path in projectedSelected) {
+                    if (path !in visibleSelected) {
+                        val idx = projectedIndexByPath[path] ?: continue
+                        val list = ensureMutable()
+                        list[idx] = list[idx].copy(isSelected = false)
+                    }
+                }
+                for (path in visibleSelected) {
+                    if (path !in projectedSelected) {
+                        val idx = projectedIndexByPath[path] ?: continue
+                        val list = ensureMutable()
+                        list[idx] = list[idx].copy(isSelected = true)
+                    }
+                }
+                projectedSelected = visibleSelected
+            }
+
+            if (thumbPolicyKey != projectedThumbPolicyKey) {
+                for ((key, idx) in projectedIndexByThumbKey) {
+                    val nextThumb = if (showsThumbnail(idx)) thumbnailPaths[key] else null
+                    val currentItem = (mutable ?: projectedItems)[idx]
+                    if (currentItem.thumbnailPath != nextThumb) {
+                        ensureMutable()[idx] = currentItem.copy(thumbnailPath = nextThumb)
+                    }
+                }
+                projectedThumbPolicyKey = thumbPolicyKey
+                projectedThumbnails = thumbnailPaths
+            } else if (thumbnailPaths !== projectedThumbnails) {
+                val previous = projectedThumbnails
+                for ((key, value) in thumbnailPaths) {
+                    if (previous[key] != value) {
+                        val idx = projectedIndexByThumbKey[key] ?: continue
+                        val nextThumb = if (showsThumbnail(idx)) value else null
+                        val currentItem = (mutable ?: projectedItems)[idx]
+                        if (currentItem.thumbnailPath != nextThumb) {
+                            ensureMutable()[idx] = currentItem.copy(thumbnailPath = nextThumb)
+                        }
+                    }
+                }
+                if (previous.isNotEmpty()) {
+                    for ((key, _) in previous) {
+                        if (key !in thumbnailPaths) {
+                            val idx = projectedIndexByThumbKey[key] ?: continue
+                            val currentItem = (mutable ?: projectedItems)[idx]
+                            if (currentItem.thumbnailPath != null) {
+                                ensureMutable()[idx] = currentItem.copy(thumbnailPath = null)
+                            }
+                        }
+                    }
+                }
+                projectedThumbnails = thumbnailPaths
+            }
+
+            if (mutable != null) projectedItems = mutable
         }
-        val selectionThumbnails = when {
-            selectedWithThumbnails.any { showsThumbnail(it) } -> SelectionThumbnails.REMOVE
-            selectedWithThumbnails.isNotEmpty() -> SelectionThumbnails.RESTORE
-            else -> null
+
+        val selectionThumbnails = if (thumbsOn && activeHost != null && current.selectionMode && projectedSelected.isNotEmpty()) {
+            var anyWithThumb = false
+            var anyShown = false
+            for (path in projectedSelected) {
+                val idx = projectedIndexByPath[path] ?: continue
+                val kind = projectedThumbKinds[idx] ?: continue
+                if (!currentPrefs.showsThumbnailsOf(kind)) continue
+                anyWithThumb = true
+                if (!currentPrefs.hidesThumbnailOf(activeHost, projectedNodes[idx].path)) {
+                    anyShown = true
+                    break
+                }
+            }
+            when {
+                anyShown -> SelectionThumbnails.REMOVE
+                anyWithThumb -> SelectionThumbnails.RESTORE
+                else -> null
+            }
+        } else {
+            null
         }
         _state.update {
             it.copy(
-                items = uiItems,
-                totalCount = uiItems.size,
-                hiddenCount = if (currentPrefs.showDotfiles) 0 else hiddenTotal,
+                items = projectedItems,
+                selectedPaths = projectedSelected,
+                totalCount = projectedItems.size,
+                hiddenCount = if (currentPrefs.showDotfiles) 0 else projectedHiddenTotal,
                 gridColumns = cols.value,
                 showDotfiles = currentPrefs.showDotfiles,
                 showSize = currentPrefs.showSize,
@@ -1144,6 +1375,29 @@ class BrowserStore(
             )
         }
     }
+
+    private data class SortKey(
+        val showDotfiles: Boolean,
+        val foldersFirst: Boolean,
+        val sortField: SortField,
+        val sortDirection: SortDirection,
+        val query: String,
+    )
+
+    private data class BaseKey(
+        val hostId: HostId?,
+        val leaving: Set<RemotePath>,
+        val sortKey: SortKey,
+        val columns: GridColumns,
+    )
+
+    private data class ThumbPolicyKey(
+        val thumbsOn: Boolean,
+        val thumbnailKinds: Set<ThumbnailKind>,
+        val hiddenThumbnails: Set<String>,
+    )
+
+    private enum class LoadMode { OPEN, PULL_REFRESH, SILENT_REFRESH }
 
     private companion object {
         const val THUMBNAIL_BATCH_MS = 120L
@@ -1159,6 +1413,13 @@ private class PendingPaste(val clip: ClipboardUi, val destDir: RemotePath, confl
     val replaceable: Set<RemotePath> = run {
         val folders = clip.sources.filterIndexedTo(HashSet()) { i, _ -> clip.items[i].isDirectory }
         conflicts.filterNot { it.existing.isNavigableDirectory || it.source in folders }.mapTo(HashSet()) { it.source }
+    }
+}
+
+private fun breadcrumbsOf(path: RemotePath): List<BreadcrumbSegmentUi> {
+    val segments = path.segments()
+    return segments.mapIndexed { idx, seg ->
+        BreadcrumbSegmentUi(label = seg.label, fullPath = seg.fullPath.value, isCurrent = idx == segments.lastIndex)
     }
 }
 

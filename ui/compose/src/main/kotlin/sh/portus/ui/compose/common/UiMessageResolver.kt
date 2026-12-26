@@ -200,7 +200,10 @@ fun UiMessage.toSpanishText(): String = when (this) {
     is UiMessage.FolderCreated -> "Carpeta «$name» creada"
     is UiMessage.Renamed -> "Renombrado: $oldName → $newName"
     is UiMessage.Deleted -> countLabel(count, "elemento eliminado", "elementos eliminados")
-    is UiMessage.ChmodApplied -> "chmod $octal aplicado a ${countLabel(count, "elemento", "elementos")}"
+    is UiMessage.ChmodApplied -> {
+        val mode = if (directoryOctal != null) "$octal (carpetas $directoryOctal)" else octal
+        "chmod $mode aplicado a ${countLabel(count, "elemento", "elementos")}"
+    }
     is UiMessage.Copied -> countLabel(count, "elemento copiado", "elementos copiados")
     is UiMessage.Moved -> countLabel(count, "elemento movido", "elementos movidos")
     is UiMessage.TransfersFinished -> sentence()
