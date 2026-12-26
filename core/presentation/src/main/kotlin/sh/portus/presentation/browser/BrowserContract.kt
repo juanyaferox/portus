@@ -164,7 +164,12 @@ sealed interface BrowserDialogUi {
     /** «Archivo vacío»: the name of a new empty file in this folder. */
     data class CreateFile(val name: String = "") : BrowserDialogUi
     data class Rename(val targetPath: String, val currentName: String, val newName: String) : BrowserDialogUi
-    data class DeleteConfirm(val paths: List<String>, val displayNames: List<String>) : BrowserDialogUi
+    data class DeleteConfirm(
+        val paths: List<String>,
+        val displayNames: List<String>,
+        /** Some of them are folders, which go with everything inside. */
+        val hasFolders: Boolean = false,
+    ) : BrowserDialogUi
     data class EditPath(val rawPath: String) : BrowserDialogUi
     data class AddBookmark(val path: String, val label: String) : BrowserDialogUi
 

@@ -351,10 +351,11 @@ class BrowserStore(
             is BrowserIntent.OpenDeleteConfirm -> {
                 if (intent.paths.isEmpty()) return
                 val names = intent.paths.map { p -> RemotePath.of(p).name }
+                val hasFolders = rawNodes.any { it is RemoteNode.Directory && it.path.value in intent.paths }
                 _state.update {
                     it.copy(
                         inspector = null,
-                        dialog = BrowserDialogUi.DeleteConfirm(intent.paths, names),
+                        dialog = BrowserDialogUi.DeleteConfirm(intent.paths, names, hasFolders),
                     )
                 }
             }

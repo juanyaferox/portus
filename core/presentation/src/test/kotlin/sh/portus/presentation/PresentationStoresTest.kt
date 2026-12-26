@@ -325,6 +325,10 @@ class PresentationStoresTest {
             assertTrue(h.browserStore.state.value.items.any { it.fullName == "certs" })
 
             // Delete folder
+            h.browserStore.dispatch(BrowserIntent.OpenDeleteConfirm(listOf("/srv/nginx.conf")))
+            assertEquals(false, (h.browserStore.state.value.dialog as BrowserDialogUi.DeleteConfirm).hasFolders)
+            h.browserStore.dispatch(BrowserIntent.OpenDeleteConfirm(listOf("/srv/nginx.conf", "/srv/certs")))
+            assertEquals(true, (h.browserStore.state.value.dialog as BrowserDialogUi.DeleteConfirm).hasFolders)
             h.browserStore.dispatch(BrowserIntent.OpenDeleteConfirm(listOf("/srv/certs")))
             h.browserStore.dispatch(BrowserIntent.ConfirmDialog)
             h.storeScope.advanceUntilIdle()

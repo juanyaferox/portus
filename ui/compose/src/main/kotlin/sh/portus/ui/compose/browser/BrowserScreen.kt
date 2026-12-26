@@ -1350,13 +1350,19 @@ private fun BrowserActionDialog(
         is BrowserDialogUi.DeleteConfirm -> PortusDialog(
             onDismissRequest = dismiss,
             eyebrow = "servidor remoto",
-            title = "¿Eliminar ${countLabel(dialog.paths.size, "elemento", "elementos")}?",
-            confirmLabel = "Eliminar",
+            title = dialog.displayNames.singleOrNull()?.let { "¿Borrar «$it»?" } ?: "¿Borrar ${dialog.paths.size} elementos?",
+            confirmLabel = "Borrar",
             onConfirm = confirm,
             tone = DialogTone.DANGER,
         ) {
-            PortusDialogText("Se borran para siempre del servidor: no van a ninguna papelera.")
-            NameList(dialog.displayNames)
+            PortusDialogText(
+                when {
+                    !dialog.hasFolders -> "No se puede deshacer."
+                    dialog.paths.size == 1 -> "Se borra con todo lo que tiene dentro. No se puede deshacer."
+                    else -> "Las carpetas se borran con todo lo que tienen dentro. No se puede deshacer."
+                },
+            )
+            if (dialog.displayNames.size > 1) NameList(dialog.displayNames)
         }
         is BrowserDialogUi.ConfirmDisconnect -> PortusDialog(
             onDismissRequest = dismiss,
