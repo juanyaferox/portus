@@ -46,7 +46,11 @@ class ServerCopyTest {
             RemotePath.of("/srv/b.txt") to FakeSftpSession.fileNode(RemotePath.of("/srv/b.txt"), sizeBytes = 20),
             RemotePath.of("/dst") to FakeSftpSession.dirNode(RemotePath.of("/dst")),
         )
-        val engine = FakeSftpEngine(expectedPassword = "pw", sessionFactory = { FakeSftpSession(RemotePath.of("/srv"), nodes) })
+        var allowsCopyOnceBack = false
+        val engine = FakeSftpEngine(
+            expectedPassword = "pw",
+            sessionFactory = { FakeSftpSession(RemotePath.of("/srv"), nodes).apply { shellCopyAllowed = allowsCopyOnceBack } },
+        )
         val coordinator = SessionCoordinator(engine, hosts, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher), FakeLastSessionStore())
         val manageHosts = ManageHostsService(hosts, bookmarks, vault, coordinator, SequentialIdGenerator())
         val mutate = MutateRemoteNodeService(coordinator, hosts, MutableStateFlow(emptyList()))
@@ -101,6 +105,20 @@ class ServerCopyTest {
         assertEquals(PasteReport(rig.both, serverCopyTurnedOff = true), rig.copyBoth(id))
         assertEquals(2, rig.session.phoneCopies, "every item still gets copied")
         assertFalse(rig.copyOnServerOf(id))
+    }
+
+    @Test
+    fun `If the link drops during cp, the server copies again once it is back and the setting stays on`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val id = rig.host(copyOnServer = true)
+        rig.session.shellCopyDropsLink = true
+        rig.allowsCopyOnceBack = true
+
+        assertEquals(PasteReport(rig.both), rig.copyBoth(id))
+        assertEquals(2, rig.engine.connectCalls)
+        assertEquals(2, rig.session.serverCopies)
+        assertEquals(0, rig.session.phoneCopies)
+        assertTrue(rig.copyOnServerOf(id))
     }
 
     @Test
