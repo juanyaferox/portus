@@ -310,6 +310,24 @@ class CopyBetweenServersTest {
     }
 
     @Test
+    fun `The small files of a folder are read and written many at once`() = test {
+        listOf(pc, nas).forEach { it.fs.smallFilesAtOnce = true }
+        pc.folder("/srv/web")
+        pc.folder("/srv/web/img")
+        val files = (1..150).associate { "/srv/web/${if (it % 2 == 0) "img/" else ""}f$it.txt" to bytes(it * 40, seed = it) } +
+            ("/srv/web/film.mkv" to big)
+        for ((path, contents) in files) pc.file(path, contents)
+
+        copy("/srv/web")
+        val task = finish()
+
+        assertEquals(FolderFiles(found = 151, done = 151, failed = 0, listed = true), task.folderFiles)
+        assertEquals(files.keys + "/srv/web/img", nas.paths("/srv/web"))
+        for ((path, contents) in files) assertArrayEquals(contents, nas.contentOf(path), path)
+        assertTrue(pc.fs.filesAtOnce > 100 && nas.fs.filesAtOnce > 100, "read ${pc.fs.filesAtOnce}, written ${nas.fs.filesAtOnce}")
+    }
+
+    @Test
     fun `What can not be read of a folder is left out and told, and the rest arrives`() = test {
         pc.folder("/srv/fotos")
         pc.file("/srv/fotos/a.jpg", bytes(5_000))
