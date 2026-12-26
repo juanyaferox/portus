@@ -1293,7 +1293,7 @@ class ScreensRenderTest {
                 state = HostsState(
                     hosts = listOf(
                         HostCardUi(
-                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@feroxmain.duckdns.org:2222",
+                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@servidor1.example.org:2222",
                             username = "ferox", accentKey = "emerald", access = HostAccess.PASSWORD, status = HostCardStatus.Idle,
                             initialPath = "~/portus",
                             bookmarks = listOf(
@@ -1332,7 +1332,7 @@ class ScreensRenderTest {
                 state = HostsState(
                     hosts = listOf(
                         HostCardUi(
-                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@feroxmain.duckdns.org:2222",
+                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@servidor1.example.org:2222",
                             username = "ferox", accentKey = "emerald", access = HostAccess.PASSWORD, status = HostCardStatus.Lost,
                             initialPath = "~/portus", bookmarks = emptyList(),
                             lastConnectedAtEpochMillis = System.currentTimeMillis() - 600_000L,
@@ -1359,7 +1359,7 @@ class ScreensRenderTest {
                 state = HostsState(
                     hosts = listOf(
                         HostCardUi(
-                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@feroxmain.duckdns.org:2222",
+                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@servidor1.example.org:2222",
                             username = "ferox", accentKey = "emerald", access = HostAccess.PASSWORD, status = HostCardStatus.Closed,
                             initialPath = "~/portus", bookmarks = emptyList(),
                             lastConnectedAtEpochMillis = System.currentTimeMillis() - 600_000L,
@@ -1414,7 +1414,7 @@ class ScreensRenderTest {
                 state = HostsState(
                     hosts = listOf(
                         HostCardUi(
-                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@feroxmain.duckdns.org:2222",
+                            id = "1", name = "PC", initials = "PC", addressDisplay = "ferox@servidor1.example.org:2222",
                             username = "ferox", accentKey = "emerald", access = HostAccess.PASSWORD, status = HostCardStatus.Idle,
                             initialPath = "~/portus", bookmarks = emptyList(),
                         ),
