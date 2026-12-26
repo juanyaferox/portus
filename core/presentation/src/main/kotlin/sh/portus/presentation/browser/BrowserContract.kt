@@ -210,6 +210,8 @@ data class BrowserState(
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
     val isMutating: Boolean = false,
+    /** Discreet explorer strip label while a remote mutation runs («Borrando 3…», «Copiando 2…»). */
+    val activeOperation: String? = null,
     val errorMessage: UiMessage? = null,
     val link: SessionLinkUi = SessionLinkUi.Connected,
 ) {

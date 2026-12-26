@@ -25,8 +25,6 @@ data class TransferItemUi(
     val id: String,
     val fileName: String,
     val hostName: String,
-    /** Where it goes / comes from: "nas → Descargas/Portus", "nas:/srv/uploads". */
-    val routeText: String,
     val direction: TransferDirectionUi,
     val status: TransferStatusUi,
     val progressFraction: Float?,
@@ -34,6 +32,8 @@ data class TransferItemUi(
     /** Finished archive that left unreadable items out: «2 elementos omitidos: …». */
     val skippedNote: String? = null,
     val isFolder: Boolean = false,
+    val canOpen: Boolean = false,
+    val canShare: Boolean = false,
     val canPause: Boolean,
     val canResume: Boolean,
     val canRetry: Boolean,
@@ -72,6 +72,12 @@ enum class ConflictChoice {
     SKIP,
 }
 
+/** Confirmation before cancelling multiple transfers or losing substantial progress. */
+data class CancelAllConfirmUi(
+    val count: Int,
+    val bytesDoneLabel: String?,
+)
+
 data class TransfersState(
     val items: List<TransferItemUi> = emptyList(),
     val activeCount: Int = 0,
@@ -91,6 +97,7 @@ data class TransfersState(
     val maxConcurrent: Int = 3,
     val pendingShare: PendingShareUi? = null,
     val uploadConflict: UploadConflictUi? = null,
+    val cancelAllConfirm: CancelAllConfirmUi? = null,
     val isPlanningUpload: Boolean = false,
 ) {
     val hasAnyTransfer: Boolean get() = items.isNotEmpty()
@@ -106,11 +113,20 @@ sealed interface TransfersIntent {
     data class Cancel(val transferId: String) : TransfersIntent
     data object PauseAll : TransfersIntent
     data object ResumeAll : TransfersIntent
+    data object RequestCancelAll : TransfersIntent
+    data object ConfirmCancelAll : TransfersIntent
+    data object DismissCancelAll : TransfersIntent
     data object CancelAll : TransfersIntent
     data object ClearFinished : TransfersIntent
 
     /** Removes one finished (completed / failed / cancelled) row from the queue. */
     data class Dismiss(val transferId: String) : TransfersIntent
+
+    /** Opens a completed download locally or jumps to a completed upload's folder. */
+    data class OpenFinished(val transferId: String) : TransfersIntent
+
+    /** Shares a completed local download through Android's share sheet. */
+    data class ShareFinished(val transferId: String) : TransfersIntent
 
     /** Files picked with the system document picker, uploaded to [destinationPath]. */
     data class UploadFiles(val hostId: String, val destinationPath: String, val refs: List<String>) : TransfersIntent
@@ -129,4 +145,7 @@ sealed interface TransfersIntent {
 
 sealed interface TransfersEffect {
     data class ShowMessage(val message: UiMessage) : TransfersEffect
+    data class OpenLocalFile(val absolutePath: String, val fileName: String, val mimeType: String) : TransfersEffect
+    data class ShareLocalFile(val absolutePath: String, val fileName: String, val mimeType: String) : TransfersEffect
+    data class OpenRemoteFolder(val hostId: String, val folderPath: String) : TransfersEffect
 }
