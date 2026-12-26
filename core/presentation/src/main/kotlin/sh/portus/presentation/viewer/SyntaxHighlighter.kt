@@ -9,6 +9,7 @@ enum class SyntaxLanguage {
     INI,
     XML,
     C_LIKE,
+    RUST,
     PYTHON,
     SQL,
     MARKDOWN,
@@ -45,20 +46,23 @@ object SyntaxHighlighter {
 
     private val literals = setOf("true", "false", "null", "none", "nil", "yes", "no", "on", "off", "undefined")
 
+    private val cLikeKeywords = setOf(
+        "fun", "val", "var", "class", "object", "interface", "enum", "data", "sealed", "when", "if", "else",
+        "for", "while", "do", "return", "import", "package", "private", "public", "protected", "internal",
+        "override", "suspend", "const", "let", "function", "async", "await", "new", "this", "static", "void",
+        "int", "long", "float", "double", "boolean", "char", "struct", "typedef", "include", "define", "fn",
+        "pub", "impl", "use", "mod", "match", "func", "go", "defer", "type", "switch", "case", "break",
+        "continue", "try", "catch", "finally", "throw", "throws", "extends", "implements", "export", "from",
+        "default", "resource", "variable", "provider", "module", "output", "locals", "data",
+    )
+
     private val keywords: Map<SyntaxLanguage, Set<String>> = mapOf(
         SyntaxLanguage.SHELL to setOf(
             "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in",
             "function", "return", "export", "local", "readonly", "source", "set", "unset", "exit", "shift", "trap",
         ),
-        SyntaxLanguage.C_LIKE to setOf(
-            "fun", "val", "var", "class", "object", "interface", "enum", "data", "sealed", "when", "if", "else",
-            "for", "while", "do", "return", "import", "package", "private", "public", "protected", "internal",
-            "override", "suspend", "const", "let", "function", "async", "await", "new", "this", "static", "void",
-            "int", "long", "float", "double", "boolean", "char", "struct", "typedef", "include", "define", "fn",
-            "pub", "impl", "use", "mod", "match", "func", "go", "defer", "type", "switch", "case", "break",
-            "continue", "try", "catch", "finally", "throw", "throws", "extends", "implements", "export", "from",
-            "default", "resource", "variable", "provider", "module", "output", "locals", "data",
-        ),
+        SyntaxLanguage.C_LIKE to cLikeKeywords,
+        SyntaxLanguage.RUST to cLikeKeywords,
         SyntaxLanguage.PYTHON to setOf(
             "def", "class", "import", "from", "as", "return", "if", "elif", "else", "for", "while", "try", "except",
             "finally", "with", "lambda", "yield", "pass", "break", "continue", "raise", "in", "is", "not", "and",
@@ -207,7 +211,7 @@ object SyntaxHighlighter {
         while (i < end) {
             val c = line[i]
             when {
-                c == '"' || (c == '\'' && language != SyntaxLanguage.LOG && !isApostrophe(line, i)) || (c == '`' && language == SyntaxLanguage.C_LIKE) -> {
+                c == '"' || (c == '\'' && language != SyntaxLanguage.LOG && !isApostrophe(line, i) && !isLifetime(line, i, language)) || (c == '`' && language == SyntaxLanguage.C_LIKE) -> {
                     val close = closingQuote(line, i, end)
                     fill(kinds, i, close, TokenKind.STRING)
                     i = close
@@ -225,6 +229,10 @@ object SyntaxHighlighter {
     /** `don't`, `it's`: an apostrophe between letters does not open a string. */
     private fun isApostrophe(line: String, i: Int): Boolean =
         i > 0 && line[i - 1].isLetter() && i + 1 < line.length && line[i + 1].isLetter()
+
+    /** Rust's `<'a>`: there, only a quote closed after one character (`'a'`, `'\n'`) opens a literal. */
+    private fun isLifetime(line: String, i: Int, language: SyntaxLanguage): Boolean =
+        language == SyntaxLanguage.RUST && line.getOrNull(i + 1) != '\\' && line.getOrNull(i + 2) != '\''
 
     private fun closingQuote(line: String, start: Int, end: Int): Int {
         val quote = line[start]
@@ -255,6 +263,7 @@ object SyntaxHighlighter {
             val firstNonBlank = line.indexOfFirst { !it.isWhitespace() }
             if (firstNonBlank >= 0 && line[firstNonBlank] == ';') return firstNonBlank
         }
+        val slashComment = language == SyntaxLanguage.C_LIKE || language == SyntaxLanguage.RUST
         var quote: Char? = null
         var i = 0
         while (i < line.length) {
@@ -269,10 +278,11 @@ object SyntaxHighlighter {
                 continue
             }
             when {
-                (c == '"' || c == '\'') && !isApostrophe(line, i) -> quote = c
+                (c == '"' || c == '\'') && !isApostrophe(line, i) && !isLifetime(line, i, language) -> quote = c
+                c == '`' && language == SyntaxLanguage.C_LIKE -> quote = c // template literals hold URLs
                 hashComment && c == '#' && (i == 0 || line[i - 1].isWhitespace()) -> return i
-                language == SyntaxLanguage.C_LIKE && c == '/' && i + 1 < line.length && (line[i + 1] == '/' || line[i + 1] == '*') -> return i
-                language == SyntaxLanguage.C_LIKE && c == '#' && line.substring(0, i).isBlank() -> return null // preprocessor
+                slashComment && c == '/' && i + 1 < line.length && (line[i + 1] == '/' || line[i + 1] == '*') -> return i
+                slashComment && c == '#' && line.substring(0, i).isBlank() -> return null // preprocessor
                 language == SyntaxLanguage.SQL && c == '-' && i + 1 < line.length && line[i + 1] == '-' -> return i
             }
             i++

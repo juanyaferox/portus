@@ -34,6 +34,7 @@ import java.io.IOException
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -71,7 +72,8 @@ class PreviewRemoteFileService(
 
         val budget = maxBytes.coerceAtLeast(1)
         val reportedSize = node.sizeBytes
-        val start = if (window == PreviewWindow.TAIL && reportedSize > budget) reportedSize - budget else 0L
+        val tailStart = (reportedSize - budget).let { it + it % 2 } // even: UTF-16 characters start there
+        val start = if (window == PreviewWindow.TAIL && reportedSize > budget) tailStart else 0L
         val bytes = when (val read = ops.readRange(realPath, start, budget)) {
             is DomainResult.Failure -> return@withActiveSession read
             is DomainResult.Success -> read.value
@@ -81,7 +83,15 @@ class PreviewRemoteFileService(
         val effectiveWindow = if (start > 0L) PreviewWindow.TAIL else PreviewWindow.HEAD
         val hasMoreAfter = start + bytes.size < totalBytes || (reportedSize <= 0L && bytes.size >= budget)
 
-        if (TextPreviewDecoder.looksBinary(bytes)) {
+        var utf16 = if (start == 0L) TextPreviewDecoder.utf16Of(bytes) else null
+        var isBinary = utf16 == null && TextPreviewDecoder.looksBinary(bytes)
+        if (isBinary && start > 0L) {
+            // The end of a UTF-16 file looks binary; the mark that tells it is at the beginning.
+            val fileStart = ops.readRange(realPath, 0L, 2) as? DomainResult.Success
+            utf16 = fileStart?.let { TextPreviewDecoder.utf16Of(it.value) }
+            isBinary = utf16 == null
+        }
+        if (isBinary) {
             return@withActiveSession DomainResult.ok(
                 TextPreview(
                     path = path,
@@ -101,6 +111,7 @@ class PreviewRemoteFileService(
             bytes = bytes,
             startsMidFile = start > 0L,
             endsMidFile = hasMoreAfter,
+            utf16 = utf16,
         )
         DomainResult.ok(
             TextPreview(
@@ -135,21 +146,34 @@ object TextPreviewDecoder {
         return suspicious * 100 / n > 10
     }
 
-    fun decode(bytes: ByteArray, startsMidFile: Boolean, endsMidFile: Boolean): Decoded {
+    /** The UTF-16 variant of a file, told by the byte order mark it starts with. */
+    fun utf16Of(fileStart: ByteArray): Charset? = when {
+        fileStart.size < 2 -> null
+        fileStart[0] == 0xFF.toByte() && fileStart[1] == 0xFE.toByte() -> StandardCharsets.UTF_16LE
+        fileStart[0] == 0xFE.toByte() && fileStart[1] == 0xFF.toByte() -> StandardCharsets.UTF_16BE
+        else -> null
+    }
+
+    fun decode(bytes: ByteArray, startsMidFile: Boolean, endsMidFile: Boolean, utf16: Charset? = null): Decoded {
+        val (raw, charsetName) = if (utf16 != null) {
+            val from = if (startsMidFile) 0 else 2 // the mark
+            String(bytes, from, (bytes.size - from) / 2 * 2, utf16) to "UTF-16"
+        } else {
+            decodeBytes(bytes, startsMidFile, endsMidFile)
+        }
+        val text = raw.replace("\r\n", "\n").replace('\r', '\n')
+        // Drop the partial first line, when a line break is reasonably close.
+        val firstBreak = if (startsMidFile) text.indexOf('\n') else -1
+        return Decoded(if (firstBreak in 0 until 16 * 1024) text.substring(firstBreak + 1) else text, charsetName)
+    }
+
+    private fun decodeBytes(bytes: ByteArray, startsMidFile: Boolean, endsMidFile: Boolean): Pair<String, String> {
         var from = 0
         var to = bytes.size
 
         if (startsMidFile) {
-            // Skip UTF-8 continuation bytes left over from a split character...
+            // Skip UTF-8 continuation bytes left over from a split character.
             while (from < to && (bytes[from].toInt() and 0xC0) == 0x80) from++
-            // ...and the partial first line, when a line break is reasonably close.
-            val scanLimit = minOf(to, from + 16 * 1024)
-            for (i in from until scanLimit) {
-                if (bytes[i] == '\n'.code.toByte()) {
-                    from = i + 1
-                    break
-                }
-            }
         } else if (to - from >= 3 &&
             bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()
         ) {
@@ -158,17 +182,22 @@ object TextPreviewDecoder {
 
         if (endsMidFile) to = trimIncompleteUtf8Tail(bytes, from, to)
 
-        val slice = ByteBuffer.wrap(bytes, from, (to - from).coerceAtLeast(0))
-        val utf8 = StandardCharsets.UTF_8.newDecoder()
+        val length = (to - from).coerceAtLeast(0)
+        val strictUtf8 = StandardCharsets.UTF_8.newDecoder()
             .onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT)
-        val (raw, charset) = try {
-            utf8.decode(slice).toString() to "UTF-8"
+        return try {
+            strictUtf8.decode(ByteBuffer.wrap(bytes, from, length)).toString() to "UTF-8"
         } catch (_: CharacterCodingException) {
-            String(bytes, from, (to - from).coerceAtLeast(0), StandardCharsets.ISO_8859_1) to "ISO-8859-1"
+            // A UTF-8 file with some broken bytes still has more good accents than bad ones.
+            val utf8 = String(bytes, from, length, StandardCharsets.UTF_8)
+            val broken = utf8.count { it == '\uFFFD' }
+            if (utf8.count { it > '\u007F' } >= broken * 2) {
+                utf8 to "UTF-8"
+            } else {
+                String(bytes, from, length, Charset.forName("windows-1252")) to "windows-1252"
+            }
         }
-        val normalized = raw.replace("\r\n", "\n").replace('\r', '\n')
-        return Decoded(normalized, charset)
     }
 
     /** Drops a trailing, incomplete multi-byte UTF-8 sequence cut by the end of the read window. */

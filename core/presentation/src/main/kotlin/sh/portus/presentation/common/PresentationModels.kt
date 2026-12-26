@@ -190,6 +190,10 @@ sealed interface UiMessage {
         val others: Int,
         val isUpload: Boolean?,
     ) : UiMessage
+
+    /** A text too big for the clipboard: only its beginning, or its end ([isEnd]), was copied. */
+    data class CopiedPartly(val isEnd: Boolean) : UiMessage
+    data object CopyRefused : UiMessage
     data object NothingSelectedToUpload : UiMessage
     data object DeviceAuthUnavailable : UiMessage
     data class ValidationError(val reason: ValidationReason) : UiMessage
