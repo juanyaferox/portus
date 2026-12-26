@@ -52,10 +52,11 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
     * «Copiar N elementos» o «Mover N elementos», hacia «servidor:/ruta».
     * El número en grande, el total (los archivos por tamaño, las carpetas contadas aparte) y los nombres en una línea.
     * **Pegar aquí** pega; **Descartar** vacía el portapapeles; la «×» (o bajar la hoja) cierra sin perder lo copiado.
-  * **Copiar en el servidor** (en la ficha de cada servidor, apagado por defecto): las copias dentro del servidor las hace el propio servidor con `cp`, sin pasar los datos por el móvil.
+  * **Copiar dentro del servidor:** en servidores con la extensión SFTP `copy-data` (OpenSSH 9.0 o posterior), las copias las hace siempre el propio servidor por SFTP, sin pasar los datos por el móvil, sin necesitar shell ni activar nada, conservando permisos, fechas y enlaces y dejando seguir navegando mientras copia. Si falla o se cancela, no deja nada a medias y nunca toca un destino que ya existe.
+  * **Copiar en el servidor (`cp`)** (en la ficha de cada servidor, apagado por defecto): solo hace falta en servidores que no ofrecen `copy-data`.
     * Al activarlo se comprueba con la sesión abierta que la cuenta puede usar `cp`. Sin conexión, o si la cuenta es solo SFTP, no se activa y lo dice.
     * Si una copia con `cp` falla (por ejemplo, porque han quitado el permiso), esa copia sigue por el móvil, lo avisa y el ajuste se desactiva.
-    * Mejoras pendientes: la extensión SFTP `copy-data` (#4) y pegar entre servidores distintos (#5).
+    * Mejora pendiente: pegar entre servidores distintos (#5).
 * **Sistema de diseño propio «Instrument»:** estética de instrumento de hardware, tipografía **Doto (matriz de puntos) + Instrument Sans + JetBrains Mono** embebida e iconografía vectorial sin emojis. Ver [MASTER.md](design-system/portus/MASTER.md).
 
 ## Fase 3 — Transferencias robustas
