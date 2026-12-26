@@ -35,6 +35,7 @@ import sh.portus.domain.model.ConflictPolicy
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.LocalFileRef
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.RetryReason
 import sh.portus.domain.model.SftpError
@@ -44,10 +45,16 @@ import sh.portus.domain.model.TransferTask
 import sh.portus.domain.model.UploadPlan
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.SaveHostRequest
+import sh.portus.domain.port.outbound.NoOpTransferBackgroundBridge
+import sh.portus.domain.port.outbound.TransferBackgroundBridge
 import sh.portus.domain.service.ManageHostsService
 import sh.portus.domain.service.RetryPolicy
 import sh.portus.domain.service.SessionCoordinator
 import sh.portus.domain.service.TransferRemoteFileService
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TransferEngineTest {
@@ -57,6 +64,7 @@ class TransferEngineTest {
         maxConcurrent: Int = 3,
         retryPolicy: RetryPolicy = RetryPolicy(),
         val network: FakeNetworkMonitor = FakeNetworkMonitor(),
+        bridge: TransferBackgroundBridge = NoOpTransferBackgroundBridge,
     ) {
         val dispatcher = StandardTestDispatcher(testScope.testScheduler)
         val scope = TestScope(dispatcher)
@@ -85,6 +93,7 @@ class TransferEngineTest {
             localSourceGateway = sources,
             networkMonitor = network,
             retryPolicy = retryPolicy,
+            backgroundBridge = bridge,
         )
         var hostId: HostId = HostId("unset")
 
@@ -574,6 +583,146 @@ class TransferEngineTest {
             assertEquals(listOf("a.bin", "sub.zip"), downloads.map { byId.getValue(it).fileName })
             assertEquals(listOf("up.txt"), uploads.map { byId.getValue(it).fileName })
             assertEquals(byId.keys, (downloads + uploads).toSet(), "nothing queued that was not handed back")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `the bridge hears one change at a time, so a stale list never lands after the last one`() = runTest {
+        val heard = Collections.synchronizedList(mutableListOf<Int>())
+        val telling = CountDownLatch(1)
+        val toldEmpty = CountDownLatch(1)
+        val slowBridge = object : TransferBackgroundBridge by NoOpTransferBackgroundBridge {
+            override fun onActiveTransfersChanged(activeTasks: List<TransferTask>, pausedTasks: List<TransferTask>) {
+                if (activeTasks.isNotEmpty()) {
+                    telling.countDown()
+                    toldEmpty.await(300, TimeUnit.MILLISECONDS)
+                }
+                heard += activeTasks.size
+                if (activeTasks.isEmpty()) toldEmpty.countDown()
+            }
+        }
+        val h = Harness(this, bridge = slowBridge)
+        try {
+            h.connect()
+            h.fs.putFile(RemotePath.of("/srv/a.bin"), bytes(10))
+            val canceller = thread {
+                telling.await()
+                h.service.cancelAllActive()
+            }
+            h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/a.bin")))
+            canceller.join()
+
+            assertEquals(listOf(1, 0), heard.toList())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `the bridge hears how the last transfer ended before it hears that none is left`() = runTest {
+        val heard = mutableListOf<String>()
+        val bridge = object : TransferBackgroundBridge by NoOpTransferBackgroundBridge {
+            override fun onActiveTransfersChanged(activeTasks: List<TransferTask>, pausedTasks: List<TransferTask>) {
+                if (activeTasks.isEmpty() && heard.lastOrNull() != "none left") heard += "none left"
+            }
+            override fun onTransferCompleted(task: TransferTask, localFile: LocalFileRef) {
+                heard += task.fileName
+            }
+            override fun onUploadCompleted(task: TransferTask, remotePath: RemotePath) {
+                heard += task.fileName
+            }
+        }
+        val h = Harness(this, bridge = bridge)
+        try {
+            h.connect()
+            h.fs.putFile(RemotePath.of("/srv/a.bin"), bytes(10))
+            h.sources.add("ref:up", "up.txt", "hola".toByteArray())
+
+            h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/a.bin")))
+            h.scope.advanceUntilIdle()
+            val plan = (h.service.planUpload(h.hostId, RemotePath.of("/srv"), listOf("ref:up")) as DomainResult.Success).value
+            h.service.enqueueUploads(plan, ConflictPolicy.KEEP_BOTH)
+            h.scope.advanceUntilIdle()
+
+            assertEquals(listOf("a.bin", "none left", "up.txt", "none left"), heard)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `the bridge is told which transfers are paused besides the active ones`() = runTest {
+        var active = emptyList<String>()
+        var paused = emptyList<String>()
+        val bridge = object : TransferBackgroundBridge by NoOpTransferBackgroundBridge {
+            override fun onActiveTransfersChanged(activeTasks: List<TransferTask>, pausedTasks: List<TransferTask>) {
+                active = activeTasks.map { it.fileName }
+                paused = pausedTasks.map { it.fileName }
+            }
+        }
+        val h = Harness(this, bridge = bridge)
+        try {
+            h.connect()
+            h.fs.putFile(RemotePath.of("/srv/a.bin"), bytes(64 * 1024))
+            h.fs.putFile(RemotePath.of("/srv/b.bin"), bytes(64 * 1024))
+            val gate = Channel<Unit>(Channel.UNLIMITED)
+            h.fs.chunkGate = { _, _ -> gate.receive() }
+            h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/a.bin"), RemotePath.of("/srv/b.bin")))
+            h.scope.advanceUntilIdle()
+
+            h.service.pauseTransfer(h.task("a.bin").id)
+            repeat(2) { gate.send(Unit) }
+            h.scope.advanceUntilIdle()
+            assertEquals(listOf("b.bin") to listOf("a.bin"), active to paused)
+
+            h.service.cancelTransfer(h.task("a.bin").id)
+            h.scope.advanceUntilIdle()
+            assertEquals(listOf("b.bin") to emptyList<String>(), active to paused)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a slow completion report finishes before the bridge hears no transfers are left`() = runTest {
+        val heard = Collections.synchronizedList(mutableListOf<String>())
+        val reportingA = CountDownLatch(1)
+        val heardEmpty = CountDownLatch(1)
+        val bridge = object : TransferBackgroundBridge by NoOpTransferBackgroundBridge {
+            override fun onTransferCompleted(task: TransferTask, localFile: LocalFileRef) {
+                if (task.fileName == "a.bin") {
+                    reportingA.countDown()
+                    heardEmpty.await(300, TimeUnit.MILLISECONDS)
+                }
+                heard += task.fileName
+            }
+
+            override fun onActiveTransfersChanged(activeTasks: List<TransferTask>, pausedTasks: List<TransferTask>) {
+                if (activeTasks.isEmpty() && heard.lastOrNull() != "none left") {
+                    heard += "none left"
+                    heardEmpty.countDown()
+                }
+            }
+        }
+        val h = Harness(this, bridge = bridge)
+        try {
+            h.connect()
+            h.fs.putFile(RemotePath.of("/srv/a.bin"), bytes(10))
+            h.fs.putFile(RemotePath.of("/srv/b.bin"), bytes(64 * 1024))
+            val bGate = Channel<Unit>(Channel.UNLIMITED)
+            h.fs.chunkGate = { path, _ -> if (path.name == "b.bin") bGate.receive() }
+            h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/a.bin"), RemotePath.of("/srv/b.bin")))
+
+            val canceller = thread {
+                reportingA.await(2, TimeUnit.SECONDS)
+                h.service.cancelTransfer(h.task("b.bin").id)
+            }
+            h.scope.advanceUntilIdle()
+            canceller.join()
+
+            assertEquals(listOf("a.bin", "none left"), heard.toList())
         } finally {
             h.close()
         }
