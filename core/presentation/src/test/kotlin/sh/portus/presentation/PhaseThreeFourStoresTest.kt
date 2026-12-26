@@ -443,6 +443,25 @@ class PhaseThreeFourStoresTest {
     }
 
     @Test
+    fun `a phone folder shows in the listing as soon as it starts going up`() = runTest {
+        val h = Harness(this)
+        try {
+            val hostId = h.connect()
+            h.sources.addFolder("tree:fotos", "fotos", mapOf("a.jpg" to ByteArray(50_000)))
+            val gate = Channel<Unit>(Channel.UNLIMITED)
+            h.fs.chunkGate = { _, _ -> gate.receive() }
+
+            h.transfersStore.dispatch(TransfersIntent.UploadFolder(hostId, "/srv", "tree:fotos"))
+            h.scope.advanceUntilIdle()
+
+            assertEquals(TransferStatusUi.RUNNING, h.transfersStore.state.value.items.single().status)
+            assertTrue(h.browser.state.value.items.any { it.fullName == "fotos" }, "${h.browser.state.value.items.map { it.fullName }}")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
     fun `queue items can be paused and resumed, and closing a busy tab asks first`() = runTest {
         val h = Harness(this)
         try {
