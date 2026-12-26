@@ -355,19 +355,22 @@ class JschServerCopyTest {
     @Test
     fun `The user can go on browsing during a copy, and cancelling it leaves nothing behind`(@TempDir tempDir: Path) = runBlocking(Dispatchers.IO) {
         val folder = folderOfThree(tempDir)
-        val reachedB = CountDownLatch(1)
-        val goOn = CountDownLatch(1)
-        withSession(tempDir, sftp = embedded(whenCreating("b.txt") { reachedB.countDown(); goOn.await() })) { session ->
-            val copy = launch { session.copyData(folder.remote(), tempDir.resolve("copy").remote()) }
-            reachedB.await()
-            assertTrue(session.listDirectory(folder.remote()).isSuccess, "browsing waits for nobody")
-            assertTrue(tempDir.resolve("copy").exists())
+        // One of them is the last one copied, whatever the order the folder is listed in.
+        for (name in listOf("a.txt", "b.txt", "c.txt")) {
+            val reached = CountDownLatch(1)
+            val goOn = CountDownLatch(1)
+            withSession(tempDir, sftp = embedded(whenCreating(name) { reached.countDown(); goOn.await() })) { session ->
+                val copy = launch { session.copyData(folder.remote(), tempDir.resolve("copy").remote()) }
+                reached.await()
+                assertTrue(session.listDirectory(folder.remote()).isSuccess, "browsing waits for nobody")
+                assertTrue(tempDir.resolve("copy").exists())
 
-            copy.cancel()
-            goOn.countDown()
-            copy.join()
-            assertFalse(tempDir.resolve("copy").exists())
-            assertTrue(session.isAlive)
+                copy.cancel()
+                goOn.countDown()
+                copy.join()
+                assertFalse(tempDir.resolve("copy").exists(), "cancelled at $name")
+                assertTrue(session.isAlive)
+            }
         }
     }
 
