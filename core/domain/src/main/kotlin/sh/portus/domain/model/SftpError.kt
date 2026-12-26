@@ -78,6 +78,15 @@ enum class FailureReason {
     /** The phone has no space left for the download. */
     LOCAL_STORAGE_FULL,
 
+    /** The server has no space left for what it was sent. */
+    REMOTE_STORAGE_FULL,
+
+    /** An edited text has a character that its file's encoding does not. */
+    CHARACTER_NOT_IN_ENCODING,
+
+    /** A file cannot be saved because its folder, which takes the new version first, lets nothing in. */
+    FOLDER_NOT_WRITABLE,
+
     /** The remote file changed while it was being downloaded. */
     REMOTE_FILE_CHANGED,
 
