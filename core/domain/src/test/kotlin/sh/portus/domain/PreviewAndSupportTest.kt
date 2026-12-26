@@ -97,7 +97,7 @@ class PreviewAndSupportTest {
         assertEquals("a_b", TransferRemoteFileService.sanitizeRemoteName("a\u0000b"))
         assertEquals(
             RemotePath.of("/srv/.photo.jpg.portus-part"),
-            TransferRemoteFileService.uploadTempPathFor(RemotePath.of("/srv/photo.jpg")),
+            TransferRemoteFileService.uploadTempPathFor(RemotePath.of("/srv/photo.jpg"), number = 1),
         )
     }
 
