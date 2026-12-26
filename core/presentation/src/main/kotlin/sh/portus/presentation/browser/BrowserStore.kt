@@ -192,6 +192,7 @@ class BrowserStore(
                     it.copy(
                         tabs = tabs,
                         activeHostId = nextActive,
+                        freeBytes = if (nextActive == previousActive) it.freeBytes else null,
                         currentPath = path,
                         defaultPath = defPath,
                         canNavigateBack = computeCanNavigateBack(nextActive),
@@ -408,6 +409,7 @@ class BrowserStore(
             current.copy(
                 activeHostId = hostId,
                 defaultPath = target.defaultPath.value,
+                freeBytes = null,
                 tabs = current.tabs.map { it.copy(isActive = it.hostId == hostId) },
                 canNavigateBack = computeCanNavigateBack(hostId),
                 selectionMode = false,
@@ -610,7 +612,7 @@ class BrowserStore(
                             isLoading = false,
                             isRefreshing = false,
                             errorMessage = null,
-                            freeBytes = null,
+                            freeBytes = if (it.currentPath == resolved.value) it.freeBytes else null,
                         )
                     }
                     reprojectState()

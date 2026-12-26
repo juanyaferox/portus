@@ -2,6 +2,7 @@ package sh.portus.domain.contract
 
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -592,7 +593,10 @@ class FakeSftpSession(
         return DomainResult.ok(children)
     }
 
-    override suspend fun freeBytes(path: RemotePath): Long? = fs.freeBytes
+    override suspend fun freeBytes(path: RemotePath): Long? {
+        yield() // It is another question to the server: its answer comes after the listing.
+        return fs.freeBytes
+    }
 
     override suspend fun stat(path: RemotePath): DomainResult<RemoteNode, SftpError> {
         checkFailure()?.let { return DomainResult.err(it) }

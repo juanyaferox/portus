@@ -1,6 +1,7 @@
 package sh.portus.presentation
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -368,6 +369,33 @@ class PhaseThreeFourStoresTest {
             assertNull(sheetFor(ClipboardMode.MOVE).shortOfSpace, "moving takes no more room")
             h.fs.freeBytes = 4_096
             assertNull(sheetFor(ClipboardMode.COPY).shortOfSpace)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `what is left on the disk stays while its folder reloads, and goes when the server changes`() = runTest {
+        val h = Harness(this)
+        try {
+            val nas = h.connect()
+            h.connect("vps", "10.8.0.6")
+            h.browser.dispatch(BrowserIntent.ActivateHost(nas))
+            h.fs.freeBytes = 4_000
+            h.browser.dispatch(BrowserIntent.Refresh)
+            h.scope.advanceUntilIdle()
+
+            val shown = mutableListOf<String?>()
+            val watching = h.scope.launch { h.browser.state.collect { shown += it.freeSpace } }
+            h.browser.dispatch(BrowserIntent.Refresh)
+            h.scope.advanceUntilIdle()
+            assertEquals(setOf("3.9 KB"), shown.toSet())
+            watching.cancel()
+
+            h.fs.listGate = { awaitCancellation() }
+            h.browser.dispatch(BrowserIntent.ActivateHost(h.browser.state.value.tabs.single { it.hostName == "vps" }.hostId))
+            h.scope.advanceUntilIdle()
+            assertNull(h.browser.state.value.freeSpace, "that was the other server's")
         } finally {
             h.close()
         }
