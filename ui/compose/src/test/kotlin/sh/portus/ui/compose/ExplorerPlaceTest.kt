@@ -14,7 +14,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -163,12 +165,27 @@ class ExplorerPlaceTest {
         assertTrue("$sign level with $crumb", sign.center.y in crumb.top..crumb.bottom)
     }
 
+    private fun assertPullingRefreshes() {
+        intents.clear()
+        compose.onRoot().performTouchInput { swipeDown(startY = height * 0.4f, endY = height * 0.9f, durationMillis = 400) }
+        compose.waitForIdle()
+        assertEquals(listOf<BrowserIntent>(BrowserIntent.Refresh), intents)
+    }
+
     @Test
-    fun aFolderThatCouldNotBeReadSaysSoInsteadOfEmpty() {
+    fun anEmptyFolderCanBePulledToRefresh() {
+        show(folder("/srv", emptyList()))
+        compose.onNodeWithText("CARPETA VACÍA").assertIsDisplayed()
+        assertPullingRefreshes()
+    }
+
+    @Test
+    fun aFolderThatCouldNotBeReadSaysSoInsteadOfEmptyAndCanBePulledToRefresh() {
         show(folder("/srv", emptyList()).copy(errorMessage = UiMessage.ConnectionError(ErrorKind.PERMISSION_DENIED, "srv")))
         compose.onNodeWithText("CARPETA VACÍA").assertDoesNotExist()
         compose.onNodeWithText("00").assertDoesNotExist()
         compose.onNodeWithText("0").assertDoesNotExist()
         compose.onNodeWithText("Reintentar").assertIsDisplayed()
+        assertPullingRefreshes()
     }
 }

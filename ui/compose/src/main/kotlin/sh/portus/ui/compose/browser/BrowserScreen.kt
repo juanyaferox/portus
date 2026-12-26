@@ -6,6 +6,7 @@ import sh.portus.designsystem.compose.components.PortusMenu
 import sh.portus.designsystem.compose.components.CellHeader
 import sh.portus.designsystem.compose.components.DockClearance
 import sh.portus.designsystem.compose.components.PortusMotion
+import sh.portus.designsystem.compose.components.PortusPullPixels
 import sh.portus.designsystem.compose.components.PortusRunningPixels
 import sh.portus.designsystem.compose.components.PortusScreenSwitch
 import sh.portus.designsystem.compose.components.PortusAppear
@@ -50,6 +51,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -254,6 +256,7 @@ fun BrowserScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ColumnScope.BrowserFolderBody(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
+    val pull = rememberPullToRefreshState()
     // File list (columns == 1) or grid (columns >= 2), with pinch-to-zoom between modes
     Box(
         modifier = Modifier
@@ -267,6 +270,14 @@ private fun ColumnScope.BrowserFolderBody(state: BrowserState, onIntent: (Browse
         PullToRefreshBox(
             isRefreshing = state.isRefreshing,
             onRefresh = { onIntent(BrowserIntent.Refresh) },
+            state = pull,
+            indicator = {
+                PortusPullPixels(
+                    pulled = { pull.distanceFraction },
+                    refreshing = state.isRefreshing,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
+            },
             modifier = Modifier.fillMaxSize(),
         ) {
             // A new folder slides in from the side it was reached from; a new layout fades in place.
@@ -967,31 +978,36 @@ private val FileItemUi.metaOverflow: TextOverflow
 private fun EmptyFolder(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
     val colors = PortusThemeTokens.colors
     val dot = PortusThemeTokens.dot
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-                .padding(horizontal = 28.dp)
-                .padding(bottom = 96.dp),
-        ) {
-            Text(
-                text = if (state.isUnread) "--" else "00",
-                style = dot.stat,
-                color = colors.border,
-            )
-            Spacer(Modifier.height(8.dp))
-            PortusMicroLabel(
-                text = when {
-                    state.isUnread -> "no se pudo abrir"
-                    state.searchQuery.isNotBlank() -> "sin coincidencias"
-                    else -> "carpeta vacía"
-                },
-            )
-            state.errorMessage?.let { err ->
-                Spacer(Modifier.height(10.dp))
-                Text(text = err.toSpanishText(), fontSize = 13.sp, color = colors.danger, textAlign = TextAlign.Center)
-                Spacer(Modifier.height(14.dp))
-                PortusMiniPill(label = "Reintentar", active = true, onClick = { onIntent(BrowserIntent.Refresh) })
+    // A list of one, so that it can be pulled down to refresh like any other folder.
+    LazyColumn(Modifier.fillMaxSize()) {
+        item {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .fillParentMaxSize()
+                    .padding(horizontal = 28.dp)
+                    .padding(bottom = 96.dp),
+            ) {
+                Text(
+                    text = if (state.isUnread) "--" else "00",
+                    style = dot.stat,
+                    color = colors.border,
+                )
+                Spacer(Modifier.height(8.dp))
+                PortusMicroLabel(
+                    text = when {
+                        state.isUnread -> "no se pudo abrir"
+                        state.searchQuery.isNotBlank() -> "sin coincidencias"
+                        else -> "carpeta vacía"
+                    },
+                )
+                state.errorMessage?.let { err ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(text = err.toSpanishText(), fontSize = 13.sp, color = colors.danger, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(14.dp))
+                    PortusMiniPill(label = "Reintentar", active = true, onClick = { onIntent(BrowserIntent.Refresh) })
+                }
             }
         }
     }
