@@ -102,6 +102,7 @@ fun UiMessage.toastTone(): ToastTone = when (this) {
     is UiMessage.ServerCopyNotAllowed,
     is UiMessage.ServerCopyTurnedOff,
     is UiMessage.NoViewerApp,
+    is UiMessage.LocalFileMissing,
     is UiMessage.UploadsSkipped,
     UiMessage.NothingSelectedToUpload,
     UiMessage.DeviceAuthUnavailable,
