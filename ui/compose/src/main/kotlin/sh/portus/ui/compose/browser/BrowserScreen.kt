@@ -120,6 +120,7 @@ import sh.portus.ui.compose.common.hostAccentColor
 import sh.portus.ui.compose.common.rememberThumbnail
 import sh.portus.ui.compose.common.toSpanishText
 import sh.portus.ui.compose.common.toTileDensity
+import sh.portus.ui.compose.transfers.OperationStrip
 import sh.portus.ui.compose.transfers.PendingShareBanner
 import sh.portus.ui.compose.transfers.TransferStrip
 
@@ -185,6 +186,9 @@ fun BrowserScreen(
             }
             PortusAppear(visible = transfers.summary != null) {
                 TransferStrip(state = transfers, onOpen = { onTransfersIntent(TransfersIntent.OpenSheet) })
+            }
+            PortusAppear(value = state.activeOperation) { op ->
+                OperationStrip(label = op)
             }
             PortusAppear(value = transfers.pendingShare) { pending ->
                 PendingShareBanner(

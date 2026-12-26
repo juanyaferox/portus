@@ -99,6 +99,7 @@ class BrowserStore(
     private var sortedPrefs: UserPreferences? = null
     private var sortedQuery: String? = null
     private var sortedNodes: List<RemoteNode> = emptyList()
+    private val operations = mutableListOf<String>()
     private var lastItemsByPath: Map<String, FileItemUi> = emptyMap()
 
     init {
@@ -820,10 +821,11 @@ class BrowserStore(
         val hostId = _state.value.activeHostId ?: return
         val insp = _state.value.inspector ?: return
         val perms = PosixPermissions(insp.modeBits)
+        val remotePaths = insp.targetPaths.map { RemotePath.of(it) }
+        val opLabel = if (remotePaths.size == 1) "Cambiando permisos…" else "Cambiando permisos a ${remotePaths.size}…"
         _state.update { it.copy(inspector = insp.copy(isApplying = true)) }
         scope.launch {
-            val remotePaths = insp.targetPaths.map { RemotePath.of(it) }
-            when (val res = mutateRemote.chmodAll(HostId(hostId), remotePaths, perms)) {
+            when (val res = working(opLabel) { mutateRemote.chmodAll(HostId(hostId), remotePaths, perms) }) {
                 is DomainResult.Success -> {
                     _state.update {
                         it.copy(
@@ -890,7 +892,10 @@ class BrowserStore(
                 }
             }
             is BrowserDialogUi.Rename -> scope.launch {
-                when (val res = mutateRemote.rename(HostId(hostId), RemotePath.of(dialog.targetPath), dialog.newName)) {
+                val res = working("Renombrando…") {
+                    mutateRemote.rename(HostId(hostId), RemotePath.of(dialog.targetPath), dialog.newName)
+                }
+                when (res) {
                     is DomainResult.Success -> {
                         _state.update { it.copy(selectionMode = false, selectedPaths = emptySet()) }
                         _effects.emit(BrowserEffect.ShowMessage(UiMessage.Renamed(dialog.currentName, res.value.name)))
@@ -901,7 +906,8 @@ class BrowserStore(
             }
             is BrowserDialogUi.DeleteConfirm -> scope.launch {
                 val targets = dialog.paths.map { RemotePath.of(it) }
-                when (val res = mutateRemote.deleteAll(HostId(hostId), targets)) {
+                val opLabel = if (targets.size == 1) "Borrando…" else "Borrando ${targets.size}…"
+                when (val res = working(opLabel) { mutateRemote.deleteAll(HostId(hostId), targets) }) {
                     is DomainResult.Success -> {
                         _state.update { it.copy(selectionMode = false, selectedPaths = emptySet()) }
                         _effects.emit(BrowserEffect.ShowMessage(UiMessage.Deleted(res.value)))
@@ -956,11 +962,17 @@ class BrowserStore(
         val destDir = RemotePath.of(_state.value.currentPath)
         val sources = clip.paths.map { RemotePath.of(it) }
 
+        val opLabel = when (clip.mode) {
+            ClipboardMode.COPY -> if (sources.size == 1) "Copiando…" else "Copiando ${sources.size}…"
+            ClipboardMode.MOVE -> if (sources.size == 1) "Moviendo…" else "Moviendo ${sources.size}…"
+        }
         _state.update { it.copy(isMutating = true, pasteSheetOpen = false) }
         scope.launch {
-            val res = when (clip.mode) {
-                ClipboardMode.COPY -> mutateRemote.copyAll(HostId(hostId), sources, destDir)
-                ClipboardMode.MOVE -> mutateRemote.moveAll(HostId(hostId), sources, destDir).map { CopyReport(it) }
+            val res = working(opLabel) {
+                when (clip.mode) {
+                    ClipboardMode.COPY -> mutateRemote.copyAll(HostId(hostId), sources, destDir)
+                    ClipboardMode.MOVE -> mutateRemote.moveAll(HostId(hostId), sources, destDir).map { CopyReport(it) }
+                }
             }
             _state.update { it.copy(isMutating = false) }
             when (res) {
@@ -977,6 +989,18 @@ class BrowserStore(
                 }
                 is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
             }
+        }
+    }
+
+    /** Says [label] in the explorer while [change] runs on the server; with several at once, the last to start. */
+    private suspend fun <T> working(label: String, change: suspend () -> T): T {
+        operations += label
+        _state.update { it.copy(activeOperation = operations.last()) }
+        try {
+            return change()
+        } finally {
+            operations -= label
+            _state.update { it.copy(activeOperation = operations.lastOrNull()) }
         }
     }
 

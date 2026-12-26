@@ -121,6 +121,15 @@ class MainActivity : FragmentActivity(), PlatformActions {
             }
         }
 
+    override fun localFileExists(absolutePath: String): Boolean =
+        if (absolutePath.startsWith("content://")) {
+            runCatching {
+                contentResolver.openAssetFileDescriptor(absolutePath.toUri(), "r")?.use { true } ?: false
+            }.getOrDefault(false)
+        } else {
+            File(absolutePath).exists()
+        }
+
     override fun openLocalFile(absolutePath: String, fileName: String, mimeType: String): Boolean {
         val uri = uriFor(absolutePath) ?: return false
         val view = Intent(Intent.ACTION_VIEW).apply {
