@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Timeout
 import sh.portus.domain.contract.FakeSftpEngine
 import sh.portus.domain.contract.FakeSftpSession
 import sh.portus.domain.contract.SftpEngineContractSuite
+import sh.portus.domain.contract.SftpTransferOpsContractSuite
 import sh.portus.domain.model.ConnectionTarget
 import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostId
@@ -20,6 +21,11 @@ class FakeSftpEngineContractTest {
 
     @Test
     fun `and also as a server that offers copy-data`() = verify { offersCopyData = true }
+
+    @Test
+    fun `its transfers satisfy the same SftpTransferOpsContractSuite as the real ones`() = runTest {
+        SftpTransferOpsContractSuite.verifyAll(FakeSftpSession(), RemotePath.ROOT)
+    }
 
     private fun verify(server: FakeSftpSession.() -> Unit) = runTest {
         val root = mapOf(RemotePath.ROOT to FakeSftpSession.dirNode(RemotePath.ROOT))

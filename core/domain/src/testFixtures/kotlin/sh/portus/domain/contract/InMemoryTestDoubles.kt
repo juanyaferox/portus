@@ -59,6 +59,7 @@ import sh.portus.domain.port.outbound.UploadSource
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 
 class FakeClock(var currentMillis: Long = 1_700_000_000_000L) : ClockPort {
@@ -310,8 +311,9 @@ class InMemoryRandomAccessSink : RandomAccessSink {
 class FakeRemoteFileSystem(
     initialNodes: Map<RemotePath, RemoteNode> = emptyMap(),
 ) {
-    val nodes = LinkedHashMap<RemotePath, RemoteNode>(initialNodes)
-    val contents = LinkedHashMap<RemotePath, ByteArray>()
+    /** Transfers and tests touch them at once: go through a copy (`toList()`), which is taken in one go. */
+    val nodes: MutableMap<RemotePath, RemoteNode> = Collections.synchronizedMap(LinkedHashMap(initialNodes))
+    val contents: MutableMap<RemotePath, ByteArray> = Collections.synchronizedMap(LinkedHashMap())
 
     /** Faults consumed by the next transfers: kill the session after N bytes of the attempt. */
     val transferFaults = ArrayDeque<TransferFault>()
@@ -320,14 +322,26 @@ class FakeRemoteFileSystem(
     var bytesDownloaded: Long = 0L
     var bytesUploaded: Long = 0L
 
-    /** Mimics servers with posix-rename@openssh.com (rename replaces an existing target). */
-    var posixRename: Boolean = false
+    /** Mimics servers with posix-rename@openssh.com, as OpenSSH: a rename told to can replace a file. */
+    var posixRename: Boolean = true
+
+    /** Mimics servers where «Foto.jpg» and «foto.jpg» are the same name (macOS, Windows). Only renames mind it. */
+    var ignoresCase: Boolean = false
 
     /** Files whose reads fail with the given error (e.g. PermissionDenied for a root-owned file). */
     val unreadable = LinkedHashMap<RemotePath, SftpError>()
 
     /** Called before every folder listing; tests suspend here to catch a long listing half way. */
     var listGate: (suspend (path: RemotePath) -> Unit)? = null
+
+    /** Called before every rename; tests change the folder here just before it, as another client would. */
+    var renameGate: (suspend (from: RemotePath, to: RemotePath) -> Unit)? = null
+
+    /** Called before every copy through the phone; tests leave half of it or drop the link here. */
+    var copyGate: (suspend (from: RemotePath, to: RemotePath) -> Unit)? = null
+
+    /** Called before every deletion; tests suspend here to catch a long one half way. */
+    var deleteGate: (suspend (path: RemotePath) -> Unit)? = null
 
     /** Called before every chunk; tests suspend here to simulate a slow link (pause/cancel mid-transfer). */
     var chunkGate: (suspend (path: RemotePath, bytesSentInAttempt: Long) -> Unit)? = null
@@ -349,8 +363,8 @@ class FakeSftpSession(
     initialNodes: Map<RemotePath, RemoteNode> = emptyMap(),
     val fs: FakeRemoteFileSystem = FakeRemoteFileSystem(initialNodes),
 ) : SftpSession {
-    val nodes: LinkedHashMap<RemotePath, RemoteNode> get() = fs.nodes
-    val fileContents: LinkedHashMap<RemotePath, ByteArray> get() = fs.contents
+    val nodes: MutableMap<RemotePath, RemoteNode> get() = fs.nodes
+    val fileContents: MutableMap<RemotePath, ByteArray> get() = fs.contents
     var failNextWith: SftpError? = null
 
     /** The link died without a word: requests get no reply (they hang until cancelled). */
@@ -429,12 +443,13 @@ class FakeSftpSession(
             destination: OutputStream,
             onProgress: (bytesTransferred: Long, totalBytes: Long) -> Unit,
             isCancelled: () -> Boolean,
+            startOffset: Long,
         ): DomainResult<Long, SftpError> {
             checkFailure()?.let { return DomainResult.err(it) }
             if (path !in nodes && path !in fileContents) return DomainResult.err(SftpError.NotFound(path))
             fs.unreadable[path]?.let { return DomainResult.err(it) }
-            val content = contentOf(path)
-            val total = content.size.toLong()
+            val whole = contentOf(path)
+            val content = whole.copyOfRange(minOf(startOffset, whole.size.toLong()).toInt(), whole.size)
             var sent = 0
             while (sent < content.size || content.isEmpty()) {
                 fs.chunkGate?.invoke(path, sent.toLong())
@@ -448,9 +463,9 @@ class FakeSftpSession(
                 destination.write(content, sent, chunk)
                 sent += chunk
                 fs.bytesDownloaded += chunk
-                onProgress(sent.toLong(), total)
+                onProgress(startOffset + sent, whole.size.toLong())
             }
-            return DomainResult.ok(total)
+            return DomainResult.ok(content.size.toLong())
         }
 
         override suspend fun downloadToRandomAccess(
@@ -508,15 +523,23 @@ class FakeSftpSession(
             var pos = startOffset
             var sentThisAttempt = 0L
             val buffer = ByteArray(CHUNK_BYTES)
-            fun persist() = fs.putFile(destination, out.toByteArray())
-            persist()
+            fs.putFile(destination, out.toByteArray())
+            // A file deleted while it is being written stays deleted, though the writes go on (as on Linux).
+            fun persist() {
+                if (destination in nodes) fs.putFile(destination, out.toByteArray())
+            }
             while (true) {
                 fs.chunkGate?.invoke(destination, sentThisAttempt)
                 if (isCancelled()) {
                     persist()
                     return DomainResult.err(SftpError.Cancelled)
                 }
-                val n = source.readAt(pos, buffer, 0, buffer.size)
+                val n = try {
+                    source.readAt(pos, buffer, 0, buffer.size)
+                } catch (e: IOException) {
+                    persist()
+                    return DomainResult.err(SftpError.Disconnected(e.message))
+                }
                 if (n <= 0) break
                 faultFor(sentThisAttempt, n)?.let { fault ->
                     persist()
@@ -596,7 +619,7 @@ class FakeSftpSession(
         val target = nodes[path] ?: return DomainResult.err(SftpError.NotFound(path))
         if (!target.isNavigableDirectory) return DomainResult.err(SftpError.NotADirectory(path))
         fs.unreadable[path]?.let { return DomainResult.err(it) }
-        val children = nodes.values.filter { it.path != path && it.path.parent() == path }
+        val children = nodes.values.toList().filter { it.path != path && it.path.parent() == path }
         return DomainResult.ok(children)
     }
 
@@ -623,18 +646,19 @@ class FakeSftpSession(
         return DomainResult.ok(Unit)
     }
 
-    override suspend fun rename(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> {
+    override suspend fun rename(from: RemotePath, to: RemotePath, replace: Boolean): DomainResult<Unit, SftpError> {
+        fs.renameGate?.invoke(from, to)
         checkFailure()?.let { return DomainResult.err(it) }
         val existing = nodes[from] ?: return DomainResult.err(SftpError.NotFound(from))
-        val target = nodes[to]
-        if (target != null) {
-            val canReplace = fs.posixRename && !target.isNavigableDirectory && !existing.isNavigableDirectory
+        val target = if (fs.ignoresCase) nodes.values.toList().firstOrNull { it.path.value.equals(to.value, ignoreCase = true) } else nodes[to]
+        if (target != null && !(replace && target === existing)) {
+            val canReplace = replace && fs.posixRename && !target.isNavigableDirectory && !existing.isNavigableDirectory
             if (!canReplace) return DomainResult.err(SftpError.AlreadyExists(to))
-            nodes.remove(to)
-            fileContents.remove(to)
+            nodes.remove(target.path)
+            fileContents.remove(target.path)
         }
         val prefix = from.value + "/"
-        val descendants = nodes.entries.filter { it.key.value.startsWith(prefix) }.toList()
+        val descendants = nodes.entries.toList().filter { it.key.value.startsWith(prefix) }
         nodes.remove(from)
         nodes[to] = renameNode(existing, to)
         fileContents.remove(from)?.let { fileContents[to] = it }
@@ -648,10 +672,11 @@ class FakeSftpSession(
     }
 
     override suspend fun delete(path: RemotePath, recursive: Boolean): DomainResult<Unit, SftpError> {
+        fs.deleteGate?.invoke(path)
         checkFailure()?.let { return DomainResult.err(it) }
         if (path !in nodes) return DomainResult.err(SftpError.NotFound(path))
         val prefix = path.value + "/"
-        val toRemove = nodes.keys.filter { it == path || (recursive && it.value.startsWith(prefix)) }
+        val toRemove = nodes.keys.toList().filter { it == path || (recursive && it.value.startsWith(prefix)) }
         toRemove.forEach {
             nodes.remove(it)
             fileContents.remove(it)
@@ -671,6 +696,7 @@ class FakeSftpSession(
     }
 
     override suspend fun copy(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> {
+        fs.copyGate?.invoke(from, to)
         checkFailure()?.let { return DomainResult.err(it) }
         return copyTree(from, to).also { if (it is DomainResult.Success) phoneCopies++ }
     }
@@ -681,7 +707,7 @@ class FakeSftpSession(
         nodes[to] = renameNode(existing, to)
         fileContents[from]?.let { fileContents[to] = it.copyOf() }
         val prefix = from.value + "/"
-        val descendants = nodes.entries.filter { it.key.value.startsWith(prefix) }.toList()
+        val descendants = nodes.entries.toList().filter { it.key.value.startsWith(prefix) }
         for ((oldPath, node) in descendants) {
             val newPath = RemotePath.of(to.value + oldPath.value.removePrefix(from.value))
             nodes[newPath] = renameNode(node, newPath)

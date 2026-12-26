@@ -6,6 +6,8 @@ import sh.portus.presentation.common.DensityVariant
 import sh.portus.presentation.common.FileVisualKind
 import sh.portus.presentation.common.SortLabel
 import sh.portus.presentation.common.UiMessage
+import sh.portus.presentation.transfers.ConflictChoice
+import sh.portus.presentation.transfers.NameConflictUi
 
 data class SessionTabUi(
     val hostId: String,
@@ -103,11 +105,20 @@ data class ClipboardUi(
     val paths: List<String>,
     val mode: ClipboardMode,
     val items: List<ClipItemUi> = paths.map { ClipItemUi(it.substringAfterLast('/'), -1L, isDirectory = false) },
-)
+    val sourceHostName: String = sourceHostId,
+) {
+    /** What is left on the clipboard without [gone]; null when nothing is. */
+    fun without(gone: Set<String>): ClipboardUi? {
+        val left = paths.zip(items).filterNot { (path, _) -> path in gone }
+        return if (left.isEmpty()) null else copy(paths = left.map { it.first }, items = left.map { it.second })
+    }
+}
 
 /**
  * What «Pegar» shows before anything is pasted (the CE1 sheet): copy or move, how many, where to
  * («host:/ruta»), their names on one line and the total (files by size, folders counted apart).
+ * [throughPhoneFrom]: the other server they come from, by way of the phone; what was cut there
+ * is copied, and [originalStays].
  */
 data class PasteSheetUi(
     val isMove: Boolean,
@@ -115,9 +126,13 @@ data class PasteSheetUi(
     val destination: String,
     val names: String,
     val total: String,
+    val throughPhoneFrom: String? = null,
+    val originalStays: Boolean = false,
 )
 
-fun pasteSheetOf(clipboard: ClipboardUi, hostName: String, folder: String): PasteSheetUi {
+fun pasteSheetOf(clipboard: ClipboardUi, hostName: String, folder: String, hostId: String = clipboard.sourceHostId): PasteSheetUi {
+    val otherServer = clipboard.sourceHostId != hostId
+    val isCut = clipboard.mode == ClipboardMode.MOVE
     val files = clipboard.items.filterNot { it.isDirectory }
     val folders = clipboard.items.count { it.isDirectory }
     val bytes = ByteSizeFormatter.format(files.sumOf { it.sizeBytes.coerceAtLeast(0L) })
@@ -127,11 +142,13 @@ fun pasteSheetOf(clipboard: ClipboardUi, hostName: String, folder: String): Past
         else -> "$bytes + ${countLabel(folders, "carpeta", "carpetas")}"
     }
     return PasteSheetUi(
-        isMove = clipboard.mode == ClipboardMode.MOVE,
+        isMove = isCut && !otherServer,
         count = clipboard.items.size,
         destination = "$hostName:$folder",
         names = clipboard.items.joinToString(" · ") { it.name },
         total = total,
+        throughPhoneFrom = clipboard.sourceHostName.takeIf { otherServer },
+        originalStays = isCut && otherServer,
     )
 }
 
@@ -159,11 +176,39 @@ data class BookmarksSheetUi(
 )
 
 sealed interface BrowserDialogUi {
-    data class CreateFolder(val name: String = "") : BrowserDialogUi
+    /** Asks for a name on the server and stays open until it takes it: [error] is why it did not. */
+    sealed interface Naming : BrowserDialogUi {
+        val isSending: Boolean
+        val error: UiMessage?
+        fun with(isSending: Boolean, error: UiMessage?): Naming
+    }
+
+    data class CreateFolder(
+        val name: String = "",
+        override val isSending: Boolean = false,
+        override val error: UiMessage? = null,
+    ) : Naming {
+        override fun with(isSending: Boolean, error: UiMessage?) = copy(isSending = isSending, error = error)
+    }
 
     /** «Archivo vacío»: the name of a new empty file in this folder. */
-    data class CreateFile(val name: String = "") : BrowserDialogUi
-    data class Rename(val targetPath: String, val currentName: String, val newName: String) : BrowserDialogUi
+    data class CreateFile(
+        val name: String = "",
+        override val isSending: Boolean = false,
+        override val error: UiMessage? = null,
+    ) : Naming {
+        override fun with(isSending: Boolean, error: UiMessage?) = copy(isSending = isSending, error = error)
+    }
+
+    data class Rename(
+        val targetPath: String,
+        val currentName: String,
+        val newName: String,
+        override val isSending: Boolean = false,
+        override val error: UiMessage? = null,
+    ) : Naming {
+        override fun with(isSending: Boolean, error: UiMessage?) = copy(isSending = isSending, error = error)
+    }
     data class DeleteConfirm(val paths: List<String>, val displayNames: List<String>) : BrowserDialogUi
     data class EditPath(val rawPath: String) : BrowserDialogUi
     data class AddBookmark(val path: String, val label: String) : BrowserDialogUi
@@ -203,6 +248,8 @@ data class BrowserState(
     val pasteSheetOpen: Boolean = false,
     val selectedPaths: Set<String> = emptySet(),
     val clipboard: ClipboardUi? = null,
+    /** Some of what was going to be pasted is already in the folder: what to do with it is being asked. */
+    val pasteConflict: NameConflictUi? = null,
     val inspector: ChmodEditorUi? = null,
     val dialog: BrowserDialogUi? = null,
     val hostPicker: List<HostPickUi>? = null,
@@ -218,11 +265,11 @@ data class BrowserState(
     /** There is a tab and its server is connected: its folder can be shown and acted on. */
     val canBrowse: Boolean get() = hasActiveSession && link == SessionLinkUi.Connected
     val selectedCount: Int get() = selectedPaths.size
-    val canPasteHere: Boolean get() = clipboard != null && clipboard.sourceHostId == activeHostId
+    val canPasteHere: Boolean get() = clipboard != null && activeHostId != null
 
     /** The paste sheet, while it is open and there is something to paste here. */
     val pasteSheet: PasteSheetUi?
-        get() = clipboard?.takeIf { pasteSheetOpen && canPasteHere }?.let { pasteSheetOf(it, activeHostName ?: "", currentPath) }
+        get() = clipboard?.takeIf { pasteSheetOpen && canPasteHere }?.let { pasteSheetOf(it, activeHostName ?: "", currentPath, activeHostId!!) }
     val isAtDefaultPath: Boolean get() = currentPath == defaultPath
 
     /** The folder above exists: false only at the root. */
@@ -326,6 +373,10 @@ sealed interface BrowserIntent {
 
     data class StageClipboard(val paths: List<String>, val mode: ClipboardMode) : BrowserIntent
     data object PasteClipboard : BrowserIntent
+    data class ResolvePasteConflict(val choice: ConflictChoice) : BrowserIntent
+
+    /** Pastes nothing and keeps the clipboard. */
+    data object DismissPasteConflict : BrowserIntent
     data object CancelClipboard : BrowserIntent
 
     data object OpenHostPicker : BrowserIntent

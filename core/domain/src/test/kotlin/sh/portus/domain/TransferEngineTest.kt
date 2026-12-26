@@ -202,6 +202,45 @@ class TransferEngineTest {
     }
 
     @Test
+    fun `overwrite replaces the remote file in one step, never leaving the server without it`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val conf = RemotePath.of("/srv/nginx.conf")
+            h.fs.putFile(conf, "old".toByteArray())
+            h.fs.deleteGate = { assertFalse(it == conf, "the old file was deleted before the new one was in place") }
+            h.sources.add("ref:nginx", "nginx.conf", "server {}".toByteArray())
+
+            val plan = (h.service.planUpload(h.hostId, RemotePath.of("/srv"), listOf("ref:nginx")) as DomainResult.Success).value
+            h.service.enqueueUploads(plan, ConflictPolicy.OVERWRITE)
+            h.scope.advanceUntilIdle()
+            assertEquals("server {}", h.fs.contents[conf]?.decodeToString())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a file that takes the name at the last moment stays, and the upload goes next to it`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val photo = RemotePath.of("/srv/photo.jpg")
+            h.sources.add("ref:photo", "photo.jpg", "mine".toByteArray())
+            h.fs.renameGate = { _, to -> if (to == photo) h.fs.putFile(photo, "theirs".toByteArray()) }
+
+            val plan = (h.service.planUpload(h.hostId, RemotePath.of("/srv"), listOf("ref:photo")) as DomainResult.Success).value
+            assertFalse(plan.hasConflicts)
+            h.service.enqueueUploads(plan, ConflictPolicy.KEEP_BOTH)
+            h.scope.advanceUntilIdle()
+            assertEquals("theirs", h.fs.contents[photo]?.decodeToString())
+            assertEquals("mine", h.fs.contents[RemotePath.of("/srv/photo (1).jpg")]?.decodeToString())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
     fun `pause frees the concurrency slot and resume continues without refetching`() = runTest {
         val h = Harness(this, maxConcurrent = 1)
         try {
@@ -239,6 +278,38 @@ class TransferEngineTest {
             assertEquals((big.size + small.size).toLong(), h.fs.bytesDownloaded)
         } finally {
             h.close()
+        }
+    }
+
+    @Test
+    fun `an upload cancelled while it sends or while it is paused leaves no partial file on the server`() = runTest {
+        for (pausedFirst in listOf(false, true)) {
+            val h = Harness(this)
+            try {
+                h.connect()
+                h.sources.add("ref:big", "big.bin", bytes(1024 * 1024))
+                val gate = Channel<Unit>(Channel.UNLIMITED)
+                h.fs.chunkGate = { _, _ -> gate.receive() }
+                val plan = (h.service.planUpload(h.hostId, RemotePath.of("/srv"), listOf("ref:big")) as DomainResult.Success).value
+                h.service.enqueueUploads(plan, ConflictPolicy.KEEP_BOTH)
+                gate.send(Unit)
+                h.scope.advanceUntilIdle()
+                if (pausedFirst) {
+                    h.service.pauseTransfer(h.task("big.bin").id)
+                    gate.send(Unit)
+                    h.scope.advanceUntilIdle()
+                    assertTrue(h.task("big.bin").state is TransferState.Paused)
+                }
+                assertEquals(1, h.fs.nodes.keys.count { it.name.endsWith(".portus-part") })
+
+                h.service.cancelTransfer(h.task("big.bin").id)
+                h.scope.advanceUntilIdle()
+
+                assertEquals(TransferState.Cancelled, h.task("big.bin").state)
+                assertEquals(emptyList<RemotePath>(), h.fs.nodes.keys.filter { it.name.endsWith(".portus-part") })
+            } finally {
+                h.close()
+            }
         }
     }
 
@@ -356,6 +427,26 @@ class TransferEngineTest {
             }.awaitAll()
             assertTrue(results.all { it is DomainResult.Success }, "$results")
             assertEquals(2, h.engine.connectCalls, "one initial + exactly one reconnection")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a file whose folder is deleted from the server while it uploads fails naming that folder`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val docs = RemotePath.of("/srv/docs")
+            h.fs.nodes[docs] = FakeSftpSession.dirNode(docs)
+            h.sources.add("ref:big", "big.bin", bytes(40 * 1024))
+            h.fs.chunkGate = { path, sent -> if (sent > 0L) listOf(path, docs).forEach { h.fs.nodes.remove(it); h.fs.contents.remove(it) } }
+
+            val plan = (h.service.planUpload(h.hostId, docs, listOf("ref:big")) as DomainResult.Success).value
+            h.service.enqueueUploads(plan, ConflictPolicy.OVERWRITE)
+            h.scope.advanceUntilIdle()
+
+            assertEquals(TransferState.Failed(SftpError.NotFound(docs)), h.task("big.bin").state)
         } finally {
             h.close()
         }

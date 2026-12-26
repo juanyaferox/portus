@@ -99,10 +99,12 @@ fun UiMessage.toastTone(): ToastTone = when (this) {
     }
     is UiMessage.ValidationError -> ToastTone.ERROR
     is UiMessage.ConnectionLost,
+    is UiMessage.BlockedByTransfer,
     is UiMessage.ServerCopyNotAllowed,
     is UiMessage.ServerCopyTurnedOff,
     is UiMessage.NoViewerApp,
     is UiMessage.UploadsSkipped,
+    is UiMessage.PasteSkipped,
     UiMessage.NothingSelectedToUpload,
     UiMessage.DeviceAuthUnavailable,
     -> ToastTone.WARNING

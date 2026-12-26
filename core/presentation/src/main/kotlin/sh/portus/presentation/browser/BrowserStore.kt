@@ -15,10 +15,9 @@ import sh.portus.domain.model.ActiveSessionInfo
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.FileKindClassifier
 import sh.portus.domain.model.GridColumns
-import sh.portus.domain.model.CopyReport
 import sh.portus.domain.model.HostId
-import sh.portus.domain.model.map
 import sh.portus.domain.model.HostWithBookmarks
+import sh.portus.domain.model.PasteConflict
 import sh.portus.domain.model.PermissionBit
 import sh.portus.domain.model.PermissionScope
 import sh.portus.domain.model.PosixPermissions
@@ -27,6 +26,7 @@ import sh.portus.domain.model.PreviewKind
 import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SessionStatus
+import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.ThumbnailMode
 import sh.portus.domain.model.TransferId
 import sh.portus.domain.model.TransferOutcome
@@ -45,11 +45,15 @@ import sh.portus.domain.port.inbound.ThumbnailUseCase
 import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
 import sh.portus.domain.service.ByteSizeFormatter
 import sh.portus.domain.service.FolderArchive
+import sh.portus.presentation.transfers.ConflictChoice
+import sh.portus.presentation.transfers.NameConflictUi
 import sh.portus.presentation.transfers.TransferBatches
 import sh.portus.domain.service.NameTruncator
 import sh.portus.domain.service.NodeSorter
+import sh.portus.presentation.common.BlockedChange
 import sh.portus.presentation.common.UiMessage
 import sh.portus.presentation.common.toDomain
+import sh.portus.presentation.common.toNameError
 import sh.portus.presentation.common.toSortLabel
 import sh.portus.presentation.common.toUi
 import sh.portus.presentation.common.toUiMessage
@@ -75,7 +79,7 @@ class BrowserStore(
     private val _effects = MutableSharedFlow<BrowserEffect>(extraBufferCapacity = 16)
 
     /** Downloads are told when they are saved; a big one also while it runs. */
-    private val downloadBatches = TransferBatches(transferRemoteFile.tasks, scope)
+    private val batches = TransferBatches(transferRemoteFile.tasks, scope)
     val effects: SharedFlow<BrowserEffect> = _effects.asSharedFlow()
 
     private var rawNodes: List<RemoteNode> = emptyList()
@@ -83,7 +87,18 @@ class BrowserStore(
     private var hostsById: Map<String, HostWithBookmarks> = emptyMap()
     private var thumbnailPaths: Map<String, String> = emptyMap()
     private var loadJob: Job? = null
+    private var loadingPath: RemotePath? = null
+
+    /** What the user confirmed deleting and the server is still at: already out of the listing. */
+    private val deleting = HashSet<Pair<HostId, RemotePath>>()
     private var lastLoadedSessionKey: Pair<String, Boolean>? = null
+
+    /** The name dialog the server's answer is for: it may have been closed, and another opened, meanwhile. */
+    private var nameBeingSent: BrowserDialogUi.Naming? = null
+
+    /** The paste waiting for the user to say what to do with the names already taken. */
+    private var pendingPaste: PendingPaste? = null
+
     /** Per host, the folders opened before the current one, oldest first: what system back retraces. */
     private val historyByHost = mutableMapOf<String, ArrayDeque<RemotePath>>()
 
@@ -373,6 +388,11 @@ class BrowserStore(
 
             is BrowserIntent.StageClipboard -> stageClipboard(intent.paths, intent.mode)
             BrowserIntent.PasteClipboard -> pasteClipboard()
+            is BrowserIntent.ResolvePasteConflict -> resolvePasteConflict(intent.choice)
+            BrowserIntent.DismissPasteConflict -> {
+                pendingPaste = null
+                _state.update { it.copy(pasteConflict = null) }
+            }
             BrowserIntent.CancelClipboard -> _state.update { it.copy(clipboard = null, pasteSheetOpen = false) }
 
             BrowserIntent.OpenHostPicker -> _state.update { it.copy(hostPicker = buildHostPicker()) }
@@ -457,7 +477,7 @@ class BrowserStore(
     }
 
     private fun closeSessionTab(hostId: String) {
-        val running = transferRemoteFile.tasks.value.count { it.hostId.value == hostId && it.isUnfinished }
+        val running = transferRemoteFile.tasks.value.count { it.involves(HostId(hostId)) && it.isUnfinished }
         if (running > 0) {
             val hostName = _state.value.tabs.find { it.hostId == hostId }?.hostName ?: hostId
             _state.update { it.copy(dialog = BrowserDialogUi.ConfirmDisconnect(hostId, hostName, running)) }
@@ -574,11 +594,14 @@ class BrowserStore(
         if (!_state.value.canBrowse) return
         val hostId = _state.value.activeHostId ?: return
         val path = RemotePath.of(_state.value.currentPath)
+        // Another folder is opening: it replaces this one, and reloading this one would undo that.
+        if (loadJob?.isActive == true && loadingPath != path) return
         loadDirectory(HostId(hostId), path, isRefresh = isPullRefresh)
     }
 
     private fun loadDirectory(hostId: HostId, path: RemotePath, isRefresh: Boolean, cameFrom: RemotePath? = null) {
         loadJob?.cancel()
+        loadingPath = path
         loadJob = scope.launch {
             _state.update {
                 it.copy(
@@ -686,7 +709,7 @@ class BrowserStore(
         scope.launch {
             val remotePaths = paths.map { RemotePath.of(it) }
             when (val res = transferRemoteFile.enqueueDownloads(HostId(hostId), remotePaths)) {
-                is DomainResult.Success -> downloadBatches.followDownloads(res.value, transferRemoteFile.downloadsDisplayLabel) {
+                is DomainResult.Success -> batches.followDownloads(res.value, transferRemoteFile.downloadsDisplayLabel) {
                     _effects.emit(BrowserEffect.ShowMessage(it))
                 }
                 is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
@@ -846,9 +869,9 @@ class BrowserStore(
     private fun updateDialogInput(value: String) {
         _state.update { current ->
             val updated = when (val d = current.dialog) {
-                is BrowserDialogUi.CreateFolder -> d.copy(name = value)
-                is BrowserDialogUi.CreateFile -> d.copy(name = value)
-                is BrowserDialogUi.Rename -> d.copy(newName = value)
+                is BrowserDialogUi.CreateFolder -> d.copy(name = value, error = null)
+                is BrowserDialogUi.CreateFile -> d.copy(name = value, error = null)
+                is BrowserDialogUi.Rename -> d.copy(newName = value, error = null)
                 is BrowserDialogUi.EditPath -> d.copy(rawPath = value)
                 is BrowserDialogUi.AddBookmark -> d.copy(label = value)
                 else -> d
@@ -866,50 +889,21 @@ class BrowserStore(
             return
         }
         val hostId = _state.value.activeHostId ?: return
-        _state.update { it.copy(dialog = null) }
+        if (dialog !is BrowserDialogUi.Naming) _state.update { it.copy(dialog = null) }
 
         when (dialog) {
-            is BrowserDialogUi.CreateFile -> scope.launch {
-                val parent = RemotePath.of(_state.value.currentPath)
-                when (val res = mutateRemote.createFile(HostId(hostId), parent, dialog.name)) {
-                    is DomainResult.Success -> {
-                        _effects.emit(BrowserEffect.ShowMessage(UiMessage.FileCreated(res.value.name)))
-                        refresh(isPullRefresh = false)
-                    }
-                    is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
+            is BrowserDialogUi.CreateFile -> sendName(dialog, { UiMessage.FileCreated(it) }) {
+                mutateRemote.createFile(HostId(hostId), RemotePath.of(_state.value.currentPath), dialog.name)
+            }
+            is BrowserDialogUi.CreateFolder -> sendName(dialog, { UiMessage.FolderCreated(it) }) {
+                mutateRemote.createDirectory(HostId(hostId), RemotePath.of(_state.value.currentPath), dialog.name)
+            }
+            is BrowserDialogUi.Rename -> sendName(dialog, { UiMessage.Renamed(dialog.currentName, it) }) {
+                mutateRemote.rename(HostId(hostId), RemotePath.of(dialog.targetPath), dialog.newName).also { renamed ->
+                    if (renamed is DomainResult.Success) _state.update { it.copy(selectionMode = false, selectedPaths = emptySet()) }
                 }
             }
-            is BrowserDialogUi.CreateFolder -> scope.launch {
-                val parent = RemotePath.of(_state.value.currentPath)
-                when (val res = mutateRemote.createDirectory(HostId(hostId), parent, dialog.name)) {
-                    is DomainResult.Success -> {
-                        _effects.emit(BrowserEffect.ShowMessage(UiMessage.FolderCreated(res.value.name)))
-                        refresh(isPullRefresh = false)
-                    }
-                    is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
-                }
-            }
-            is BrowserDialogUi.Rename -> scope.launch {
-                when (val res = mutateRemote.rename(HostId(hostId), RemotePath.of(dialog.targetPath), dialog.newName)) {
-                    is DomainResult.Success -> {
-                        _state.update { it.copy(selectionMode = false, selectedPaths = emptySet()) }
-                        _effects.emit(BrowserEffect.ShowMessage(UiMessage.Renamed(dialog.currentName, res.value.name)))
-                        refresh(isPullRefresh = false)
-                    }
-                    is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
-                }
-            }
-            is BrowserDialogUi.DeleteConfirm -> scope.launch {
-                val targets = dialog.paths.map { RemotePath.of(it) }
-                when (val res = mutateRemote.deleteAll(HostId(hostId), targets)) {
-                    is DomainResult.Success -> {
-                        _state.update { it.copy(selectionMode = false, selectedPaths = emptySet()) }
-                        _effects.emit(BrowserEffect.ShowMessage(UiMessage.Deleted(res.value)))
-                        refresh(isPullRefresh = false)
-                    }
-                    is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
-                }
-            }
+            is BrowserDialogUi.DeleteConfirm -> delete(HostId(hostId), dialog.paths.map { RemotePath.of(it) })
             is BrowserDialogUi.EditPath -> {
                 when (val parsed = RemotePath.parseOrError(dialog.rawPath)) {
                     is DomainResult.Success -> navigateTo(parsed.value, pushHistory = true)
@@ -926,6 +920,52 @@ class BrowserStore(
         }
     }
 
+    /** Sends what [dialog] asks for. It closes when the server has done it; if not, it says why and keeps the text. */
+    private fun sendName(
+        dialog: BrowserDialogUi.Naming,
+        done: (name: String) -> UiMessage,
+        send: suspend () -> DomainResult<RemotePath, SftpError>,
+    ) {
+        if (dialog.isSending) return
+        nameBeingSent = dialog
+        _state.update { it.copy(dialog = dialog.with(isSending = true, error = null)) }
+        scope.launch {
+            val result = send()
+            val refusal = result.errorOrNull()?.toNameError()
+            val open = (_state.value.dialog as? BrowserDialogUi.Naming)?.takeIf { it.isSending && nameBeingSent === dialog }
+            if (open != null) _state.update { it.copy(dialog = refusal?.let { why -> open.with(isSending = false, error = why) }) }
+            if (result is DomainResult.Success) {
+                _effects.emit(BrowserEffect.ShowMessage(done(result.value.name)))
+                refresh(isPullRefresh = false)
+            } else if (open == null && refusal != null) {
+                _effects.emit(BrowserEffect.ShowMessage(refusal))
+            }
+        }
+    }
+
+    /** The rows leave the listing at once; whatever the server then does not delete comes back. */
+    private fun delete(hostId: HostId, targets: List<RemotePath>) {
+        scope.launch {
+            val before = _state.value
+            val leaving = targets.mapTo(HashSet()) { hostId to it }
+            deleting += leaving
+            clearSelectionState()
+            val report = mutateRemote.deleteAll(hostId, targets)
+            deleting -= leaving
+            if (_state.value.activeHostId == hostId.value) {
+                val gone = report.deleted.toSet()
+                rawNodes = rawNodes.filterNot { it.path in gone }
+            }
+            val refused = report.error is SftpError.TransferInProgress
+            // Refused before starting: the selection stays, to take out of it what is being transferred.
+            if (refused) _state.update { it.copy(selectionMode = before.selectionMode, selectedPaths = before.selectedPaths) }
+            reprojectState()
+            val message = report.error?.toUiMessage(BlockedChange.DELETE) ?: UiMessage.Deleted(report.deleted.size)
+            _effects.emit(BrowserEffect.ShowMessage(message))
+            if (!refused) refresh(isPullRefresh = false)
+        }
+    }
+
     private fun stageClipboard(paths: List<String>, mode: ClipboardMode) {
         val hostId = _state.value.activeHostId ?: return
         if (paths.isEmpty()) return
@@ -937,7 +977,7 @@ class BrowserStore(
         }
         _state.update {
             it.copy(
-                clipboard = ClipboardUi(hostId, paths, mode, items),
+                clipboard = ClipboardUi(hostId, paths, mode, items, sourceHostName = it.activeHostName ?: hostId),
                 selectionMode = false,
                 selectedPaths = emptySet(),
                 inspector = null,
@@ -949,33 +989,88 @@ class BrowserStore(
         }
     }
 
+    /** Names already in the folder are asked about once, before anything is pasted. */
     private fun pasteClipboard() {
-        val hostId = _state.value.activeHostId ?: return
         val clip = _state.value.clipboard ?: return
-        if (clip.sourceHostId != hostId) return
+        if (!_state.value.canPasteHere || _state.value.isMutating) return
+        val to = HostId(_state.value.activeHostId ?: return)
         val destDir = RemotePath.of(_state.value.currentPath)
-        val sources = clip.paths.map { RemotePath.of(it) }
 
         _state.update { it.copy(isMutating = true, pasteSheetOpen = false) }
         scope.launch {
-            val res = when (clip.mode) {
-                ClipboardMode.COPY -> mutateRemote.copyAll(HostId(hostId), sources, destDir)
-                ClipboardMode.MOVE -> mutateRemote.moveAll(HostId(hostId), sources, destDir).map { CopyReport(it) }
-            }
-            _state.update { it.copy(isMutating = false) }
-            when (res) {
-                is DomainResult.Success -> {
-                    _state.update { it.copy(clipboard = null) }
-                    // A copy that had to go through the phone says that, which also tells it was copied.
-                    val msg = when {
-                        res.value.serverCopyTurnedOff -> UiMessage.ServerCopyTurnedOff(_state.value.activeHostName ?: hostId)
-                        clip.mode == ClipboardMode.MOVE -> UiMessage.Moved(res.value.count)
-                        else -> UiMessage.Copied(res.value.count)
-                    }
-                    _effects.emit(BrowserEffect.ShowMessage(msg))
-                    refresh(isPullRefresh = false)
+            val found = mutateRemote.findPasteConflicts(to, clip.sources, destDir, moving = clip.mode == ClipboardMode.MOVE, from = clip.hostId)
+            when (found) {
+                is DomainResult.Success -> if (found.value.isEmpty()) paste(clip, to, destDir) else ask(PendingPaste(clip, to, destDir, found.value))
+                is DomainResult.Failure -> {
+                    _state.update { it.copy(isMutating = false) }
+                    _effects.emit(BrowserEffect.ShowMessage(found.error.toUiMessage(BlockedChange.MOVE)))
                 }
-                is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
+            }
+        }
+    }
+
+    private fun ask(paste: PendingPaste) {
+        pendingPaste = paste
+        val conflict = NameConflictUi(
+            destinationPath = paste.destDir.value,
+            conflictingNames = paste.taken.map { it.name },
+            totalCount = paste.clip.paths.size,
+            directoryConflicts = paste.taken.size - paste.replaceable.size,
+        )
+        _state.update { it.copy(isMutating = false, pasteConflict = conflict) }
+    }
+
+    private fun resolvePasteConflict(choice: ConflictChoice) {
+        val asked = pendingPaste ?: return
+        pendingPaste = null
+        val clip = if (choice == ConflictChoice.SKIP) asked.clip.without(asked.taken.mapTo(HashSet()) { it.value }) else asked.clip
+        _state.update {
+            it.copy(
+                pasteConflict = null,
+                isMutating = clip != null,
+                clipboard = if (it.clipboard === asked.clip) clip else it.clipboard,
+            )
+        }
+        scope.launch {
+            if (clip == null) {
+                _effects.emit(BrowserEffect.ShowMessage(UiMessage.PasteSkipped(asked.taken.size)))
+            } else {
+                paste(clip, asked.to, asked.destDir, replacing = if (choice == ConflictChoice.REPLACE) asked.replaceable else emptySet())
+            }
+        }
+    }
+
+    private suspend fun paste(clip: ClipboardUi, to: HostId, destDir: RemotePath, replacing: Set<RemotePath> = emptySet()) {
+        if (clip.hostId != to) return pasteFromOtherServer(clip, to, destDir, replacing)
+        val report = when (clip.mode) {
+            ClipboardMode.COPY -> mutateRemote.copyAll(clip.hostId, clip.sources, destDir, replacing)
+            ClipboardMode.MOVE -> mutateRemote.moveAll(clip.hostId, clip.sources, destDir, replacing)
+        }
+        val pasted = report.pasted.mapTo(HashSet()) { it.value }
+        _state.update {
+            // Only what is left to paste stays, unless the user has copied something else meanwhile.
+            it.copy(isMutating = false, clipboard = if (it.clipboard === clip) clip.without(pasted) else it.clipboard)
+        }
+        val message = report.error?.toUiMessage(BlockedChange.MOVE) ?: when {
+            // A copy that had to go through the phone says that, which also tells it was copied.
+            report.serverCopyTurnedOff -> UiMessage.ServerCopyTurnedOff(_state.value.activeHostName ?: clip.sourceHostId)
+            clip.mode == ClipboardMode.MOVE -> UiMessage.Moved(pasted.size)
+            else -> UiMessage.Copied(pasted.size)
+        }
+        _effects.emit(BrowserEffect.ShowMessage(message))
+        if (pasted.isNotEmpty()) refresh(isPullRefresh = false)
+    }
+
+    /** Always a copy, cut or not. It goes on as transfers and, as with uploads, is told when they end. */
+    private suspend fun pasteFromOtherServer(clip: ClipboardUi, to: HostId, destDir: RemotePath, replacing: Set<RemotePath>) {
+        val queued = transferRemoteFile.copyBetweenServers(clip.hostId, clip.sources, to, destDir, replacing)
+        _state.update {
+            it.copy(isMutating = false, clipboard = if (queued.isSuccess && it.clipboard === clip) null else it.clipboard)
+        }
+        when (queued) {
+            is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(queued.error.toUiMessage()))
+            is DomainResult.Success -> batches.followUploads(queued.value, destination = destDir.value) {
+                _effects.emit(BrowserEffect.ShowMessage(it))
             }
         }
     }
@@ -993,11 +1088,12 @@ class BrowserStore(
 
     private fun reprojectState() {
         val current = _state.value
-        val sorted = sortedView(current.searchQuery)
-        val hiddenTotal = rawNodes.count { it.isHidden }
+        val activeHost = current.activeHostId?.let(::HostId)
+        val leaving = deleting.filter { it.first == activeHost }.map { it.second }.toSet()
+        val sorted = sortedView(current.searchQuery).filterNot { it.path in leaving }
+        val hiddenTotal = rawNodes.count { it.isHidden && it.path !in leaving }
         val cols = currentPrefs.columns
         val thumbsOn = thumbnails != null && currentPrefs.thumbnailMode != ThumbnailMode.NEVER
-        val activeHost = current.activeHostId?.let(::HostId)
         // A file shows its thumbnail if its kind is on and the user hasn't removed its own.
         fun canShowThumbnail(node: RemoteNode) =
             PreviewClassifier.thumbnailKindOf(node)?.let(currentPrefs::showsThumbnailsOf) == true
@@ -1070,6 +1166,20 @@ class BrowserStore(
         const val MAX_HISTORY = 50
     }
 }
+
+/** A paste of [clip] in [destDir] of [to] that found [conflicts] there. */
+private class PendingPaste(val clip: ClipboardUi, val to: HostId, val destDir: RemotePath, conflicts: List<PasteConflict>) {
+    val taken: List<RemotePath> = conflicts.map { it.source }
+
+    /** A file in the place of a file. A folder neither replaces nor is replaced: that would lose what it holds. */
+    val replaceable: Set<RemotePath> = run {
+        val folders = clip.sources.filterIndexedTo(HashSet()) { i, _ -> clip.items[i].isDirectory }
+        conflicts.filterNot { it.existing.isNavigableDirectory || it.source in folders }.mapTo(HashSet()) { it.source }
+    }
+}
+
+private val ClipboardUi.hostId: HostId get() = HostId(sourceHostId)
+private val ClipboardUi.sources: List<RemotePath> get() = paths.map { RemotePath.of(it) }
 
 /**
  * The folder directly inside [visible] that [target] lies in, when [target] is deeper than that

@@ -152,11 +152,11 @@ class JschServerCopyTest {
         }
     }
 
-    /** The embedded server announcing `copy-data` as OpenSSH does; [listener] sees every request it gets. */
+    /** The embedded server announcing `copy-data` besides its usual rename, as OpenSSH does; [listener] sees every request it gets. */
     private fun embedded(listener: SftpEventListener = object : SftpEventListener {}) =
         object : SftpSubsystemFactory() {
             override fun createSubsystem(channel: ChannelSession): Command {
-                SftpModuleProperties.OPENSSH_EXTENSIONS.set(channel.session, "copy-data=1")
+                SftpModuleProperties.OPENSSH_EXTENSIONS.set(channel.session, "posix-rename@openssh.com=1,copy-data=1")
                 return super.createSubsystem(channel)
             }
         }.apply { addSftpEventListener(listener) }

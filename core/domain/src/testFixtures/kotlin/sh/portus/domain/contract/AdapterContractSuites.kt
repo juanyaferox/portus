@@ -42,6 +42,8 @@ import sh.portus.domain.port.outbound.SecretVault
 import sh.portus.domain.port.outbound.SftpEngine
 import sh.portus.domain.port.outbound.SftpSession
 import sh.portus.domain.port.outbound.UploadSource
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 
 private inline fun contractCheck(condition: Boolean, message: () -> String) {
     if (!condition) throw AssertionError(message())
@@ -138,6 +140,8 @@ object SftpEngineContractSuite {
             }
             contractCheck(session.delete(emptyFile, recursive = false).isSuccess) { "delete($emptyFile) failed" }
 
+            verifyNothingIsReplaced(session, writableRoot.resolve("tck-taken"))
+
             val copiedDir = writableRoot.resolve("tck-copy")
             contractCheck(session.copy(renamedDir, copiedDir).isSuccess) { "copy failed" }
             contractCheck(session.stat(copiedDir).isSuccess) { "Copied dir not found" }
@@ -145,6 +149,10 @@ object SftpEngineContractSuite {
             contractCheck(session.delete(renamedDir, recursive = true).isSuccess) { "delete renamedDir failed" }
             contractCheck(session.delete(copiedDir, recursive = true).isSuccess) { "delete copiedDir failed" }
             contractCheck(session.stat(renamedDir) is DomainResult.Failure) { "Deleted dir still exists" }
+            val deletedAgain = session.delete(renamedDir, recursive = true)
+            contractCheck(deletedAgain is DomainResult.Failure && deletedAgain.error is SftpError.NotFound) {
+                "delete of what is no longer there must fail with NotFound, got $deletedAgain"
+            }
 
             // 5. Every operation hits the file named, never a sibling with a similar name
             verifyExactNames(session, writableRoot)
@@ -367,6 +375,54 @@ object SftpEngineContractSuite {
 
     private suspend fun SftpSession.namesIn(folder: RemotePath): Set<String>? =
         (listDirectory(folder) as? DomainResult.Success)?.value?.map { it.name }?.toSet()
+
+    /** What is already at a name stays there, unless a rename is asked to replace it; and then only a file. */
+    private suspend fun verifyNothingIsReplaced(session: SftpSession, box: RemotePath) {
+        val ops = session.transferOps!!
+        val mine = box.resolve("mine.txt")
+        val theirs = box.resolve("theirs.txt")
+        val folder = box.resolve("folder")
+        val inside = folder.resolve("inside.txt")
+        val emptyFolder = box.resolve("empty")
+        suspend fun textOf(file: RemotePath) = ops.readChunks(file).toList().joinToString("") { it.decodeToString() }
+
+        for (dir in listOf(box, folder, emptyFolder)) contractCheck(session.mkdir(dir).isSuccess) { "mkdir($dir) failed" }
+        for (file in listOf(mine, theirs, inside)) {
+            contractCheck(ops.writeChunks(file, flowOf(file.name.encodeToByteArray())).isSuccess) { "Writing $file failed" }
+        }
+
+        for (taken in listOf(theirs, folder, emptyFolder)) {
+            val attempts = mapOf<String, suspend () -> DomainResult<Unit, SftpError>>(
+                "mkdir" to { session.mkdir(taken) },
+                "createFile" to { session.createFile(taken) },
+                "rename of a file" to { session.rename(mine, taken) },
+                "rename of a folder" to { session.rename(folder, taken) },
+                "copy of a file" to { session.copy(mine, taken) },
+                "copy of a folder" to { session.copy(folder, taken) },
+            )
+            for ((attempt, run) in attempts) {
+                if (taken == folder && attempt.endsWith("folder")) continue
+                val result = run()
+                contractCheck(result == DomainResult.err(SftpError.AlreadyExists(taken))) {
+                    "$attempt over «${taken.name}» must fail with AlreadyExists, got $result"
+                }
+                val untouched = listOf(mine, theirs, inside).all { textOf(it) == it.name } &&
+                    session.stat(emptyFolder).let { it is DomainResult.Success && it.value is RemoteNode.Directory }
+                contractCheck(untouched) { "$attempt over «${taken.name}» changed something" }
+            }
+        }
+
+        contractCheck(!session.rename(mine, folder, replace = true).isSuccess && textOf(inside) == inside.name) {
+            "A file must not replace a folder"
+        }
+        val replaced = session.rename(mine, theirs, replace = true)
+        contractCheck(replaced.isSuccess && textOf(theirs) == mine.name) { "rename must replace a file when asked, got $replaced" }
+        val gone = session.rename(mine, theirs)
+        contractCheck(gone is DomainResult.Failure && gone.error is SftpError.NotFound) {
+            "rename of what is not there must fail with NotFound, got $gone"
+        }
+        contractCheck(session.delete(box, recursive = true).isSuccess) { "delete($box) failed" }
+    }
 }
 
 object HostRepositoryContractSuite {
@@ -597,6 +653,23 @@ object SftpTransferOpsContractSuite {
         contractCheck(download is DomainResult.Success) { "Gap-only download failed: $download" }
         contractCheck(sink.bytes.contentEquals(second)) { "Gap-only download produced different bytes" }
         contractCheck(lastDone == second.size.toLong()) { "Progress must reach the full size, got $lastDone" }
+
+        // 5. In-order download from where it is told
+        for (offset in listOf(0, 1, 300_000, second.size)) {
+            val rest = ByteArrayOutputStream()
+            val read = ops.downloadTo(target, rest, startOffset = offset.toLong())
+            contractCheck(read == DomainResult.ok(second.size.toLong() - offset)) { "downloadTo from $offset gave $read" }
+            contractCheck(rest.toByteArray().contentEquals(second.copyOfRange(offset, second.size))) { "downloadTo from $offset gave other bytes" }
+        }
+
+        // 6. An upload whose source breaks fails; it neither throws nor passes for done
+        val broken = object : UploadSource {
+            override val sizeBytes: Long = -1L
+            override fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int =
+                if (position == 0L) length else throw IOException("The source broke")
+        }
+        contractCheck(!ops.uploadFrom(target, broken).isSuccess) { "An upload whose source broke passed for done" }
+        contractCheck(session.isAlive) { "A broken source took the session with it" }
 
         contractCheck(session.delete(target, recursive = false).isSuccess) { "Cleanup failed" }
     }

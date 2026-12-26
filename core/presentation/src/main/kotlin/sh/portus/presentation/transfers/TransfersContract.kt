@@ -57,14 +57,16 @@ data class PendingShareUi(
     val count: Int get() = refs.size
 }
 
-/** Shown when some uploaded names already exist in the destination directory. */
-data class UploadConflictUi(
+/** Shown when some of the names uploaded or pasted already exist in the destination directory. */
+data class NameConflictUi(
     val destinationPath: String,
     val conflictingNames: List<String>,
     val totalCount: Int,
-    /** Names that clash with a directory: they can only be kept side by side. */
+    /** Names that clash and one of the two is a directory: they can only be kept side by side. */
     val directoryConflicts: Int,
-)
+) {
+    val canReplace: Boolean get() = directoryConflicts < conflictingNames.size
+}
 
 enum class ConflictChoice {
     REPLACE,
@@ -90,7 +92,7 @@ data class TransfersState(
     val sheetOpen: Boolean = false,
     val maxConcurrent: Int = 3,
     val pendingShare: PendingShareUi? = null,
-    val uploadConflict: UploadConflictUi? = null,
+    val uploadConflict: NameConflictUi? = null,
     val isPlanningUpload: Boolean = false,
 ) {
     val hasAnyTransfer: Boolean get() = items.isNotEmpty()

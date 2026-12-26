@@ -9,7 +9,7 @@ import sh.portus.domain.model.Bookmark
 import sh.portus.domain.model.CellDensity
 import sh.portus.domain.model.ConcurrentTransfers
 import sh.portus.domain.model.ConflictPolicy
-import sh.portus.domain.model.CopyReport
+import sh.portus.domain.model.DeleteReport
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.FolderUpload
 import sh.portus.domain.model.GridColumns
@@ -23,6 +23,8 @@ import sh.portus.domain.model.LastSession
 import sh.portus.domain.model.LocalFileRef
 import sh.portus.domain.model.LocalSourceInfo
 import sh.portus.domain.model.LockGracePeriod
+import sh.portus.domain.model.PasteConflict
+import sh.portus.domain.model.PasteReport
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.PreviewWindow
 import sh.portus.domain.model.RemoteNode
@@ -122,33 +124,62 @@ interface BrowseRemoteUseCase {
     suspend fun stat(hostId: HostId, path: RemotePath): DomainResult<RemoteNode, SftpError>
 }
 
+/**
+ * Changes on the server. None of them writes over what is already there, unless told to for a file.
+ * Deleting, renaming and moving are refused whole, before touching anything
+ * ([SftpError.TransferInProgress]), when a transfer still under way is using any of the items.
+ */
 interface MutateRemoteNodeUseCase {
     suspend fun createDirectory(hostId: HostId, parent: RemotePath, name: String): DomainResult<RemotePath, SftpError>
 
     /** «Archivo vacío»: an empty file [name] in [parent], never over an existing one. */
     suspend fun createFile(hostId: HostId, parent: RemotePath, name: String): DomainResult<RemotePath, SftpError>
     suspend fun rename(hostId: HostId, from: RemotePath, newName: String): DomainResult<RemotePath, SftpError>
-    suspend fun deleteAll(hostId: HostId, paths: List<RemotePath>): DomainResult<Int, SftpError>
+
+    /**
+     * Deletes [paths] one by one, folders whole, until the server refuses one. What was already gone
+     * counts as deleted.
+     */
+    suspend fun deleteAll(hostId: HostId, paths: List<RemotePath>): DeleteReport
     suspend fun chmodAll(
         hostId: HostId,
         paths: List<RemotePath>,
         permissions: PosixPermissions,
     ): DomainResult<Int, SftpError>
+
     /**
-     * Copies [sources] into [destinationDir]. A server with `copy-data` copies them itself; any other
-     * does it with its `cp` if the host's «copiar en el servidor» is on. If `cp` fails the copy goes on
-     * through the phone and the setting is turned off ([CopyReport.serverCopyTurnedOff]).
+     * Which of [sources] would find their name taken in [destinationDir], to ask before pasting them. A
+     * paste that could not even start is refused here already. [from]: the server of [sources].
+     */
+    suspend fun findPasteConflicts(
+        hostId: HostId,
+        sources: List<RemotePath>,
+        destinationDir: RemotePath,
+        moving: Boolean,
+        from: HostId = hostId,
+    ): DomainResult<List<PasteConflict>, SftpError>
+
+    /**
+     * Copies [sources] into [destinationDir] one by one, until the server refuses one. What is already
+     * there stays and the copy becomes «name (1)», in its own folder too; only the files of [replacing]
+     * replace the one there. A server with `copy-data` copies them itself; any other does it with its
+     * `cp` if the host's «copiar en el servidor» is on. If `cp` fails the copy goes on through the phone
+     * and the setting is turned off ([PasteReport.serverCopyTurnedOff]).
      */
     suspend fun copyAll(
         hostId: HostId,
         sources: List<RemotePath>,
         destinationDir: RemotePath,
-    ): DomainResult<CopyReport, SftpError>
+        replacing: Set<RemotePath> = emptySet(),
+    ): PasteReport
+
+    /** Moves [sources] into [destinationDir], under the same rules as [copyAll]. */
     suspend fun moveAll(
         hostId: HostId,
         sources: List<RemotePath>,
         destinationDir: RemotePath,
-    ): DomainResult<Int, SftpError>
+        replacing: Set<RemotePath> = emptySet(),
+    ): PasteReport
 }
 
 interface ManagePreferencesUseCase {
@@ -220,6 +251,21 @@ interface TransferRemoteFileUseCase {
      * subfolders, and queues every file. Files open only when their upload starts.
      */
     suspend fun uploadFolder(hostId: HostId, destinationDir: RemotePath, folderRef: String): DomainResult<FolderUpload, SftpError>
+
+    /**
+     * «Pegar» on another server: copies [sources], of the server [from], into [destinationDir] of [to]
+     * through the phone, one transfer for each, and hands back their ids; nothing is queued if one of
+     * them can not be. What is already there stays and the copy becomes «name (1)»; only the files of
+     * [replacing] replace the one there. Pipes, sockets, devices and links to folders are left out of
+     * a folder.
+     */
+    suspend fun copyBetweenServers(
+        from: HostId,
+        sources: List<RemotePath>,
+        to: HostId,
+        destinationDir: RemotePath,
+        replacing: Set<RemotePath> = emptySet(),
+    ): DomainResult<List<TransferId>, SftpError>
 
     fun pauseTransfer(transferId: TransferId)
     fun resumeTransfer(transferId: TransferId)

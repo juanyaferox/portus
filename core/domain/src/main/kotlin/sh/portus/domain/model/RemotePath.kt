@@ -37,6 +37,10 @@ value class RemotePath private constructor(val value: String) {
     fun entry(name: String): RemotePath? =
         if (name.isEmpty() || name == "." || name == ".." || '/' in name || '\u0000' in name) null else resolve(name)
 
+    /** Whether [other] is this path or lies inside it, by whole names: «/srv/a» does not hold «/srv/ab». */
+    operator fun contains(other: RemotePath): Boolean =
+        isRoot || other == this || other.value.startsWith("$value/")
+
     fun segments(): List<PathSegment> {
         val result = mutableListOf(PathSegment("/", ROOT))
         if (isRoot) return result

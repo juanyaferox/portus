@@ -157,6 +157,18 @@ class AddBarAndPasteSheetTest {
         compose.onNodeWithText("Mover 1 elemento").assertIsDisplayed()
     }
 
+    @Test
+    fun fromAnotherServerItSaysItGoesThroughThePhoneAndThatWhatWasCutStays() {
+        var sheet by mutableStateOf(copySheet.copy(throughPhoneFrom = "pc"))
+        show { PasteSheetContent(sheet = sheet, onPaste = {}, onDiscard = {}, onClose = {}) }
+        compose.onNodeWithText("Desde pc · Pasa por el móvil").assertIsDisplayed()
+
+        sheet = sheet.copy(originalStays = true)
+        compose.waitForIdle()
+        compose.onNodeWithText("Copiar 2 elementos").assertIsDisplayed()
+        compose.onNodeWithText("Se copia: el original se queda en pc", substring = true).assertIsDisplayed()
+    }
+
     // --- Wired to the explorer: each key asks the BrowserStore for its step ---
 
     private val intents = mutableListOf<BrowserIntent>()
@@ -217,13 +229,13 @@ class AddBarAndPasteSheetTest {
     }
 
     @Test
-    fun pegarIsOnOnlyForWhatWasCopiedOnThisServerAndNotWhilePasting() {
+    fun pegarIsOnForWhatWasCopiedOnAnyServerAndNotWhilePasting() {
         showWiredBar(connected)
         compose.onNodeWithText("PEGAR").assertIsNotEnabled()
 
         wired = connected.copy(clipboard = copiedHere.copy(sourceHostId = "otro"))
         compose.waitForIdle()
-        compose.onNodeWithText("PEGAR").assertIsNotEnabled()
+        compose.onNodeWithText("PEGAR").assertIsEnabled()
 
         wired = connected.copy(clipboard = copiedHere, isMutating = true)
         compose.waitForIdle()

@@ -6,9 +6,10 @@ import sh.portus.domain.model.AccentColor
 import sh.portus.domain.model.ActiveSessionInfo
 import sh.portus.domain.model.AuthMethod
 import sh.portus.domain.model.Bookmark
+import sh.portus.domain.model.BusyItem
 import sh.portus.domain.model.CellDensity
 import sh.portus.domain.model.ConcurrentTransfers
-import sh.portus.domain.model.CopyReport
+import sh.portus.domain.model.DeleteReport
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.ServerCopyCheck
 import sh.portus.domain.model.GridColumns
@@ -24,6 +25,8 @@ import sh.portus.domain.model.HostProfile
 import sh.portus.domain.model.LastSession
 import sh.portus.domain.model.HostWithBookmarks
 import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.PasteConflict
+import sh.portus.domain.model.PasteReport
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
@@ -32,6 +35,8 @@ import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.SortDirection
 import sh.portus.domain.model.SortField
 import sh.portus.domain.model.ThemeMode
+import sh.portus.domain.model.TransferPurpose
+import sh.portus.domain.model.TransferTask
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.BrowseRemoteUseCase
 import sh.portus.domain.port.inbound.DirectoryListing
@@ -233,6 +238,7 @@ class BrowseRemoteService(
 class MutateRemoteNodeService(
     private val coordinator: SessionCoordinator,
     private val hostRepository: HostRepository,
+    private val transfers: StateFlow<List<TransferTask>>,
 ) : MutateRemoteNodeUseCase {
     override suspend fun createDirectory(
         hostId: HostId,
@@ -272,29 +278,56 @@ class MutateRemoteNodeService(
         }
         val target = from.parent().resolve(clean)
         if (target == from) return DomainResult.ok(target)
+        inUse(hostId, listOf(from))?.let { return DomainResult.err(it) }
         return coordinator.withActiveSession(hostId) { session ->
-            when (val res = session.rename(from, target)) {
-                is DomainResult.Success -> DomainResult.ok(target)
-                is DomainResult.Failure -> res
-            }
+            val renamed = session.rename(from, target)
+            when (renamed.errorOrNull()) {
+                is SftpError.AlreadyExists if isItself(session, from, target) -> session.rename(from, target, replace = true)
+                is SftpError.NotFound -> DomainResult.err(SftpError.NotFound(from))
+                else -> renamed
+            }.map { target }
         }
+    }
+
+    /**
+     * Whether what holds the name [taken] is [item] itself, renamed only in upper or lower case on a
+     * server that takes both for the same name (macOS, Windows): it lists the old one and not the new.
+     */
+    private suspend fun isItself(session: SftpSession, item: RemotePath, taken: RemotePath): Boolean {
+        if (!item.name.equals(taken.name, ignoreCase = true)) return false
+        val names = (session.listDirectory(item.parent()) as? DomainResult.Success)?.value?.map { it.name }.orEmpty()
+        return item.name in names && taken.name !in names
+    }
+
+    /** The refusal for changing [paths] when a transfer still under way is using any of them; null when none is. */
+    private fun inUse(hostId: HostId, paths: List<RemotePath>): SftpError.TransferInProgress? {
+        val live = transfers.value.filter {
+            it.involves(hostId) && it.isUnfinished && it.purpose != TransferPurpose.OPEN_PREVIEW
+        }
+        val busy = paths.mapNotNull { path ->
+            live.firstOrNull { it.uses(hostId, path) }?.let { BusyItem(path.name, if (it.origin == null) it.isUpload else null) }
+        }
+        return if (busy.isEmpty()) null else SftpError.TransferInProgress(busy)
     }
 
     override suspend fun deleteAll(
         hostId: HostId,
         paths: List<RemotePath>,
-    ): DomainResult<Int, SftpError> {
-        if (paths.isEmpty()) return DomainResult.ok(0)
-        return coordinator.withActiveSession(hostId) { session ->
-            var count = 0
+    ): DeleteReport {
+        if (paths.isEmpty()) return DeleteReport(emptyList())
+        inUse(hostId, paths)?.let { return DeleteReport(emptyList(), it) }
+        // Outside the block, which runs again from the start if the link drops half way.
+        val deleted = LinkedHashSet<RemotePath>()
+        val outcome = coordinator.withActiveSession(hostId) { session ->
             for (path in paths) {
-                when (val res = session.delete(path, recursive = true)) {
-                    is DomainResult.Failure -> return@withActiveSession res
-                    is DomainResult.Success -> count++
-                }
+                if (path in deleted) continue
+                val res = session.delete(path, recursive = true)
+                if (res is DomainResult.Failure && res.error !is SftpError.NotFound) return@withActiveSession res
+                deleted += path
             }
-            DomainResult.ok(count)
+            DomainResult.ok(Unit)
         }
+        return DeleteReport(deleted.toList(), outcome.errorOrNull())
     }
 
     override suspend fun chmodAll(
@@ -315,58 +348,71 @@ class MutateRemoteNodeService(
         }
     }
 
+    override suspend fun findPasteConflicts(
+        hostId: HostId,
+        sources: List<RemotePath>,
+        destinationDir: RemotePath,
+        moving: Boolean,
+        from: HostId,
+    ): DomainResult<List<PasteConflict>, SftpError> {
+        if (from == hostId) refusal(hostId, sources, destinationDir, moving)?.let { return DomainResult.err(it) }
+        // In its own folder a copy always takes another name and a move has nothing to do: no question.
+        val arriving = sources.filter { from != hostId || it.parent() != destinationDir }
+        if (arriving.isEmpty()) return DomainResult.ok(emptyList())
+        return coordinator.withActiveSession(hostId) { session -> session.listDirectory(destinationDir) }.map { listed ->
+            val existing = listed.associateBy { it.name }
+            arriving.mapNotNull { source -> existing[source.name]?.let { PasteConflict(source, it) } }
+        }
+    }
+
+    /** Why [sources] can not be pasted at all in [destinationDir], known without asking the server; null when they can. */
+    private fun refusal(hostId: HostId, sources: List<RemotePath>, destinationDir: RemotePath, moving: Boolean): SftpError? {
+        if (moving) inUse(hostId, sources)?.let { return it }
+        return sources.firstOrNull { destinationDir in it }?.let { SftpError.Failed(FailureReason.INTO_ITSELF, it.name) }
+    }
+
     override suspend fun copyAll(
         hostId: HostId,
         sources: List<RemotePath>,
         destinationDir: RemotePath,
-    ): DomainResult<CopyReport, SftpError> {
-        if (sources.isEmpty()) return DomainResult.ok(CopyReport(0))
+        replacing: Set<RemotePath>,
+    ): PasteReport {
+        refusal(hostId, sources, destinationDir, moving = false)?.let { return PasteReport(emptyList(), it) }
         var onServer = hostRepository.getById(hostId)?.copyOnServer == true
         var turnedOff = false
-        val copied = coordinator.withActiveSession(hostId) { session ->
-            var count = 0
-            for (src in sources) {
-                val dest = copyDestination(src, destinationDir)
-                when (val copied = session.copyData(src, dest)) {
-                    is DomainResult.Failure -> return@withActiveSession copied
-                    is DomainResult.Success -> {
-                        count++
-                        continue
-                    }
-                    null -> Unit
-                }
-                if (onServer) {
-                    when (copyOnServer(session, src, dest)) {
-                        ServerCopyResult.Copied -> {
-                            count++
-                            continue
-                        }
-                        // Left to the copy through the phone, which handles it as it always has.
-                        ServerCopyResult.DestinationExists -> Unit
-                        is ServerCopyResult.Failed -> {
-                            onServer = false
-                            turnedOff = true
-                        }
-                    }
-                }
-                when (val res = session.copy(src, dest)) {
-                    is DomainResult.Failure -> return@withActiveSession res
-                    is DomainResult.Success -> count++
+        // Copied whole under a hidden name first: half a copy never passes for the item.
+        val copied = HashSet<RemotePath>()
+        val report = pasteAll(hostId, sources, destinationDir, replacing) { session, source ->
+            val temp = copyTempPathFor(source, destinationDir)
+            if (source in copied) return@pasteAll DomainResult.ok(temp)
+            session.delete(temp, recursive = true) // What an interrupted copy left.
+            var result = session.copyData(source, temp)
+            if (result == null && onServer) {
+                if (copyOnServer(session, source, temp) == ServerCopyResult.Copied) {
+                    result = DomainResult.ok(Unit)
+                } else {
+                    onServer = false
+                    turnedOff = true
+                    session.delete(temp, recursive = true)
                 }
             }
-            DomainResult.ok(count)
+            val done = result ?: session.copy(source, temp)
+            if (done is DomainResult.Success) copied += source
+            done.map { temp }
+        }
+        if (report.error != null) {
+            val unfinished = copyTempPathFor(sources.first { it !in report.pasted }, destinationDir)
+            coordinator.withConnectedSession(hostId) { session -> session.delete(unfinished, recursive = true) }
         }
         if (turnedOff) {
             hostRepository.getById(hostId)?.let { hostRepository.upsert(it.copy(copyOnServer = false)) }
         }
-        return copied.map { CopyReport(it, serverCopyTurnedOff = turnedOff) }
+        return report.copy(serverCopyTurnedOff = turnedOff)
     }
 
-    /** A copy into its own folder gets a «.copy» name; anywhere else it keeps its name. */
-    private fun copyDestination(src: RemotePath, destinationDir: RemotePath): RemotePath {
-        val dest = destinationDir.resolve(src.name)
-        return if (dest == src) destinationDir.resolve("${src.name}.copy") else dest
-    }
+    /** Hidden sibling of its own for the copy of [source] into [destinationDir], short whatever its name is. */
+    private fun copyTempPathFor(source: RemotePath, destinationDir: RemotePath): RemotePath =
+        destinationDir.resolve(".portus-copy-${source.value.hashCode().toUInt().toString(16)}")
 
     /** The server's own `cp`; anything that goes wrong, a crash included, is a failure to fall back from. */
     private suspend fun copyOnServer(session: SftpSession, from: RemotePath, to: RemotePath): ServerCopyResult {
@@ -378,20 +424,45 @@ class MutateRemoteNodeService(
         hostId: HostId,
         sources: List<RemotePath>,
         destinationDir: RemotePath,
-    ): DomainResult<Int, SftpError> {
-        if (sources.isEmpty()) return DomainResult.ok(0)
-        return coordinator.withActiveSession(hostId) { session ->
-            var count = 0
-            for (src in sources) {
-                val dest = destinationDir.resolve(src.name)
-                if (dest == src) continue
-                when (val res = session.rename(src, dest)) {
-                    is DomainResult.Failure -> return@withActiveSession res
-                    is DomainResult.Success -> count++
+        replacing: Set<RemotePath>,
+    ): PasteReport {
+        refusal(hostId, sources, destinationDir, moving = true)?.let { return PasteReport(emptyList(), it) }
+        return pasteAll(hostId, sources, destinationDir, replacing) { _, source -> DomainResult.ok(source) }
+    }
+
+    /** Renames into [destinationDir], one by one, what [ready] has ready to be there for each of [sources]. */
+    private suspend fun pasteAll(
+        hostId: HostId,
+        sources: List<RemotePath>,
+        destinationDir: RemotePath,
+        replacing: Set<RemotePath>,
+        ready: suspend (session: SftpSession, source: RemotePath) -> DomainResult<RemotePath, SftpError>,
+    ): PasteReport {
+        if (sources.isEmpty()) return PasteReport(emptyList())
+        // Outside the block, which runs again from the start if the link drops half way.
+        val pasted = LinkedHashSet<RemotePath>()
+        var placing: RemotePath? = null
+        val outcome = coordinator.withActiveSession(hostId) { session ->
+            for (source in sources) {
+                if (source in pasted) continue
+                val target = destinationDir.resolve(source.name)
+                val from = when (val prepared = ready(session, source)) {
+                    is DomainResult.Failure -> return@withActiveSession prepared
+                    is DomainResult.Success -> prepared.value
                 }
+                if (from != target) {
+                    val again = placing == source
+                    placing = source
+                    val placed = session.place(from, target, replacing = source in replacing)
+                    // The link dropped after the server had renamed it: it is no longer where it was.
+                    val alreadyPlaced = again && placed.errorOrNull() is SftpError.NotFound
+                    if (placed is DomainResult.Failure && !alreadyPlaced) return@withActiveSession placed
+                }
+                pasted += source
             }
-            DomainResult.ok(count)
+            DomainResult.ok(Unit)
         }
+        return PasteReport(pasted.toList(), outcome.errorOrNull())
     }
 }
 

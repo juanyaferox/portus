@@ -1312,6 +1312,8 @@ private fun BrowserActionDialog(
             onValueChange = update,
             onConfirm = confirm,
             onDismiss = dismiss,
+            error = dialog.error?.toSpanishText(),
+            isSending = dialog.isSending,
         )
         is BrowserDialogUi.CreateFolder -> InputDialog(
             title = "Nueva carpeta",
@@ -1322,6 +1324,8 @@ private fun BrowserActionDialog(
             onValueChange = update,
             onConfirm = confirm,
             onDismiss = dismiss,
+            error = dialog.error?.toSpanishText(),
+            isSending = dialog.isSending,
         )
         is BrowserDialogUi.Rename -> InputDialog(
             title = "Renombrar",
@@ -1331,6 +1335,8 @@ private fun BrowserActionDialog(
             onValueChange = update,
             onConfirm = confirm,
             onDismiss = dismiss,
+            error = dialog.error?.toSpanishText(),
+            isSending = dialog.isSending,
         )
         is BrowserDialogUi.EditPath -> InputDialog(
             title = "Ir a ruta remota",
@@ -1425,7 +1431,10 @@ private fun InputDialog(
     eyebrow: String? = null,
     placeholder: String? = null,
     keyboardType: KeyboardType = KeyboardType.Text,
+    error: String? = null,
+    isSending: Boolean = false,
 ) {
+    val canConfirm = value.isNotBlank() && !isSending
     val focus = remember { FocusRequester() }
     LaunchedEffect(focus) { focus.requestFocus() }
     PortusDialog(
@@ -1434,7 +1443,7 @@ private fun InputDialog(
         title = title,
         confirmLabel = confirmText,
         onConfirm = onConfirm,
-        confirmEnabled = value.isNotBlank(),
+        confirmEnabled = canConfirm,
     ) {
         PortusTextField(
             value = value,
@@ -1448,8 +1457,9 @@ private fun InputDialog(
                 keyboardType = keyboardType,
                 imeAction = ImeAction.Done,
             ),
-            onKeyboardAction = { if (value.isNotBlank()) onConfirm() },
+            onKeyboardAction = { if (canConfirm) onConfirm() },
             focusRequester = focus,
+            error = error,
         )
     }
 }

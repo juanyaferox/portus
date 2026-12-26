@@ -26,8 +26,8 @@ import sh.portus.presentation.common.countLabel
 
 /**
  * What «Pegar» shows before pasting (CE1): copy or move and how many, where to, the count large in
- * dots with the total beside it, the names on one line, then «Descartar» and «Pegar aquí». The ×
- * closes it and keeps what was copied.
+ * dots with the total beside it, the names on one line, then «Descartar» and «Pegar aquí». From
+ * another server it also says that it goes through the phone. The × closes it and keeps what was copied.
  */
 @Composable
 internal fun PasteSheetContent(
@@ -69,6 +69,14 @@ internal fun PasteSheetContent(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
         )
+        sheet.throughPhoneFrom?.let { server ->
+            Text(
+                "Desde $server · Pasa por el móvil" + if (sheet.originalStays) "\nSe copia: el original se queda en $server" else "",
+                style = PortusThemeTokens.mono.meta,
+                color = colors.textPrimary,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+        }
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             PortusPillButton(label = "Descartar", onClick = onDiscard, modifier = Modifier.weight(1f))
