@@ -139,6 +139,7 @@ class BrowserStore(
     private var projectedSelected: Set<String> = emptySet()
     private var projectedThumbnails: Map<String, String> = emptyMap()
     private var projectedHiddenTotal: Int = 0
+    private val operations = mutableListOf<String>()
 
     init {
         scope.launch {
@@ -1024,7 +1025,8 @@ class BrowserStore(
         _state.update { it.copy(inspector = applying) }
         scope.launch {
             val remotePaths = insp.targetPaths.map { RemotePath.of(it) }
-            val report = mutateRemote.chmodAll(targetHost, remotePaths, perms, dirPaths, dirPerms)
+            val label = if (remotePaths.size == 1) "Cambiando permisos…" else "Cambiando permisos a ${remotePaths.size}…"
+            val report = working(label) { mutateRemote.chmodAll(targetHost, remotePaths, perms, dirPaths, dirPerms) }
             val error = report.error
             if (error == null) {
                 var clearedSelection = false
@@ -1088,7 +1090,9 @@ class BrowserStore(
                 mutateRemote.createDirectory(HostId(hostId), RemotePath.of(_state.value.currentPath), dialog.name)
             }
             is BrowserDialogUi.Rename -> sendName(dialog, { UiMessage.Renamed(dialog.currentName, it) }) {
-                mutateRemote.rename(HostId(hostId), RemotePath.of(dialog.targetPath), dialog.newName).also { renamed ->
+                working("Renombrando…") {
+                    mutateRemote.rename(HostId(hostId), RemotePath.of(dialog.targetPath), dialog.newName)
+                }.also { renamed ->
                     val now = _state.value
                     if (renamed is DomainResult.Success && now.activeHostId == hostId && dialog.targetPath in now.selectedPaths) clearSelectionState()
                 }
@@ -1143,7 +1147,8 @@ class BrowserStore(
             val leaving = targets.mapTo(HashSet()) { hostId to it }
             deleting += leaving
             clearSelectionState()
-            val report = mutateRemote.deleteAll(hostId, targets)
+            val label = if (targets.size == 1) "Borrando…" else "Borrando ${targets.size}…"
+            val report = working(label) { mutateRemote.deleteAll(hostId, targets) }
             deleting -= leaving
             if (_state.value.activeHostId == hostId.value) {
                 val gone = report.deleted.toSet()
@@ -1209,6 +1214,18 @@ class BrowserStore(
         }
     }
 
+    /** Says [label] in the explorer while [change] runs on the server; with several at once, the last to start. */
+    private suspend fun <T> working(label: String, change: suspend () -> T): T {
+        operations += label
+        _state.update { it.copy(activeOperation = operations.last()) }
+        try {
+            return change()
+        } finally {
+            operations -= label
+            _state.update { it.copy(activeOperation = operations.lastOrNull()) }
+        }
+    }
+
     private fun ask(paste: PendingPaste) {
         pendingPaste = paste
         val conflict = NameConflictUi(
@@ -1241,9 +1258,15 @@ class BrowserStore(
     }
 
     private suspend fun paste(clip: ClipboardUi, destDir: RemotePath, replacing: Set<RemotePath> = emptySet()) {
-        val report = when (clip.mode) {
-            ClipboardMode.COPY -> mutateRemote.copyAll(clip.hostId, clip.sources, destDir, replacing)
-            ClipboardMode.MOVE -> mutateRemote.moveAll(clip.hostId, clip.sources, destDir, replacing)
+        val label = when (clip.mode) {
+            ClipboardMode.COPY -> if (clip.paths.size == 1) "Copiando…" else "Copiando ${clip.paths.size}…"
+            ClipboardMode.MOVE -> if (clip.paths.size == 1) "Moviendo…" else "Moviendo ${clip.paths.size}…"
+        }
+        val report = working(label) {
+            when (clip.mode) {
+                ClipboardMode.COPY -> mutateRemote.copyAll(clip.hostId, clip.sources, destDir, replacing)
+                ClipboardMode.MOVE -> mutateRemote.moveAll(clip.hostId, clip.sources, destDir, replacing)
+            }
         }
         val pasted = report.pasted.mapTo(HashSet()) { it.value }
         _state.update {

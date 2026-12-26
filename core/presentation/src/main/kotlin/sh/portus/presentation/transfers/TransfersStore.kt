@@ -93,9 +93,16 @@ class TransfersStore(
             is TransfersIntent.Cancel -> transfers.cancelTransfer(TransferId(intent.transferId))
             TransfersIntent.PauseAll -> transfers.pauseAll()
             TransfersIntent.ResumeAll -> transfers.resumeAll()
-            TransfersIntent.CancelAll -> transfers.cancelAllActive()
+            TransfersIntent.CancelAll -> cancelAll()
+            TransfersIntent.ConfirmCancelAll -> {
+                _state.update { it.copy(cancelAllConfirm = null) }
+                transfers.cancelAllActive()
+            }
+            TransfersIntent.DismissCancelAll -> _state.update { it.copy(cancelAllConfirm = null) }
             TransfersIntent.ClearFinished -> transfers.clearFinished()
             is TransfersIntent.Dismiss -> transfers.dismissTransfer(TransferId(intent.transferId))
+            is TransfersIntent.OpenFinished -> openFinished(intent.transferId)
+            is TransfersIntent.ShareFinished -> shareFinished(intent.transferId)
 
             is TransfersIntent.UploadFiles -> planAndUpload(intent.hostId, intent.destinationPath, intent.refs)
             is TransfersIntent.UploadFolder -> uploadFolder(intent.hostId, intent.destinationPath, intent.folderRef)
@@ -136,6 +143,66 @@ class TransfersStore(
                     emit(UiMessage.SharedFilesReady(1))
                 }
             }
+        }
+    }
+
+    private fun cancelAll() {
+        val cancellable = transfers.tasks.value.filter { it.isActive || it.state is TransferState.Paused }
+        if (cancellable.isEmpty()) return
+        val bytesDone = cancellable.sumOf { it.bytesDone }
+        if (cancellable.size > 1 || bytesDone >= CANCEL_ALL_CONFIRM_BYTES) {
+            _state.update {
+                it.copy(
+                    cancelAllConfirm = CancelAllConfirmUi(
+                        count = cancellable.size,
+                        bytesDoneLabel = if (bytesDone > 0L) ByteSizeFormatter.format(bytesDone) else null,
+                    ),
+                )
+            }
+        } else {
+            transfers.cancelAllActive()
+        }
+    }
+
+    private fun openFinished(transferId: String) {
+        val task = transfers.tasks.value.firstOrNull { it.id.value == transferId } ?: return
+        val completed = task.state as? TransferState.Completed ?: return
+        when (val outcome = completed.outcome) {
+            is TransferOutcome.SavedLocally -> scope.launch {
+                _effects.emit(
+                    TransfersEffect.OpenLocalFile(
+                        absolutePath = outcome.localFile.absolutePath,
+                        fileName = outcome.localFile.fileName,
+                        mimeType = outcome.localFile.mimeType,
+                    ),
+                )
+            }
+            is TransferOutcome.Uploaded -> {
+                val folderPath = if (task.isFolderUpload) {
+                    outcome.remotePath.value
+                } else {
+                    outcome.remotePath.parent().value
+                }
+                _state.update { it.copy(sheetOpen = false) }
+                scope.launch {
+                    _effects.emit(TransfersEffect.OpenRemoteFolder(task.hostId.value, folderPath))
+                }
+            }
+        }
+    }
+
+    private fun shareFinished(transferId: String) {
+        val task = transfers.tasks.value.firstOrNull { it.id.value == transferId } ?: return
+        val completed = task.state as? TransferState.Completed ?: return
+        val outcome = completed.outcome as? TransferOutcome.SavedLocally ?: return
+        scope.launch {
+            _effects.emit(
+                TransfersEffect.ShareLocalFile(
+                    absolutePath = outcome.localFile.absolutePath,
+                    fileName = outcome.localFile.fileName,
+                    mimeType = outcome.localFile.mimeType,
+                ),
+            )
         }
     }
 
@@ -451,13 +518,8 @@ class TransfersStore(
             is TransferState.Failed -> TransferStatusUi.FAILED
             TransferState.Cancelled -> TransferStatusUi.CANCELLED
         }
-        val route = when (purpose) {
-            TransferPurpose.DOWNLOAD -> "$hostName → ${transfers.downloadsDisplayLabel}"
-            TransferPurpose.OPEN_PREVIEW -> "$hostName · caché temporal"
-            TransferPurpose.UPLOAD -> "→ $hostName:${remotePath.parent().value}"
-        }
         val detail = if (isFolderUpload) {
-            folderUploadDetailText(state, folderFiles ?: FolderFiles())
+            folderUploadDetailText(state, folderFiles ?: FolderFiles(), hostName, remotePath)
         } else {
             when (val s = state) {
                 TransferState.Queued -> "En cola…"
@@ -479,11 +541,13 @@ class TransfersStore(
                 is TransferState.Completed -> when (val outcome = s.outcome) {
                     is TransferOutcome.SavedLocally -> {
                         val size = ByteSizeFormatter.format(outcome.localFile.sizeBytes)
-                        if (purpose == TransferPurpose.OPEN_PREVIEW) "Caché temporal · $size" else "Guardado · $size"
+                        val place = if (purpose == TransferPurpose.OPEN_PREVIEW) "Caché temporal" else transfers.downloadsDisplayLabel
+                        "$size · $place"
                     }
                     is TransferOutcome.Uploaded -> {
-                        val renamed = if (outcome.remotePath.name != fileName) " como ${outcome.remotePath.name}" else ""
-                        "Subido$renamed · ${ByteSizeFormatter.format(outcome.sizeBytes)}"
+                        val size = ByteSizeFormatter.format(outcome.sizeBytes)
+                        val renamed = if (outcome.remotePath.name != fileName) "como ${outcome.remotePath.name} · " else ""
+                        "$renamed$size · $hostName:${outcome.remotePath.parent().value}"
                     }
                 }
                 is TransferState.Failed -> s.error.toShortSpanish()
@@ -492,17 +556,19 @@ class TransfersStore(
         }
         val activeOrPaused = status == TransferStatusUi.QUEUED || status == TransferStatusUi.PREPARING ||
             status == TransferStatusUi.RUNNING || status == TransferStatusUi.RETRYING || status == TransferStatusUi.PAUSED
+        val completedOutcome = (state as? TransferState.Completed)?.outcome
         return TransferItemUi(
             id = id.value,
             fileName = fileName,
             hostName = hostName,
-            routeText = route,
             direction = direction,
             status = status,
             progressFraction = progressFraction,
             detailText = detail,
             skippedNote = skippedNote(),
             isFolder = isFolderUpload,
+            canOpen = completedOutcome != null,
+            canShare = completedOutcome is TransferOutcome.SavedLocally,
             canPause = purpose != TransferPurpose.OPEN_PREVIEW &&
                 (status == TransferStatusUi.QUEUED || status == TransferStatusUi.RUNNING || status == TransferStatusUi.RETRYING),
             canResume = status == TransferStatusUi.PAUSED,
@@ -511,7 +577,12 @@ class TransfersStore(
         )
     }
 
-    private fun folderUploadDetailText(state: TransferState, ff: FolderFiles): String = when (state) {
+    private fun folderUploadDetailText(
+        state: TransferState,
+        ff: FolderFiles,
+        hostName: String,
+        remotePath: RemotePath,
+    ): String = when (state) {
         TransferState.Queued -> "En cola…"
         is TransferState.Preparing -> "Buscando archivos…"
         is TransferState.Running -> {
@@ -542,11 +613,13 @@ class TransfersStore(
             else -> "En pausa"
         }
         is TransferState.Completed -> {
-            val size = (state.outcome as? TransferOutcome.Uploaded)?.sizeBytes ?: 0L
+            val uploaded = state.outcome as? TransferOutcome.Uploaded
+            val size = uploaded?.sizeBytes ?: 0L
+            val target = uploaded?.remotePath?.value ?: remotePath.value
             if (ff.done == 0) {
-                "Carpeta vacía creada"
+                "Carpeta vacía · $hostName:$target"
             } else {
-                "${countLabel(ff.done, "archivo", "archivos")} · ${ByteSizeFormatter.format(size)}"
+                "${countLabel(ff.done, "archivo", "archivos")} · ${ByteSizeFormatter.format(size)} · $hostName:$target"
             }
         }
         is TransferState.Failed -> if (ff.failed > 0 && ff.done > 0) {
@@ -561,7 +634,11 @@ class TransfersStore(
     private fun TransferTask.skippedNote(): String? {
         val outcome = (state as? TransferState.Completed)?.outcome as? TransferOutcome.SavedLocally ?: return null
         val skipped = outcome.skippedEntries.takeIf { it > 0 } ?: return null
-        return "${countLabel(skipped, "elemento omitido", "elementos omitidos")}: sin permiso o ya no está"
+        return if (skipped == 1) {
+            "1 elemento omitido: sin permiso o ya no está"
+        } else {
+            "$skipped elementos omitidos: sin permiso o ya no están"
+        }
     }
 
     /** «Preparando .zip · 1240 archivos · 3,1 GB» while a folder is being listed. */
@@ -581,7 +658,7 @@ class TransfersStore(
                 "${ByteSizeFormatter.format(done)} / ${ByteSizeFormatter.format(total)} (${percentOf(done, total)}%)$speedText$eta"
             }
             done > 0L -> "${ByteSizeFormatter.format(done)}$speedText"
-            else -> "Iniciando canal SFTP…"
+            else -> "Conectando…"
         }
     }
 
@@ -590,5 +667,9 @@ class TransfersStore(
 
     private suspend fun emit(message: UiMessage) {
         _effects.emit(TransfersEffect.ShowMessage(message))
+    }
+
+    private companion object {
+        const val CANCEL_ALL_CONFIRM_BYTES = 5L * 1024L * 1024L
     }
 }

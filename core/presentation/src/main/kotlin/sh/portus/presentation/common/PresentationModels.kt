@@ -186,6 +186,7 @@ sealed interface UiMessage {
     data class ClipboardReady(val count: Int, val isMove: Boolean) : UiMessage
     data class KnownHostRevoked(val host: String) : UiMessage
     data class NoViewerApp(val fileName: String) : UiMessage
+    data class LocalFileMissing(val fileName: String) : UiMessage
     data class CopiedToClipboard(val what: String) : UiMessage
 
     /**

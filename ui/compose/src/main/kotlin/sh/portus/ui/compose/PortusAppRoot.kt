@@ -87,6 +87,7 @@ import sh.portus.ui.compose.hosts.TofuVerificationDialog
 import sh.portus.ui.compose.hosts.rememberKeyFilePicker
 import sh.portus.ui.compose.lock.LockScreen
 import sh.portus.ui.compose.settings.SettingsScreen
+import sh.portus.ui.compose.transfers.CancelAllTransfersDialog
 import sh.portus.ui.compose.transfers.NameConflictDialog
 import sh.portus.ui.compose.transfers.NoRoomDialog
 import sh.portus.ui.compose.transfers.TransfersSheetContent
@@ -296,6 +297,33 @@ fun PortusAppRoot(
         transfersViewModel.effects.collect { effect ->
             when (effect) {
                 is TransfersEffect.ShowMessage -> showMessage(effect.message)
+                is TransfersEffect.OpenLocalFile -> {
+                    if (!platform.localFileExists(effect.absolutePath)) {
+                        showMessage(UiMessage.LocalFileMissing(effect.fileName))
+                    } else {
+                        openExternally(effect.absolutePath, effect.fileName, effect.mimeType)
+                    }
+                }
+                is TransfersEffect.ShareLocalFile -> {
+                    if (!platform.localFileExists(effect.absolutePath)) {
+                        showMessage(UiMessage.LocalFileMissing(effect.fileName))
+                    } else {
+                        lockViewModel.dispatch(LockIntent.ExpectExternalActivity)
+                        if (!platform.shareLocalFile(effect.absolutePath, effect.fileName, effect.mimeType)) {
+                            showMessage(UiMessage.NoViewerApp(effect.fileName))
+                        }
+                    }
+                }
+                is TransfersEffect.OpenRemoteFolder -> {
+                    viewerViewModel.dispatch(ViewerIntent.Close)
+                    hostsViewModel.dispatch(
+                        HostsIntent.Connect(
+                            hostId = effect.hostId,
+                            targetPath = effect.folderPath,
+                            openExplorer = true,
+                        ),
+                    )
+                }
             }
         }
     }
@@ -495,6 +523,14 @@ fun PortusAppRoot(
                     noRoom = noRoom,
                     onUpload = { transfersViewModel.dispatch(TransfersIntent.UploadAnyway) },
                     onDismiss = { transfersViewModel.dispatch(TransfersIntent.DismissNoRoom) },
+                )
+            }
+
+            transfersState.cancelAllConfirm?.let { confirm ->
+                CancelAllTransfersDialog(
+                    confirm = confirm,
+                    onConfirm = { transfersViewModel.dispatch(TransfersIntent.ConfirmCancelAll) },
+                    onDismiss = { transfersViewModel.dispatch(TransfersIntent.DismissCancelAll) },
                 )
             }
 

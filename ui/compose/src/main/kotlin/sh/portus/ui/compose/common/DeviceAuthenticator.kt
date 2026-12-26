@@ -23,6 +23,9 @@ sealed interface AuthResult {
 
 /** Platform services the screens need from the hosting Activity. */
 interface PlatformActions {
+    /** Whether a downloaded file or MediaStore URI still exists on the device. */
+    fun localFileExists(absolutePath: String): Boolean = true
+
     /** Opens a local file (cache or MediaStore URI) with another app. */
     fun openLocalFile(absolutePath: String, fileName: String, mimeType: String): Boolean
 

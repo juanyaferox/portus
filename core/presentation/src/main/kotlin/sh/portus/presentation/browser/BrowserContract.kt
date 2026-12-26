@@ -286,6 +286,8 @@ data class BrowserState(
     val isMutating: Boolean = false,
     /** Folder currently being opened (navigation or tab load); null when settled or only refreshing. */
     val openingPath: String? = null,
+    /** Discreet explorer strip label while a remote mutation runs («Borrando 3…», «Copiando 2…»). */
+    val activeOperation: String? = null,
     val errorMessage: UiMessage? = null,
     val link: SessionLinkUi = SessionLinkUi.Connected,
     /** What is left on the disk of the open folder; null while unknown or if the server does not say. */

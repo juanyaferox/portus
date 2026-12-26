@@ -36,8 +36,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import sh.portus.designsystem.compose.components.PortusActionBanner
 import sh.portus.designsystem.compose.components.DialogTone
+import sh.portus.designsystem.compose.components.PortusActionBanner
 import sh.portus.designsystem.compose.components.PortusDialog
 import sh.portus.designsystem.compose.components.PortusDialogText
 import sh.portus.designsystem.compose.components.PortusEmptyReadout
@@ -58,6 +58,7 @@ import sh.portus.designsystem.compose.icons.PortusIcons
 import sh.portus.designsystem.compose.theme.InstrumentSansFamily
 import sh.portus.designsystem.compose.theme.PortusThemeTokens
 import sh.portus.presentation.common.countLabel
+import sh.portus.presentation.transfers.CancelAllConfirmUi
 import sh.portus.presentation.transfers.ConflictChoice
 import sh.portus.presentation.transfers.NameConflictUi
 import sh.portus.presentation.transfers.NoRoomUi
@@ -116,14 +117,53 @@ fun TransferStrip(
     }
 }
 
+/** Discreet Instrument strip shown in Browser while a remote mutation runs («Borrando 3…», «Copiando…»). */
+@Composable
+fun OperationStrip(label: String) {
+    val colors = PortusThemeTokens.colors
+    val mono = PortusThemeTokens.mono
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(colors.surface),
+    ) {
+        PortusProgressBar(
+            progress = null,
+            color = colors.accent,
+            trackColor = colors.surfaceElevated,
+            height = 3.dp,
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+        ) {
+            PortusSignalDot(active = true, activeColor = colors.accent, size = 7.dp)
+            Text(
+                text = label,
+                style = mono.meta,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
 /**
  * Option B Instrument transfer readout sheet (Panel 4):
  * - Header with signal dot + transfer context + circular close button
- * - Giant Doto Black percentage over subtle dot-grid
- * - 14-segment hardware LED progress bar
- * - 2×2 dotted telemetry grid (velocidad, restante, enviado/transferido, destino)
- * - Compact queue list with mini progress bars, `✓ hecho`, and per-row controls
- * - Pill footer (`Pausar` / `Reanudar` + red-outlined `Cancelar`)
+ * - Scrollable body that takes the space left between header and footer (never pushes pills off-screen):
+ *   - Giant Doto Black percentage over subtle dot-grid
+ *   - 14-segment hardware LED progress bar
+ *   - 2×2 dotted telemetry grid (velocidad, restante, enviado/transferido, destino)
+ *   - Compact queue list with mini progress bars, finished size + destination, and per-row controls
+ * - Pinned pill footer (`Pausar` / `Reanudar` + red-outlined `Cancelar`)
  */
 @Composable
 fun TransfersSheetContent(
@@ -144,84 +184,89 @@ fun TransfersSheetContent(
             closeDescription = "Cerrar transferencias",
         )
 
-        if (hasActiveOrPaused) {
-            val pct = ((state.summaryProgress ?: 0f) * 100f).toInt().coerceIn(0, 100)
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false),
+        ) {
+            if (hasActiveOrPaused) {
+                item(key = "telemetry") {
+                    val pct = ((state.summaryProgress ?: 0f) * 100f).toInt().coerceIn(0, 100)
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.Bottom) {
+                                Text(
+                                    text = if (state.summaryProgress != null) pct.toString() else "--",
+                                    style = dot.heroPercent,
+                                    color = signalColor,
+                                )
+                                Text(
+                                    text = "%",
+                                    style = dot.heroUnit,
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.padding(bottom = 10.dp),
+                                )
+                            }
+                        }
 
-            // Giant dot-matrix percentage hero
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-            ) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(
-                        text = if (state.summaryProgress != null) pct.toString() else "--",
-                        style = dot.heroPercent,
-                        color = signalColor,
-                    )
-                    Text(
-                        text = "%",
-                        style = dot.heroUnit,
-                        color = colors.textPrimary,
-                        modifier = Modifier.padding(bottom = 10.dp),
-                    )
+                        PortusSegmentedBar(
+                            progress = state.summaryProgress.takeUnless { state.isWaitingForNetwork },
+                            activeColor = signalColor,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                        )
+
+                        Spacer(Modifier.height(10.dp))
+                        TransferTelemetryGrid(
+                            speedLabel = state.speedLabel ?: "—",
+                            etaLabel = state.etaLabel ?: "—",
+                            transferredLabel = state.transferredLabel ?: "—",
+                            destinationLabel = state.destinationLabel ?: "—",
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        PortusDottedDivider(modifier = Modifier.padding(horizontal = 20.dp))
+                    }
                 }
             }
 
-            // 14-segment hardware LED progress bar
-            PortusSegmentedBar(
-                progress = state.summaryProgress.takeUnless { state.isWaitingForNetwork },
-                activeColor = signalColor,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
-            )
-
-            // 2×2 dotted telemetry grid
-            Spacer(Modifier.height(10.dp))
-            TransferTelemetryGrid(
-                speedLabel = state.speedLabel ?: "—",
-                etaLabel = state.etaLabel ?: "—",
-                transferredLabel = state.transferredLabel ?: "—",
-                destinationLabel = state.destinationLabel ?: "—",
-                modifier = Modifier.padding(horizontal = 20.dp),
-            )
-            Spacer(Modifier.height(8.dp))
-            PortusDottedDivider(modifier = Modifier.padding(horizontal = 20.dp))
-        }
-
-        if (state.items.isEmpty()) {
-            // Reached from the menu with nothing queued: say so in the empty-readout language.
-            PortusEmptyReadout(
-                label = "sin transferencias",
-                text = "Las descargas, subidas y vistas previas aparecerán aquí y seguirán al terminar, hasta que las limpies.",
-            )
-        } else {
-            // Queue header + clear button
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
-            ) {
-                PortusMicroLabel(text = "cola · ${state.items.size}")
-                if (state.finishedCount > 0) {
-                    PortusWordButton(label = "limpiar", onClick = { onIntent(TransfersIntent.ClearFinished) })
+            if (state.items.isEmpty()) {
+                item(key = "empty") {
+                    PortusEmptyReadout(
+                        label = "sin transferencias",
+                        text = "Las descargas, subidas y vistas previas aparecerán aquí y seguirán al terminar, hasta que las limpies.",
+                    )
                 }
-            }
+            } else {
+                item(key = "queue-header") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+                    ) {
+                        PortusMicroLabel(text = "cola · ${state.items.size}")
+                        if (state.finishedCount > 0) {
+                            PortusWordButton(label = "limpiar", onClick = { onIntent(TransfersIntent.ClearFinished) })
+                        }
+                    }
+                }
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 280.dp)
-                    .padding(horizontal = 20.dp),
-            ) {
                 items(state.items, key = { it.id }) { item ->
-                    InstrumentTransferQueueRow(item = item, onIntent = onIntent)
+                    InstrumentTransferQueueRow(
+                        item = item,
+                        onIntent = onIntent,
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
                 }
             }
         }
 
-        // Bottom pill action bar
+        // Bottom pill action bar stays pinned even on small screens or large font scales.
         if (hasActiveOrPaused) {
             Spacer(Modifier.height(14.dp))
             Row(
@@ -259,6 +304,35 @@ fun TransfersSheetContent(
                 )
             }
         }
+    }
+}
+
+@Composable
+fun CancelAllTransfersDialog(
+    confirm: CancelAllConfirmUi,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val title = if (confirm.count == 1) {
+        "¿Cancelar la transferencia?"
+    } else {
+        "¿Cancelar ${confirm.count} transferencias?"
+    }
+    val body = if (confirm.bytesDoneLabel != null) {
+        "Se perderán ${confirm.bytesDoneLabel} ya transferidos y se borrarán los archivos a medias."
+    } else {
+        "Se detendrán todas las transferencias en curso y se borrarán los archivos a medias."
+    }
+    PortusDialog(
+        onDismissRequest = onDismiss,
+        eyebrow = "descargas y subidas",
+        title = title,
+        confirmLabel = "Cancelar todo",
+        onConfirm = onConfirm,
+        dismissLabel = "Seguir",
+        tone = DialogTone.DANGER,
+    ) {
+        PortusDialogText(body)
     }
 }
 
@@ -347,6 +421,7 @@ private fun TelemetryCell(
 private fun InstrumentTransferQueueRow(
     item: TransferItemUi,
     onIntent: (TransfersIntent) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
@@ -358,16 +433,29 @@ private fun InstrumentTransferQueueRow(
         else -> colors.textMuted
     }
     val showDetailSubline = item.isFolder ||
+        item.status == TransferStatusUi.COMPLETED ||
+        item.status == TransferStatusUi.CANCELLED ||
         item.status == TransferStatusUi.RETRYING ||
         item.status == TransferStatusUi.FAILED ||
         item.status == TransferStatusUi.PAUSED ||
         item.status == TransferStatusUi.PREPARING
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    val rowTapModifier = if (item.canOpen) {
+        Modifier.portusPressable(
+            shape = RoundedCornerShape(12.dp),
+            onClick = { onIntent(TransfersIntent.OpenFinished(item.id)) },
+            pressedScale = 0.98f,
+        )
+    } else {
+        Modifier
+    }
+
+    Column(modifier = modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
+                .then(rowTapModifier)
                 .heightIn(min = 48.dp)
                 .padding(vertical = 6.dp),
         ) {
@@ -382,7 +470,11 @@ private fun InstrumentTransferQueueRow(
                     Text(
                         text = item.detailText,
                         style = mono.meta,
-                        color = if (item.status == TransferStatusUi.COMPLETED) colors.textMuted else statusColor,
+                        color = if (item.status == TransferStatusUi.COMPLETED || item.status == TransferStatusUi.CANCELLED) {
+                            colors.textMuted
+                        } else {
+                            statusColor
+                        },
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -421,7 +513,7 @@ private fun InstrumentTransferQueueRow(
                     }
                 }
                 TransferStatusUi.COMPLETED -> {
-                    Text("✓ hecho", style = mono.meta, color = colors.accent)
+                    Text("✓", style = mono.meta, color = colors.accent)
                 }
                 TransferStatusUi.QUEUED -> {
                     Text("en espera", style = mono.meta, color = colors.textMuted)
@@ -432,6 +524,9 @@ private fun InstrumentTransferQueueRow(
                 else -> Unit
             }
 
+            if (item.canShare) {
+                RowAction(PortusIcons.Share, "Compartir", colors.textMuted) { onIntent(TransfersIntent.ShareFinished(item.id)) }
+            }
             if (item.canPause) {
                 RowAction(PortusIcons.Pause, "Pausar", colors.textMuted) { onIntent(TransfersIntent.Pause(item.id)) }
             }
