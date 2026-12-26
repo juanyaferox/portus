@@ -346,19 +346,21 @@ private fun HostModuleWidget(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     PortusSignalDot(
-                        active = status.isOpen || status == HostCardStatus.Lost,
+                        active = status == HostCardStatus.Connected || status == HostCardStatus.Lost,
                         activeColor = if (status == HostCardStatus.Lost) colors.warn else hostSignal,
                         size = 8.dp,
+                        warmingUp = status == HostCardStatus.Connecting,
                     )
                     PortusMicroLabel(
                         text = statusLabel,
                         color = when (status) {
-                            HostCardStatus.Connected -> hostSignal
+                            HostCardStatus.Connected -> colors.textPrimary
                             HostCardStatus.Lost -> colors.warn
                             else -> colors.textDim
                         },
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
                     )
-                    Spacer(Modifier.width(4.dp))
                     Box {
                         Box(
                             contentAlignment = Alignment.Center,
@@ -876,7 +878,7 @@ private fun LedPicker(selected: String, onSelect: (String) -> Unit) {
             listOf(
                 Triple("emerald", "Señal", colors.accent),
                 Triple("sky", "Cian", colors.info),
-                Triple("amber", "Ámbar", colors.warn),
+                Triple("amber", "Ámbar", hostAccentColor("amber")),
             ).forEach { (key, label, swatch) ->
                 val active = selected == key
                 val shape = RoundedCornerShape(16.dp)

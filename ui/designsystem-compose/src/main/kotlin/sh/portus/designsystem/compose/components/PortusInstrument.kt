@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -166,7 +167,7 @@ fun Modifier.dotMatrixBackground(
     }
 }
 
-/** Hardware status LED: glowing signal circle when active, muted dot when offline. */
+/** Hardware status LED: glowing signal circle when active, a ring while [warmingUp], muted dot when offline. */
 @Composable
 fun PortusSignalDot(
     active: Boolean,
@@ -174,12 +175,16 @@ fun PortusSignalDot(
     activeColor: Color = PortusThemeTokens.colors.accent,
     inactiveColor: Color = PortusThemeTokens.colors.textDim,
     size: Dp = 8.dp,
+    warmingUp: Boolean = false,
 ) {
     val glowSize = size + 6.dp
     Canvas(modifier = modifier.size(glowSize)) {
         val center = Offset(this.size.width / 2f, this.size.height / 2f)
         val coreRadius = size.toPx() / 2f
-        if (active) {
+        if (warmingUp) {
+            val ring = 1.5.dp.toPx()
+            drawCircle(color = activeColor, radius = coreRadius - ring / 2f, center = center, style = Stroke(ring))
+        } else if (active) {
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(activeColor.copy(alpha = 0.45f), Color.Transparent),
