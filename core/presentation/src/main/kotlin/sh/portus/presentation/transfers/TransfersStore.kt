@@ -79,16 +79,12 @@ class TransfersStore(
             is TransfersIntent.Cancel -> transfers.cancelTransfer(TransferId(intent.transferId))
             TransfersIntent.PauseAll -> transfers.pauseAll()
             TransfersIntent.ResumeAll -> transfers.resumeAll()
-            TransfersIntent.RequestCancelAll -> requestCancelAll()
+            TransfersIntent.CancelAll -> cancelAll()
             TransfersIntent.ConfirmCancelAll -> {
                 _state.update { it.copy(cancelAllConfirm = null) }
                 transfers.cancelAllActive()
             }
             TransfersIntent.DismissCancelAll -> _state.update { it.copy(cancelAllConfirm = null) }
-            TransfersIntent.CancelAll -> {
-                _state.update { it.copy(cancelAllConfirm = null) }
-                transfers.cancelAllActive()
-            }
             TransfersIntent.ClearFinished -> transfers.clearFinished()
             is TransfersIntent.Dismiss -> transfers.dismissTransfer(TransferId(intent.transferId))
             is TransfersIntent.OpenFinished -> openFinished(intent.transferId)
@@ -111,7 +107,7 @@ class TransfersStore(
         }
     }
 
-    private fun requestCancelAll() {
+    private fun cancelAll() {
         val cancellable = transfers.tasks.value.filter { it.isActive || it.state is TransferState.Paused }
         if (cancellable.isEmpty()) return
         val bytesDone = cancellable.sumOf { it.bytesDone }

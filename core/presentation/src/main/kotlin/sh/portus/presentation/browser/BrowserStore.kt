@@ -99,6 +99,7 @@ class BrowserStore(
     private var sortedPrefs: UserPreferences? = null
     private var sortedQuery: String? = null
     private var sortedNodes: List<RemoteNode> = emptyList()
+    private val operations = mutableListOf<String>()
     private var lastItemsByPath: Map<String, FileItemUi> = emptyMap()
 
     init {
@@ -822,14 +823,9 @@ class BrowserStore(
         val perms = PosixPermissions(insp.modeBits)
         val remotePaths = insp.targetPaths.map { RemotePath.of(it) }
         val opLabel = if (remotePaths.size == 1) "Cambiando permisos…" else "Cambiando permisos a ${remotePaths.size}…"
-        _state.update { it.copy(inspector = insp.copy(isApplying = true), isMutating = true, activeOperation = opLabel) }
+        _state.update { it.copy(inspector = insp.copy(isApplying = true)) }
         scope.launch {
-            val res = try {
-                mutateRemote.chmodAll(HostId(hostId), remotePaths, perms)
-            } finally {
-                _state.update { it.copy(isMutating = false, activeOperation = null) }
-            }
-            when (res) {
+            when (val res = working(opLabel) { mutateRemote.chmodAll(HostId(hostId), remotePaths, perms) }) {
                 is DomainResult.Success -> {
                     _state.update {
                         it.copy(
@@ -896,11 +892,8 @@ class BrowserStore(
                 }
             }
             is BrowserDialogUi.Rename -> scope.launch {
-                _state.update { it.copy(isMutating = true, activeOperation = "Renombrando…") }
-                val res = try {
+                val res = working("Renombrando…") {
                     mutateRemote.rename(HostId(hostId), RemotePath.of(dialog.targetPath), dialog.newName)
-                } finally {
-                    _state.update { it.copy(isMutating = false, activeOperation = null) }
                 }
                 when (res) {
                     is DomainResult.Success -> {
@@ -914,13 +907,7 @@ class BrowserStore(
             is BrowserDialogUi.DeleteConfirm -> scope.launch {
                 val targets = dialog.paths.map { RemotePath.of(it) }
                 val opLabel = if (targets.size == 1) "Borrando…" else "Borrando ${targets.size}…"
-                _state.update { it.copy(isMutating = true, activeOperation = opLabel) }
-                val res = try {
-                    mutateRemote.deleteAll(HostId(hostId), targets)
-                } finally {
-                    _state.update { it.copy(isMutating = false, activeOperation = null) }
-                }
-                when (res) {
+                when (val res = working(opLabel) { mutateRemote.deleteAll(HostId(hostId), targets) }) {
                     is DomainResult.Success -> {
                         _state.update { it.copy(selectionMode = false, selectedPaths = emptySet()) }
                         _effects.emit(BrowserEffect.ShowMessage(UiMessage.Deleted(res.value)))
@@ -979,16 +966,15 @@ class BrowserStore(
             ClipboardMode.COPY -> if (sources.size == 1) "Copiando…" else "Copiando ${sources.size}…"
             ClipboardMode.MOVE -> if (sources.size == 1) "Moviendo…" else "Moviendo ${sources.size}…"
         }
-        _state.update { it.copy(isMutating = true, activeOperation = opLabel, pasteSheetOpen = false) }
+        _state.update { it.copy(isMutating = true, pasteSheetOpen = false) }
         scope.launch {
-            val res = try {
+            val res = working(opLabel) {
                 when (clip.mode) {
                     ClipboardMode.COPY -> mutateRemote.copyAll(HostId(hostId), sources, destDir)
                     ClipboardMode.MOVE -> mutateRemote.moveAll(HostId(hostId), sources, destDir).map { CopyReport(it) }
                 }
-            } finally {
-                _state.update { it.copy(isMutating = false, activeOperation = null) }
             }
+            _state.update { it.copy(isMutating = false) }
             when (res) {
                 is DomainResult.Success -> {
                     _state.update { it.copy(clipboard = null) }
@@ -1003,6 +989,18 @@ class BrowserStore(
                 }
                 is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
             }
+        }
+    }
+
+    /** Says [label] in the explorer while [change] runs on the server; with several at once, the last to start. */
+    private suspend fun <T> working(label: String, change: suspend () -> T): T {
+        operations += label
+        _state.update { it.copy(activeOperation = operations.last()) }
+        try {
+            return change()
+        } finally {
+            operations -= label
+            _state.update { it.copy(activeOperation = operations.lastOrNull()) }
         }
     }
 

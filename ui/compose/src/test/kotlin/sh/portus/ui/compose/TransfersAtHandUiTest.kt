@@ -102,7 +102,7 @@ class TransfersAtHandUiTest {
         }
         compose.onNodeWithText("Pausar").assertIsDisplayed()
         compose.onNodeWithText("Cancelar").assertIsDisplayed().performClick()
-        assertEquals(listOf(TransfersIntent.RequestCancelAll), intents)
+        assertEquals(listOf(TransfersIntent.CancelAll), intents)
     }
 
     @Test

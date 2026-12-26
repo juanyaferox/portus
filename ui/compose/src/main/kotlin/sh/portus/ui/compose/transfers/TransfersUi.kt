@@ -298,7 +298,7 @@ fun TransfersSheetContent(
                     containerColor = Color.Transparent,
                     contentColor = colors.danger,
                     borderColor = colors.danger.copy(alpha = 0.45f),
-                    onClick = { onIntent(TransfersIntent.RequestCancelAll) },
+                    onClick = { onIntent(TransfersIntent.CancelAll) },
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -440,9 +440,11 @@ private fun InstrumentTransferQueueRow(
         item.status == TransferStatusUi.PREPARING
 
     val rowTapModifier = if (item.canOpen) {
-        Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Button, onClick = { onIntent(TransfersIntent.OpenFinished(item.id)) })
+        Modifier.portusPressable(
+            shape = RoundedCornerShape(12.dp),
+            onClick = { onIntent(TransfersIntent.OpenFinished(item.id)) },
+            pressedScale = 0.98f,
+        )
     } else {
         Modifier
     }

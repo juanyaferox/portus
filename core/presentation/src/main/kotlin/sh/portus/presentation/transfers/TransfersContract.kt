@@ -113,10 +113,10 @@ sealed interface TransfersIntent {
     data class Cancel(val transferId: String) : TransfersIntent
     data object PauseAll : TransfersIntent
     data object ResumeAll : TransfersIntent
-    data object RequestCancelAll : TransfersIntent
+    /** Asks first when there is something to lose. */
+    data object CancelAll : TransfersIntent
     data object ConfirmCancelAll : TransfersIntent
     data object DismissCancelAll : TransfersIntent
-    data object CancelAll : TransfersIntent
     data object ClearFinished : TransfersIntent
 
     /** Removes one finished (completed / failed / cancelled) row from the queue. */

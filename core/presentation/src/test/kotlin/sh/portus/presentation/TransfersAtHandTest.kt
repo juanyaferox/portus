@@ -214,7 +214,7 @@ class TransfersAtHandTest {
             downloadTask("t1", "small.bin", TransferState.Running(500_000L, 1_000_000L, 100_000L)),
         )
         scope.advanceUntilIdle()
-        store.dispatch(TransfersIntent.RequestCancelAll)
+        store.dispatch(TransfersIntent.CancelAll)
         assertNull(store.state.value.cancelAllConfirm)
         assertEquals(1, queue.cancelAllCalls)
 
@@ -223,7 +223,7 @@ class TransfersAtHandTest {
             downloadTask("t2", "big.iso", TransferState.Running(8L * 1024 * 1024, 50L * 1024 * 1024, 1_000_000L)),
         )
         scope.advanceUntilIdle()
-        store.dispatch(TransfersIntent.RequestCancelAll)
+        store.dispatch(TransfersIntent.CancelAll)
         assertNotNull(store.state.value.cancelAllConfirm)
         assertEquals(1, queue.cancelAllCalls)
 
@@ -237,7 +237,7 @@ class TransfersAtHandTest {
             downloadTask("t4", "b.bin", TransferState.Queued),
         )
         scope.advanceUntilIdle()
-        store.dispatch(TransfersIntent.RequestCancelAll)
+        store.dispatch(TransfersIntent.CancelAll)
         assertEquals(2, store.state.value.cancelAllConfirm?.count)
         assertEquals(1, queue.cancelAllCalls)
 
@@ -277,7 +277,7 @@ class TransfersAtHandTest {
     }
 
     @Test
-    fun `Browser exposes activeOperation while deleting, copying, moving, or changing permissions`() = runTest {
+    fun `The explorer says what it is doing on the server until the last of it ends`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val dispatchers = TestDispatcherProvider(dispatcher)
         val scope = TestScope(dispatcher)
@@ -285,6 +285,7 @@ class TransfersAtHandTest {
         fs.nodes[RemotePath.of("/srv")] = FakeSftpSession.dirNode(RemotePath.of("/srv"))
         fs.putFile(RemotePath.of("/srv/a.txt"), "a".toByteArray())
         fs.putFile(RemotePath.of("/srv/b.txt"), "b".toByteArray())
+        fs.putFile(RemotePath.of("/srv/c.txt"), "c".toByteArray())
 
         val deleteGate = CompletableDeferred<Unit>()
         val baseEngine = FakeSftpEngine(expectedPassword = "pw", sessionFactory = { FakeSftpSession(RemotePath.of("/srv"), fs = fs) })
@@ -339,12 +340,17 @@ class TransfersAtHandTest {
             browser.dispatch(BrowserIntent.ConfirmDialog)
             dispatcher.scheduler.runCurrent()
 
-            assertTrue(browser.state.value.isMutating)
+            assertEquals("Borrando 2…", browser.state.value.activeOperation)
+
+            // Another change that ends first does not take the sign of the one still running.
+            browser.dispatch(BrowserIntent.OpenRename("/srv/c.txt"))
+            browser.dispatch(BrowserIntent.UpdateDialogInput("d.txt"))
+            browser.dispatch(BrowserIntent.ConfirmDialog)
+            dispatcher.scheduler.runCurrent()
             assertEquals("Borrando 2…", browser.state.value.activeOperation)
 
             deleteGate.complete(Unit)
             scope.advanceUntilIdle()
-            assertFalse(browser.state.value.isMutating)
             assertNull(browser.state.value.activeOperation)
         } finally {
             scope.cancel()
