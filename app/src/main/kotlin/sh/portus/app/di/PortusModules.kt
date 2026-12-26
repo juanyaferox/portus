@@ -13,6 +13,8 @@ import org.koin.core.qualifier.named
 import org.koin.dsl.module
 import sh.portus.adapter.crypto.keystore.KeystoreSecretVault
 import sh.portus.adapter.database.room.RoomStorageAdapter
+import sh.portus.adapter.documents.AndroidDocumentsListener
+import sh.portus.adapter.documents.PortusDocumentsProvider
 import sh.portus.adapter.local.files.AndroidLocalFileGateway
 import sh.portus.adapter.local.files.AndroidLocalSourceGateway
 import sh.portus.adapter.local.files.AndroidServerShortcuts
@@ -23,6 +25,7 @@ import sh.portus.adapter.prefs.datastore.PortusDataStoreFactory
 import sh.portus.adapter.sftp.jsch.JschSftpEngine
 import sh.portus.app.LauncherIconSwitcher
 import sh.portus.app.MainActivity
+import sh.portus.app.UnlockDocumentsActivity
 import sh.portus.domain.port.inbound.BrowseRemoteUseCase
 import sh.portus.domain.port.inbound.EditRemoteTextUseCase
 import sh.portus.domain.port.inbound.ManageHostsUseCase
@@ -31,11 +34,13 @@ import sh.portus.domain.port.inbound.ManageSessionsUseCase
 import sh.portus.domain.port.inbound.MutateRemoteNodeUseCase
 import sh.portus.domain.port.inbound.PreviewRemoteFileUseCase
 import sh.portus.domain.port.inbound.ReadKeyFileUseCase
+import sh.portus.domain.port.inbound.ServeDocumentsUseCase
 import sh.portus.domain.port.inbound.ThumbnailUseCase
 import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
 import sh.portus.domain.port.outbound.BookmarkRepository
 import sh.portus.domain.port.outbound.ClockPort
 import sh.portus.domain.port.outbound.DispatcherProvider
+import sh.portus.domain.port.outbound.DocumentsListener
 import sh.portus.domain.port.outbound.HostRepository
 import sh.portus.domain.port.outbound.IdGenerator
 import sh.portus.domain.port.outbound.KnownHostRepository
@@ -43,6 +48,7 @@ import sh.portus.domain.port.outbound.LocalFileGateway
 import sh.portus.domain.port.outbound.LocalSourceGateway
 import sh.portus.domain.port.outbound.NetworkMonitor
 import sh.portus.domain.port.outbound.LastSessionStore
+import sh.portus.domain.port.outbound.NoLastSessionStore
 import sh.portus.domain.port.outbound.PreferencesRepository
 import sh.portus.domain.port.outbound.SecretVault
 import sh.portus.domain.port.outbound.ServerShortcuts
@@ -59,6 +65,7 @@ import sh.portus.domain.service.ManageSessionsService
 import sh.portus.domain.service.MutateRemoteNodeService
 import sh.portus.domain.service.PreviewRemoteFileService
 import sh.portus.domain.service.ReadKeyFileService
+import sh.portus.domain.service.ServeDocumentsService
 import sh.portus.domain.service.ServerShortcutsService
 import sh.portus.domain.service.SessionCoordinator
 import sh.portus.domain.service.ThumbnailService
@@ -116,7 +123,7 @@ val cryptoKeystoreModule: Module = module {
 
 val localFilesModule: Module = module {
     single<LocalFileGateway> { AndroidLocalFileGateway(androidContext()) }
-    single<LocalSourceGateway> { AndroidLocalSourceGateway(androidContext()) }
+    single<LocalSourceGateway> { AndroidLocalSourceGateway(androidContext(), serversAuthority = PortusDocumentsProvider.authorityOf(androidContext())) }
     single<ThumbnailStore> { AndroidThumbnailStore(androidContext()) }
     single {
         AndroidTransferBackgroundBridge(
@@ -133,6 +140,52 @@ val localFilesModule: Module = module {
             context = androidContext(),
             launcherActivity = { switcher.enabledAlias() },
             launchIntent = { hostId -> MainActivity.openHostIntent(androidContext(), hostId) },
+        )
+    }
+}
+
+/** The servers in Android's file picker. */
+val documentsProviderModule: Module = module {
+    single<DocumentsListener> { AndroidDocumentsListener(androidContext()) }
+    single {
+        // Connections apart from the app's: a server looked at from another app is not opened in Portus.
+        val sessions = SessionCoordinator(
+            sftpEngine = get(),
+            hostRepository = get(),
+            knownHostRepository = get(),
+            secretVault = get(),
+            clock = get(),
+            dispatchers = get(),
+            lastSessionStore = NoLastSessionStore,
+        )
+        ServeDocumentsService(
+            sessions = sessions,
+            hostRepository = get(),
+            preferences = get(),
+            transfers = get(),
+            localSources = get(),
+            thumbnails = ThumbnailService(
+                coordinator = sessions,
+                store = get(),
+                networkMonitor = get(),
+                preferences = get(),
+                dispatchers = get(),
+                scope = get(APP_SCOPE),
+            ),
+            listener = get(),
+            clock = get(),
+            scope = get(APP_SCOPE),
+        )
+    }
+    single<ServeDocumentsUseCase> { get<ServeDocumentsService>() }
+    single {
+        val context = androidContext()
+        val switcher: LauncherIconSwitcher = get()
+        PortusDocumentsProvider.Served(
+            documents = get(),
+            icon = { context.packageManager.getActivityInfo(switcher.enabledAlias(), 0).iconResource },
+            unlock = UnlockDocumentsActivity.intent(context),
+            failureReason = SftpError::failureSentence,
         )
     }
 }
@@ -289,6 +342,7 @@ val portusAppModules: List<Module> = listOf(
     cryptoKeystoreModule,
     localFilesModule,
     networkAndroidModule,
+    documentsProviderModule,
     domainModule,
     uiComposeModule,
 )

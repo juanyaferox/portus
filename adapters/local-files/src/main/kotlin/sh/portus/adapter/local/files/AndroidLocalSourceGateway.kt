@@ -28,12 +28,17 @@ import sh.portus.domain.model.LocalSourceInfo
 import sh.portus.domain.model.LocalFolderFile
 import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.map
+import sh.portus.domain.model.onFailure
 import sh.portus.domain.port.outbound.LocalSourceGateway
+import sh.portus.domain.port.outbound.OwnFile
 import sh.portus.domain.port.outbound.UploadSource
+import sh.portus.domain.service.MimeTypeResolver
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.util.UUID
@@ -52,7 +57,7 @@ fun Uri.isContentOfAnotherApp(context: Context): Boolean {
 
 /**
  * Resolves the `content://` references of other apps (SAF picker, share sheet) for uploads, and the
- * texts they share, which it saves itself ([saveText]).
+ * files it writes itself ([saveText], [newFile]).
  *
  * Android lets them be read only while the Activity that received them lives, unless a descriptor is
  * open already or, for what was picked, the permission is persisted ([keepAccess]).
@@ -60,6 +65,8 @@ fun Uri.isContentOfAnotherApp(context: Context): Boolean {
 class AndroidLocalSourceGateway(
     private val context: Context,
     private val maxKept: Int = MAX_PERSISTED_PERMISSIONS,
+    /** Authority of the provider that shows the servers in the picker: a file of one can be picked for another. */
+    private val serversAuthority: String? = null,
 ) : LocalSourceGateway {
 
     private val resolver: ContentResolver = context.applicationContext.contentResolver
@@ -70,14 +77,14 @@ class AndroidLocalSourceGateway(
 
     override suspend fun open(ref: String): DomainResult<UploadSource, SftpError> = withContext(Dispatchers.IO) {
         val uri = ref.toUri()
-        val text = savedText(ref)
-        if (text == null && !uri.isContentOfAnotherApp(context)) {
+        val own = ownFile(ref)
+        if (own == null && !isReadable(uri)) {
             return@withContext DomainResult.err(SftpError.Failed(FailureReason.LOCAL_FILE_UNREADABLE))
         }
         try {
-            if (text != null) {
-                val channel = FileInputStream(text).channel
-                return@withContext DomainResult.ok(ChannelUploadSource(channel, text.length(), text.lastModified(), closeable = channel))
+            if (own != null) {
+                val channel = FileInputStream(own).channel
+                return@withContext DomainResult.ok(ChannelUploadSource(channel, own.length(), own.lastModified(), closeable = channel))
             }
             val modifiedAt = queryModified(uri)
             val pfd = resolver.openFileDescriptor(uri, "r")
@@ -105,6 +112,10 @@ class AndroidLocalSourceGateway(
         }
     }
 
+    private fun isReadable(uri: Uri) = uri.isContentOfAnotherApp(context) || uri.isOfServer()
+
+    private fun Uri.isOfServer() = serversAuthority != null && scheme == ContentResolver.SCHEME_CONTENT && authority == serversAuthority
+
     /** The persisted permissions in use. The queue does not outlive the app, so those of an earlier run are let go first. */
     private val kept: MutableSet<String> by lazy {
         resolver.persistedUriPermissions.map { it.uri }.forEach(::forget)
@@ -112,7 +123,7 @@ class AndroidLocalSourceGateway(
     }
 
     override suspend fun keepAccess(ref: String): Boolean = withContext(Dispatchers.IO) {
-        if (savedText(ref) != null) return@withContext true
+        if (ownFile(ref) != null || ref.toUri().isOfServer()) return@withContext true
         synchronized(this@AndroidLocalSourceGateway) {
             // One more than the system keeps, and it would silently drop the oldest.
             if (ref !in kept && kept.size < maxKept) {
@@ -128,7 +139,7 @@ class AndroidLocalSourceGateway(
         synchronized(this@AndroidLocalSourceGateway) {
             if (kept.remove(ref)) forget(ref.toUri())
         }
-        savedText(ref)?.parentFile?.deleteRecursively()
+        ownFile(ref)?.parentFile?.deleteRecursively()
     }
 
     private fun forget(uri: Uri) {
@@ -136,30 +147,43 @@ class AndroidLocalSourceGateway(
         runCatching { resolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
     }
 
-    /** Each text in a folder of its own, so that two may share a name: `shared_text/<id>/<name>`. */
-    private val textsDir = File(context.cacheDir, "shared_text")
+    /** Each file in a folder of its own, so that two may share a name: `shared_text/<id>/<name>`. */
+    private val ownFilesDir = File(context.cacheDir, "shared_text")
 
-    override suspend fun saveText(name: String, text: String): DomainResult<LocalSourceInfo, SftpError> = withContext(Dispatchers.IO) {
+    override suspend fun saveText(name: String, text: String): DomainResult<LocalSourceInfo, SftpError> =
+        newFile(name) { out ->
+            val bytes = text.toByteArray()
+            out.write(bytes)
+            DomainResult.ok(bytes.size.toLong())
+        }.map { describeOwn(it.ref, File(it.absolutePath)) }
+
+    override suspend fun newFile(
+        name: String,
+        writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
+    ): DomainResult<OwnFile, SftpError> = withContext(Dispatchers.IO) {
         // Those that were never uploaded.
-        textsDir.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - UNUSED_TEXT_MILLIS }?.forEach { it.deleteRecursively() }
+        ownFilesDir.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - UNUSED_FILE_MILLIS }?.forEach { it.deleteRecursively() }
         val id = UUID.randomUUID()
+        val folder = File(ownFilesDir, id.toString())
         try {
-            val file = File(textsDir, "$id/$name")
-            file.parentFile?.mkdirs()
-            file.writeText(text)
-            DomainResult.ok(describeText("$TEXT_REF$id", file))
+            folder.mkdirs()
+            val file = File(folder, name)
+            file.outputStream().use { writer(it) }
+                .map { OwnFile("$OWN_REF$id", file.absolutePath) }
+                .onFailure { folder.deleteRecursively() }
         } catch (io: IOException) {
+            folder.deleteRecursively()
             DomainResult.err(io.toLocalSaveError(name))
         }
     }
 
-    private fun describeText(ref: String, file: File) = LocalSourceInfo(ref, file.name, file.length(), "text/plain")
+    private fun describeOwn(ref: String, file: File) = LocalSourceInfo(ref, file.name, file.length(), MimeTypeResolver.resolve(file.name))
 
-    /** The file of a text saved here. Its reference is only an id, never a path: it can not name another file. */
-    private fun savedText(ref: String): File? {
-        if (!ref.startsWith(TEXT_REF)) return null
-        val id = runCatching { UUID.fromString(ref.removePrefix(TEXT_REF)) }.getOrNull() ?: return null
-        return File(textsDir, id.toString()).listFiles()?.singleOrNull()
+    /** The file of a reference made here, which is only an id, never a path: it can not name another file. */
+    private fun ownFile(ref: String): File? {
+        if (!ref.startsWith(OWN_REF)) return null
+        val id = runCatching { UUID.fromString(ref.removePrefix(OWN_REF)) }.getOrNull() ?: return null
+        return File(ownFilesDir, id.toString()).listFiles()?.singleOrNull()
     }
 
     override suspend fun folderName(folderRef: String): String? = withContext(Dispatchers.IO) {
@@ -228,9 +252,9 @@ class AndroidLocalSourceGateway(
     }
 
     private fun describeOne(ref: String): LocalSourceInfo? {
-        savedText(ref)?.let { return describeText(ref, it) }
+        ownFile(ref)?.let { return describeOwn(ref, it) }
         val uri = ref.toUri()
-        if (!uri.isContentOfAnotherApp(context)) return null
+        if (!isReadable(uri)) return null
         var name: String? = null
         var size = -1L
         var found = false
@@ -282,8 +306,8 @@ class AndroidLocalSourceGateway(
         /** The most the system persists for one app: UriGrantsManagerService.MAX_PERSISTED_URI_GRANTS. */
         val MAX_PERSISTED_PERMISSIONS = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) 512 else 128
 
-        const val TEXT_REF = "portus-text:"
-        const val UNUSED_TEXT_MILLIS = 7L * 24 * 60 * 60 * 1000
+        const val OWN_REF = "portus-text:"
+        const val UNUSED_FILE_MILLIS = 7L * 24 * 60 * 60 * 1000
 
         val CHILD_COLUMNS = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE)
     }

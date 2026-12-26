@@ -42,6 +42,7 @@ jobs:
           :adapters:crypto-keystore:testDebugUnitTest
           :adapters:local-files:testDebugUnitTest
           :adapters:network-android:testDebugUnitTest
+          :adapters:documents-provider:testDebugUnitTest
           :ui:designsystem-compose:testDebugUnitTest
           :app:testDebugUnitTest
       # Renders every screen with Robolectric: alone and on one worker, it needs the memory.

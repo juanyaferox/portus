@@ -45,6 +45,12 @@
             </intent-filter>
         </activity>
 
+        <!-- Opened by the system's file picker, over itself, when the app lock is on. -->
+        <activity
+            android:name=".UnlockDocumentsActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Portus.Unlock" />
+
         <!-- Launcher icon in the accent chosen in Settings: exactly one of these is enabled at a time
              (LauncherIconSwitcher, when the app goes to the background). Emerald is the default. -->
         <activity-alias
