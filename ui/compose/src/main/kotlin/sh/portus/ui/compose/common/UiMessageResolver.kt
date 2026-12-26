@@ -4,6 +4,7 @@ import sh.portus.designsystem.compose.components.TileDensity
 import sh.portus.designsystem.compose.theme.PortusAccent
 import sh.portus.designsystem.compose.theme.PortusThemeStyle
 import sh.portus.presentation.common.AccentVariant
+import sh.portus.presentation.common.BlockedChange
 import sh.portus.presentation.common.DensityVariant
 import sh.portus.presentation.common.SortLabel
 import sh.portus.presentation.common.ThemeVariant
@@ -178,6 +179,22 @@ private fun UiMessage.TransfersFinished.sentence(): String {
     }
 }
 
+private fun UiMessage.BlockedByTransfer.sentence(): String {
+    val single = others == 0
+    val who = if (single) "«$name» se está" else "«$name» y $others más se están"
+    val (doing, cancel) = when (isUpload) {
+        true -> "subiendo" to if (single) "esa subida" else "esas subidas"
+        false -> "descargando" to if (single) "esa descarga" else "esas descargas"
+        null -> "transfiriendo" to "esas transferencias"
+    }
+    val doIt = when (change) {
+        BlockedChange.DELETE -> "borrar"
+        BlockedChange.RENAME -> "renombrar"
+        BlockedChange.MOVE -> "mover"
+    }
+    return "$who $doing. Cancela $cancel para poder $doIt."
+}
+
 fun UiMessage.toSpanishText(): String = when (this) {
     is UiMessage.HostSaved -> "Servidor «$name» guardado"
     is UiMessage.FileCreated -> "Archivo «$name» creado"
@@ -228,4 +245,5 @@ fun UiMessage.toSpanishText(): String = when (this) {
     UiMessage.DeviceAuthUnavailable -> "Configura una huella, rostro o PIN en el dispositivo para usar el bloqueo"
     is UiMessage.ValidationError -> reason.toSpanishText()
     is UiMessage.ConnectionError -> sentence()
+    is UiMessage.BlockedByTransfer -> sentence()
 }

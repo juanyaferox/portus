@@ -10,6 +10,7 @@ import sh.portus.domain.model.CellDensity
 import sh.portus.domain.model.ConcurrentTransfers
 import sh.portus.domain.model.ConflictPolicy
 import sh.portus.domain.model.CopyReport
+import sh.portus.domain.model.DeleteReport
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.FolderUpload
 import sh.portus.domain.model.GridColumns
@@ -122,13 +123,22 @@ interface BrowseRemoteUseCase {
     suspend fun stat(hostId: HostId, path: RemotePath): DomainResult<RemoteNode, SftpError>
 }
 
+/**
+ * Changes on the server. Deleting, renaming and moving are refused whole, before touching anything
+ * ([SftpError.TransferInProgress]), when a transfer still under way is using any of the items.
+ */
 interface MutateRemoteNodeUseCase {
     suspend fun createDirectory(hostId: HostId, parent: RemotePath, name: String): DomainResult<RemotePath, SftpError>
 
     /** «Archivo vacío»: an empty file [name] in [parent], never over an existing one. */
     suspend fun createFile(hostId: HostId, parent: RemotePath, name: String): DomainResult<RemotePath, SftpError>
     suspend fun rename(hostId: HostId, from: RemotePath, newName: String): DomainResult<RemotePath, SftpError>
-    suspend fun deleteAll(hostId: HostId, paths: List<RemotePath>): DomainResult<Int, SftpError>
+
+    /**
+     * Deletes [paths] one by one, folders whole, until the server refuses one. What was already gone
+     * counts as deleted.
+     */
+    suspend fun deleteAll(hostId: HostId, paths: List<RemotePath>): DeleteReport
     suspend fun chmodAll(
         hostId: HostId,
         paths: List<RemotePath>,

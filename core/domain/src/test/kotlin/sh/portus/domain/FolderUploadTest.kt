@@ -86,6 +86,14 @@ class FolderUploadTest {
         fun isFolder(path: String) = fs.nodes[RemotePath.of(path)] is RemoteNode.Directory
         fun contentOf(path: String) = fs.contents[RemotePath.of(path)]
         fun task(): TransferTask = service.tasks.value.single()
+
+        /** Another client deletes [path], whole, behind the app's back. */
+        fun deleteOnServer(path: String) {
+            fs.nodes.keys.filter { it.value == path || it.value.startsWith("$path/") }.forEach {
+                fs.nodes.remove(it)
+                fs.contents.remove(it)
+            }
+        }
         fun leftovers() = fs.nodes.keys.filter { it.name.endsWith(".portus-part") }
         fun close() = scope.cancel()
     }
@@ -354,6 +362,43 @@ class FolderUploadTest {
             assertEquals(FailureReason.LOCAL_FILE_UNREADABLE, ((state as TransferState.Failed).error as SftpError.Failed).reason)
             assertArrayEquals(a, h.contentOf("/srv/fotos/a.jpg"))
             assertTrue(!h.task().folderFiles!!.listed)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `A folder deleted from the server while it goes up fails at once, saying which one is gone`() = runTest {
+        val h = Harness(this, maxConcurrent = 1)
+        try {
+            h.connect()
+            h.sources.addFolder("tree:many", "many", (1..200).associate { "f$it.bin" to bytes(10_000, it) })
+            h.fs.chunkGate = { path, sent -> if (path.name.startsWith(".f3.bin") && sent > 0L) h.deleteOnServer("/srv/many") }
+
+            h.start("tree:many")
+            h.scope.advanceUntilIdle()
+
+            assertEquals(3, h.sources.openCount, "it stops there instead of trying every other file")
+            assertEquals(TransferState.Failed(SftpError.NotFound(RemotePath.of("/srv/many"))), h.task().state)
+            assertEquals(h.sources.openCount, h.sources.closeCount)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `A subfolder deleted while the folder goes up fails its files alone`() = runTest {
+        val h = Harness(this, maxConcurrent = 1)
+        try {
+            h.connect()
+            h.addFotos()
+            h.fs.chunkGate = { path, sent -> if (path.name.startsWith(".c.jpg") && sent == 0L) h.deleteOnServer("/srv/fotos/2026/dic") }
+
+            h.start()
+            h.scope.advanceUntilIdle()
+
+            assertTrue(h.task().state is TransferState.Failed, "${h.task().state}")
+            assertEquals(FolderFiles(found = 3, done = 2, failed = 1, listed = true), h.task().folderFiles)
         } finally {
             h.close()
         }

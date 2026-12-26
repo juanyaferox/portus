@@ -119,6 +119,10 @@ data class TransferTask(
     /** Active or paused: still has work left to do. */
     val isUnfinished: Boolean get() = isActive || state is TransferState.Paused
 
+    /** Whether [path] is what this transfer reads or writes, holds it or, for a whole folder, is inside it. */
+    fun uses(path: RemotePath): Boolean =
+        remotePath in path || ((isArchive || isFolderUpload) && path in remotePath)
+
     val isFinished: Boolean
         get() = state is TransferState.Completed || state is TransferState.Failed || state is TransferState.Cancelled
 

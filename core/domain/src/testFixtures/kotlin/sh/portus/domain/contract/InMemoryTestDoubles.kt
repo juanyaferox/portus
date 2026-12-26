@@ -348,6 +348,9 @@ class FakeRemoteFileSystem(
     /** Called before every folder listing; tests suspend here to catch a long listing half way. */
     var listGate: (suspend (path: RemotePath) -> Unit)? = null
 
+    /** Called before every deletion; tests suspend here to catch a long one half way. */
+    var deleteGate: (suspend (path: RemotePath) -> Unit)? = null
+
     /** Called before every chunk; tests suspend here to simulate a slow link (pause/cancel mid-transfer). */
     var chunkGate: (suspend (path: RemotePath, bytesSentInAttempt: Long) -> Unit)? = null
 
@@ -516,8 +519,11 @@ class FakeSftpSession(
             var pos = startOffset
             var sentThisAttempt = 0L
             val buffer = ByteArray(CHUNK_BYTES)
-            fun persist() = fs.putFile(destination, out.toByteArray())
-            persist()
+            fs.putFile(destination, out.toByteArray())
+            // A file deleted while it is being written stays deleted, though the writes go on (as on Linux).
+            fun persist() {
+                if (destination in nodes) fs.putFile(destination, out.toByteArray())
+            }
             while (true) {
                 fs.chunkGate?.invoke(destination, sentThisAttempt)
                 if (isCancelled()) {
@@ -656,6 +662,7 @@ class FakeSftpSession(
     }
 
     override suspend fun delete(path: RemotePath, recursive: Boolean): DomainResult<Unit, SftpError> {
+        fs.deleteGate?.invoke(path)
         checkFailure()?.let { return DomainResult.err(it) }
         if (path !in nodes) return DomainResult.err(SftpError.NotFound(path))
         val prefix = path.value + "/"
