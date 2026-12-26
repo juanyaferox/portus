@@ -68,6 +68,14 @@ sealed interface SftpError {
     ) : SftpError
 }
 
+/**
+ * The server never answered: it may have done what it was asked or not, so nothing can be concluded
+ * from this (that a file is not there, say), and asking again later makes sense.
+ */
+val SftpError.isUnanswered: Boolean
+    get() = this is SftpError.Disconnected || this is SftpError.Unreachable ||
+        (this is SftpError.Failed && reason == FailureReason.SERVER_TIMED_OUT)
+
 enum class FailureReason {
     /** A file on the phone (to upload) could not be opened or read. */
     LOCAL_FILE_UNREADABLE,

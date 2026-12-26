@@ -34,6 +34,7 @@ import sh.portus.domain.model.ResolvedCredentials
 import sh.portus.domain.model.SessionStatus
 import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.isUnanswered
 import sh.portus.domain.port.outbound.ClockPort
 import sh.portus.domain.port.outbound.DispatcherProvider
 import sh.portus.domain.port.outbound.HostKeyVerificationResult
@@ -319,12 +320,8 @@ class SessionCoordinator(
             reply.cancel()
             return false
         }
-        val unresponsive = result is DomainResult.Failure && (
-            result.error is SftpError.Disconnected ||
-                result.error is SftpError.Unreachable ||
-                (result.error as? SftpError.Failed)?.reason == FailureReason.SERVER_TIMED_OUT
-            )
-        return !unresponsive && session.isAlive
+        val unanswered = result is DomainResult.Failure && result.error.isUnanswered
+        return !unanswered && session.isAlive
     }
 
     /** The server that entering the app brings back by itself; see [ManageSessionsUseCase.sessionToResume]. */
