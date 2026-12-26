@@ -4,6 +4,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -304,6 +305,33 @@ class TransferEngineTest {
             h.service.retryTransfer(h.task("flaky.bin").id)
             h.scope.advanceUntilIdle()
             assertTrue(h.task("flaky.bin").state is TransferState.Completed)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `retrying what was cancelled a moment ago waits for it to tidy up and starts over, once`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            val film = bytes(200_000)
+            h.sources.add("doc:film", "film.mkv", film)
+            h.fs.chunkGate = { _, sent -> if (sent > 0L) delay(1_000L) }
+            val plan = (h.service.planUpload(h.hostId, RemotePath.of("/srv"), listOf("doc:film")) as DomainResult.Success).value
+            h.service.enqueueUploads(plan, ConflictPolicy.KEEP_BOTH)
+            h.scope.advanceTimeBy(500L)
+            val id = h.task("film.mkv").id
+            assertTrue(h.task("film.mkv").state is TransferState.Running)
+
+            h.service.cancelTransfer(id)
+            repeat(2) { h.service.retryTransfer(id) }
+            h.scope.advanceUntilIdle()
+
+            assertTrue(h.task("film.mkv").state is TransferState.Completed, "${h.task("film.mkv").state}")
+            assertArrayEquals(film, h.fs.contents[RemotePath.of("/srv/film.mkv")])
+            assertEquals(2, h.sources.openCount, "the first run and one more")
+            assertEquals(2, h.sources.closeCount)
         } finally {
             h.close()
         }
