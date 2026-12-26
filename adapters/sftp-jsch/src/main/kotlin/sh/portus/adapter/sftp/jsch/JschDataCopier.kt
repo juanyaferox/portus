@@ -54,7 +54,7 @@ internal class JschDataCopier(
 
     private suspend fun <T> read(request: BrowseOp.() -> T): T = browser.run(silenceMillis, request)
 
-    private class Made(val path: RemotePath, val attrs: SftpATTRS)
+    private class Made(val path: RemotePath, val attrs: SftpAttrs)
 
     private inner class Copy(private val from: RemotePath, private val target: RemotePath) {
         /** The item being copied. */
@@ -67,7 +67,7 @@ internal class JschDataCopier(
 
         private inline fun <T> trackCreate(
             path: RemotePath,
-            attrs: SftpATTRS,
+            attrs: SftpAttrs,
             succeeded: (T) -> Boolean,
             create: () -> T,
         ): T {
@@ -83,16 +83,16 @@ internal class JschDataCopier(
         }
 
         suspend fun RawSftp.copyAll(): Boolean {
-            val attrs = read { channel.lstat(from.quoted) }
+            val attrs = read { SftpAttrs(channel.lstat(from.quoted)) }
             if (attrs.isSpecial) throw IOException("Not a file, folder or link")
             // Check before creating anything so an existing target is untouched and an interrupted create of a new target can be undone.
-            val check = ask(SftpRequest(SSH_FXP_LSTAT) { writePath(target) })
+            val check = ask(RawRequest(SSH_FXP_LSTAT) { writePath(target) })
             if (check.isAttrs) return false
             targetAbsent = check.statusCode == ChannelSftp.SSH_FX_NO_SUCH_FILE
             copyItem(from, target, attrs)
             // At the end and from the inside out: a read-only folder takes no more files, nor lets them be deleted.
             made.asReversed().filter { it.attrs.isDir }.chunked(MAX_REQUESTS_AT_ONCE) { folders ->
-                ask(folders.map { SftpRequest(SSH_FXP_SETSTAT) { writePath(it.path); writeModeAndDates(it.attrs) } })
+                ask(folders.map { RawRequest(SSH_FXP_SETSTAT) { writePath(it.path); writeModeAndDates(it.attrs) } })
             }
             return true
         }
@@ -103,13 +103,13 @@ internal class JschDataCopier(
             runCatching {
                 RawSftp(session).use { sftp ->
                     made.asReversed().chunked(MAX_REQUESTS_AT_ONCE) { items ->
-                        sftp.ask(items.map { SftpRequest(if (it.attrs.isDir) SSH_FXP_RMDIR else SSH_FXP_REMOVE) { writePath(it.path) } })
+                        sftp.ask(items.map { RawRequest(if (it.attrs.isDir) SSH_FXP_RMDIR else SSH_FXP_REMOVE) { writePath(it.path) } })
                     }
                 }
             }
         }
 
-        private suspend fun RawSftp.copyItem(from: RemotePath, to: RemotePath, attrs: SftpATTRS) {
+        private suspend fun RawSftp.copyItem(from: RemotePath, to: RemotePath, attrs: SftpAttrs) {
             currentCoroutineContext().ensureActive()
             current = from
             when {
@@ -119,15 +119,15 @@ internal class JschDataCopier(
             }
         }
 
-        private suspend fun RawSftp.copyFolder(from: RemotePath, to: RemotePath, attrs: SftpATTRS) {
+        private suspend fun RawSftp.copyFolder(from: RemotePath, to: RemotePath, attrs: SftpAttrs) {
             val reply = trackCreate(to, attrs, { it.isOk }) {
-                ask(SftpRequest(SSH_FXP_MKDIR) { writePath(to); writeCreateMode(attrs, OWNER_MAY_ALL) })
+                ask(RawRequest(SSH_FXP_MKDIR) { writePath(to); writeCreateMode(attrs, OWNER_MAY_ALL) })
             }
             if (!reply.isOk) {
                 current = to
                 reply.orThrow()
             }
-            for (lsEntry in read { lsEntries(from.quoted) }) {
+            for (lsEntry in read { lsEntries(from) }) {
                 val child = from.entry(lsEntry.filename) ?: continue
                 // Opening a pipe blocks until someone writes to it; and a folder copied into itself never ends.
                 if (lsEntry.attrs.isSpecial || child == target) continue
@@ -135,10 +135,10 @@ internal class JschDataCopier(
             }
         }
 
-        private suspend fun RawSftp.copyLink(from: RemotePath, to: RemotePath, attrs: SftpATTRS) {
+        private suspend fun RawSftp.copyLink(from: RemotePath, to: RemotePath, attrs: SftpAttrs) {
             val pointsTo = read { channel.readlink(from.quoted) }
             val reply = trackCreate(to, attrs, { it.isOk }) {
-                ask(SftpRequest(SSH_FXP_SYMLINK) { writeField(pointsTo.toByteArray()); writePath(to) })
+                ask(RawRequest(SSH_FXP_SYMLINK) { writeField(pointsTo.toByteArray()); writePath(to) })
             }
             // A disk without links (FAT, exFAT) gets the rest of the folder.
             if (!reply.isOk && to == target) {
@@ -147,12 +147,12 @@ internal class JschDataCopier(
             }
         }
 
-        private suspend fun RawSftp.copyFile(from: RemotePath, to: RemotePath, attrs: SftpATTRS) {
+        private suspend fun RawSftp.copyFile(from: RemotePath, to: RemotePath, attrs: SftpAttrs) {
             val (source, copy) = trackCreate(to, attrs, { (_, dst) -> dst.isHandle }) {
                 ask(
                     listOf(
-                        SftpRequest(SSH_FXP_OPEN) { writePath(from); writeInt(SSH_FXF_READ); writeInt(0) },
-                        SftpRequest(SSH_FXP_OPEN) {
+                        RawRequest(SSH_FXP_OPEN) { writePath(from); writeInt(SSH_FXF_READ); writeInt(0) },
+                        RawRequest(SSH_FXP_OPEN) {
                             writePath(to)
                             writeInt(SSH_FXF_WRITE or SSH_FXF_CREAT or SSH_FXF_EXCL)
                             writeCreateMode(attrs, OWNER_MAY_WRITE)
@@ -163,7 +163,7 @@ internal class JschDataCopier(
             val read = source.handleOrThrow()
             current = to
             val write = copy.handleOrThrow()
-            fun copyData(offset: Long, length: Long) = SftpRequest(SSH_FXP_EXTENDED) {
+            fun copyData(offset: Long, length: Long) = RawRequest(SSH_FXP_EXTENDED) {
                 writeField(COPY_DATA.toByteArray())
                 writeField(read)
                 writeLong(offset)
@@ -182,9 +182,9 @@ internal class JschDataCopier(
             val replies = ask(
                 listOf(
                     copyData(offset, 0L),
-                    SftpRequest(SSH_FXP_FSETSTAT) { writeField(write); writeModeAndDates(attrs) },
-                    SftpRequest(SSH_FXP_CLOSE) { writeField(read) },
-                    SftpRequest(SSH_FXP_CLOSE) { writeField(write) },
+                    RawRequest(SSH_FXP_FSETSTAT) { writeField(write); writeModeAndDates(attrs) },
+                    RawRequest(SSH_FXP_CLOSE) { writeField(read) },
+                    RawRequest(SSH_FXP_CLOSE) { writeField(write) },
                 ),
             )
             replies.first().orThrow()
@@ -192,10 +192,8 @@ internal class JschDataCopier(
         }
     }
 
-    private val SftpATTRS.isSpecial: Boolean get() = isFifo || isSock || isChr || isBlk
-
-    private fun DataOutputStream.writeCreateMode(attrs: SftpATTRS, ensureOwnerBits: Int) {
-        if ((attrs.flags and SftpATTRS.SSH_FILEXFER_ATTR_PERMISSIONS) != 0) {
+    private fun DataOutputStream.writeCreateMode(attrs: SftpAttrs, ensureOwnerBits: Int) {
+        if (attrs.hasPermissions) {
             writeInt(SftpATTRS.SSH_FILEXFER_ATTR_PERMISSIONS)
             writeInt((attrs.permissions and RWX_FOR_ALL) or ensureOwnerBits)
         } else {
@@ -203,15 +201,13 @@ internal class JschDataCopier(
         }
     }
 
-    private fun DataOutputStream.writeModeAndDates(attrs: SftpATTRS) {
-        val hasMode = (attrs.flags and SftpATTRS.SSH_FILEXFER_ATTR_PERMISSIONS) != 0
-        val hasDates = (attrs.flags and SftpATTRS.SSH_FILEXFER_ATTR_ACMODTIME) != 0
+    private fun DataOutputStream.writeModeAndDates(attrs: SftpAttrs) {
         var flags = 0
-        if (hasMode) flags = flags or SftpATTRS.SSH_FILEXFER_ATTR_PERMISSIONS
-        if (hasDates) flags = flags or SftpATTRS.SSH_FILEXFER_ATTR_ACMODTIME
+        if (attrs.hasPermissions) flags = flags or SftpATTRS.SSH_FILEXFER_ATTR_PERMISSIONS
+        if (attrs.hasDates) flags = flags or SftpATTRS.SSH_FILEXFER_ATTR_ACMODTIME
         writeInt(flags)
-        if (hasMode) writeInt(attrs.permissions and RWX_FOR_ALL)
-        if (hasDates) {
+        if (attrs.hasPermissions) writeInt(attrs.permissions and RWX_FOR_ALL)
+        if (attrs.hasDates) {
             writeInt(attrs.aTime)
             writeInt(attrs.mTime)
         }
@@ -247,7 +243,7 @@ internal class JschDataCopier(
     }
 }
 
-private class SftpRequest(val type: Int, fields: DataOutputStream.() -> Unit) {
+private class RawRequest(val type: Int, fields: DataOutputStream.() -> Unit) {
     val body: ByteArray = ByteArrayOutputStream().also { DataOutputStream(it).fields() }.toByteArray()
 }
 
@@ -258,7 +254,7 @@ private fun DataOutputStream.writeField(bytes: ByteArray) {
 
 private fun DataOutputStream.writePath(path: RemotePath) = writeField(path.value.toByteArray())
 
-private class SftpReply(private val type: Int, private val body: ByteArray) {
+private class RawReply(private val type: Int, private val body: ByteArray) {
     val isHandle: Boolean get() = type == SSH_FXP_HANDLE
     val isAttrs: Boolean get() = type == SSH_FXP_ATTRS
     val statusCode: Int? get() = if (type == SSH_FXP_STATUS && body.size >= 4) intAt(0) else null
@@ -300,17 +296,17 @@ private class RawSftp(session: Session) : Closeable {
     init {
         try {
             channel.connect(CONNECT_TIMEOUT_MS)
-            ask(SftpRequest(SSH_FXP_INIT) {})
+            ask(RawRequest(SSH_FXP_INIT) {})
         } catch (e: Exception) {
             close()
             throw e
         }
     }
 
-    fun ask(request: SftpRequest): SftpReply = ask(listOf(request)).single()
+    fun ask(request: RawRequest): RawReply = ask(listOf(request)).single()
 
     /** Sends [requests] together, so they cost one round trip, and returns their replies in the same order. */
-    fun ask(requests: List<SftpRequest>): List<SftpReply> {
+    fun ask(requests: List<RawRequest>): List<RawReply> {
         val ids = requests.map { request ->
             output.writeInt(1 + 4 + request.body.size)
             output.writeByte(request.type)
@@ -323,12 +319,12 @@ private class RawSftp(session: Session) : Closeable {
         return ids.map { replies[it] ?: throw IOException("The server answered something else") }
     }
 
-    private fun readReply(): Pair<Int, SftpReply> {
+    private fun readReply(): Pair<Int, RawReply> {
         val length = input.readInt()
         if (length !in 5..MAX_REPLY_BYTES) throw IOException("SFTP reply of $length bytes")
         val type = input.readUnsignedByte()
         val id = input.readInt()
-        return id to SftpReply(type, ByteArray(length - 5).also(input::readFully))
+        return id to RawReply(type, ByteArray(length - 5).also(input::readFully))
     }
 
     override fun close() = channel.disconnect()

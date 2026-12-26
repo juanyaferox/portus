@@ -22,6 +22,7 @@ import sh.portus.domain.model.ResolvedCredentials
 import sh.portus.domain.port.outbound.HostKeyVerificationResult
 import sh.portus.domain.port.outbound.HostKeyVerifier
 import sh.portus.domain.port.outbound.SftpSession
+import sh.portus.domain.port.outbound.SmallUpload
 import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -69,6 +70,12 @@ class JschFileDatesTest {
     private suspend fun SftpSession.upload(name: String, text: String, modifiedAt: Long): DomainResult<Long, *> =
         transferOps!!.uploadFrom(RemotePath.ROOT.resolve(name), ByteArrayUploadSource(text.encodeToByteArray(), modifiedAt))
 
+    /** The same through the many-at-a-time way: the paths that ended in place. */
+    private suspend fun SftpSession.uploadTogether(name: String, text: String, modifiedAt: Long): Set<RemotePath> {
+        val path = RemotePath.ROOT.resolve(name)
+        return transferOps!!.writeSmallFiles(listOf(SmallUpload(path, RemotePath.ROOT.resolve(".$name.part"), text.encodeToByteArray(), modifiedAt)))
+    }
+
     @Test
     fun `A server that refuses to set dates still gets the file`(@TempDir tempDir: Path) = runTest {
         val refusing = object : SftpSubsystemFactory() {
@@ -79,6 +86,8 @@ class JschFileDatesTest {
         withSession(tempDir, refusing) { session, root ->
             assertEquals(DomainResult.ok(4L), session.upload("photo.jpg", "jpeg", modifiedAt = 1_626_340_830_000L))
             assertEquals("jpeg", root.resolve("photo.jpg").readText())
+            assertEquals(1, session.uploadTogether("small.jpg", "jpeg", modifiedAt = 1_626_340_830_000L).size)
+            assertEquals("jpeg", root.resolve("small.jpg").readText())
         }
     }
 
@@ -89,8 +98,11 @@ class JschFileDatesTest {
             val before = System.currentTimeMillis() - 2_000L
             for ((name, date) in mapOf("none" to 0L, "1969" to -86_400_000L, "2200" to year2200)) {
                 assertEquals(DomainResult.ok(1L), session.upload(name, "x", date))
-                val saved = root.resolve(name).getLastModifiedTime().toMillis()
-                assertTrue(saved in before..System.currentTimeMillis(), "$name was saved with $saved")
+                assertEquals(1, session.uploadTogether("$name-small", "x", date).size)
+                for (file in listOf(name, "$name-small")) {
+                    val saved = root.resolve(file).getLastModifiedTime().toMillis()
+                    assertTrue(saved in before..System.currentTimeMillis(), "$file was saved with $saved")
+                }
             }
         }
     }

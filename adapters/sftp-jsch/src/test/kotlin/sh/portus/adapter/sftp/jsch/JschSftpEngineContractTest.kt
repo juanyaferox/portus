@@ -221,6 +221,7 @@ class JschSftpEngineContractTest {
 
                 // Phase 3: upload / range-read / resume capabilities (shared TCK for any future engine)
                 SftpTransferOpsContractSuite.verifyAll(session, RemotePath.ROOT)
+                SftpTransferOpsContractSuite.verifySmallFiles(session, RemotePath.ROOT)
 
                 // Resume a 16 MB parallel download fetching only the missing gaps
                 val resumeFile = tempDir.resolve("resumed-16mb.bin").toFile()

@@ -56,6 +56,8 @@ import sh.portus.domain.port.outbound.ServerShellOps
 import sh.portus.domain.port.outbound.SftpEngine
 import sh.portus.domain.port.outbound.SftpSession
 import sh.portus.domain.port.outbound.SftpTransferOps
+import sh.portus.domain.port.outbound.SmallFile
+import sh.portus.domain.port.outbound.SmallUpload
 import sh.portus.domain.port.outbound.ThumbnailStore
 import sh.portus.domain.port.outbound.UploadSource
 import java.io.ByteArrayOutputStream
@@ -215,6 +217,9 @@ class FakeLocalFileGateway(
     var discardedWrites: Int = 0
         private set
 
+    /** How much fits in the phone, for the files written in any order. */
+    var fullAfterBytes: Long = Long.MAX_VALUE
+
     override val supportsRandomAccessWrite: Boolean get() = randomAccess
 
     override suspend fun writeToCache(
@@ -297,7 +302,7 @@ class FakeLocalFileGateway(
         mimeType: String,
         writer: suspend (RandomAccessSink) -> DomainResult<Long, SftpError>,
     ): DomainResult<LocalFileRef, SftpError> {
-        val sink = InMemoryRandomAccessSink()
+        val sink = InMemoryRandomAccessSink(fullAfterBytes)
         return when (val res = writer(sink)) {
             is DomainResult.Failure -> {
                 discardedWrites++
@@ -326,12 +331,13 @@ class FakeLocalFileGateway(
 }
 
 /** Thread-safe growable in-memory [RandomAccessSink]. */
-class InMemoryRandomAccessSink : RandomAccessSink {
+class InMemoryRandomAccessSink(private val fullAfterBytes: Long = Long.MAX_VALUE) : RandomAccessSink {
     private var buffer = ByteArray(0)
     private var highWater = 0
 
     @Synchronized
     override fun writeAt(fileOffset: Long, data: ByteArray, dataOffset: Int, length: Int) {
+        if (fileOffset + length > fullAfterBytes) throw IOException("write failed: ENOSPC (No space left on device)")
         val end = (fileOffset + length).toInt()
         if (end > buffer.size) buffer = buffer.copyOf(maxOf(end, buffer.size * 2))
         System.arraycopy(data, dataOffset, buffer, fileOffset.toInt(), length)
@@ -372,8 +378,15 @@ class FakeRemoteFileSystem(
     /** Mimics servers that do not let the user change permissions. */
     var refuseChmod: Boolean = false
 
+    /** Whether small files can go many at a time, and how many have gone that way. */
+    var smallFilesAtOnce: Boolean = false
+    var filesAtOnce: Int = 0
+
     /** Files whose reads fail with the given error (e.g. PermissionDenied for a root-owned file). */
     val unreadable = LinkedHashMap<RemotePath, SftpError>()
+
+    /** Temporary files that a write of many at once leaves unfinished. */
+    val unwritable = mutableSetOf<RemotePath>()
 
     /** The server is too slow to answer the next look at, or rename to, each of these paths; it renames all the same. */
     val unansweredStats = mutableSetOf<RemotePath>()
@@ -624,10 +637,41 @@ class FakeSftpSession(
                 onProgress(pos, source.sizeBytes)
             }
             persist()
-            // SFTP dates have no milliseconds.
-            val date = source.modifiedAtEpochMillis / 1000L * 1000L
-            (nodes[destination] as? RemoteNode.File)?.takeIf { date > 0L }?.let { nodes[destination] = it.copy(modifiedAtEpochMillis = date) }
+            setDate(destination, source.modifiedAtEpochMillis)
             return DomainResult.ok(pos)
+        }
+
+        /** SFTP dates have no milliseconds. */
+        private fun setDate(path: RemotePath, modifiedAtEpochMillis: Long) {
+            val date = modifiedAtEpochMillis / 1000L * 1000L
+            (nodes[path] as? RemoteNode.File)?.takeIf { date > 0L }?.let { nodes[path] = it.copy(modifiedAtEpochMillis = date) }
+        }
+
+        override suspend fun readSmallFiles(files: List<SmallFile>, isCancelled: () -> Boolean): Map<RemotePath, ByteArray> {
+            if (!fs.smallFilesAtOnce || !alive) return emptyMap()
+            fs.chunkGate?.invoke(files.first().path, 0L)
+            if (isCancelled()) return emptyMap()
+            return files.filter { it.path !in fs.unreadable && fileContents[it.path]?.size == it.sizeBytes }
+                .associate { it.path to contentOf(it.path) }
+                .also { fs.filesAtOnce += it.size }
+        }
+
+        override suspend fun writeSmallFiles(files: List<SmallUpload>, isCancelled: () -> Boolean): Set<RemotePath> {
+            if (!fs.smallFilesAtOnce || !alive) return emptySet()
+            val created = files.filter { it.temporary.parent() in nodes }
+            created.forEach {
+                fs.putFile(it.temporary, it.contents)
+                setDate(it.temporary, it.modifiedAtEpochMillis)
+            }
+            try {
+                fs.chunkGate?.invoke(files.first().temporary, 0L)
+                if (isCancelled()) return emptySet()
+                return created.filter { it.temporary !in fs.unwritable && it.destination !in nodes && rename(it.temporary, it.destination) is DomainResult.Success }
+                    .mapTo(HashSet()) { it.destination }
+                    .also { fs.filesAtOnce += it.size }
+            } finally {
+                if (alive) created.forEach { delete(it.temporary, recursive = false) }
+            }
         }
 
         override suspend fun readRange(
@@ -940,6 +984,9 @@ class FakeLocalSourceGateway : LocalSourceGateway {
     var mostOpenAtOnce: Int = 0
         private set
 
+    /** The date of every file here. */
+    var modifiedAtEpochMillis: Long = 0L
+
     private val shared = HashSet<String>()
     private val texts = HashSet<String>()
     private var appLeft = false
@@ -1023,6 +1070,7 @@ class FakeLocalSourceGateway : LocalSourceGateway {
         return DomainResult.ok(
             object : UploadSource {
                 override val sizeBytes: Long = bytes.size.toLong()
+                override val modifiedAtEpochMillis: Long = this@FakeLocalSourceGateway.modifiedAtEpochMillis
 
                 override fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int {
                     if (position >= bytes.size) return -1
