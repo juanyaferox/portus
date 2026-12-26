@@ -117,6 +117,9 @@ fun PortusFileTile(
     detail: List<String> = emptyList(),
     metaOverflow: TextOverflow = TextOverflow.Ellipsis,
     isOpening: Boolean = false,
+    /** The whole cell in one sentence (see [saidAsOne]). */
+    spoken: String,
+    selecting: Boolean,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
@@ -208,7 +211,13 @@ fun PortusFileTile(
         modifier = modifier
             .fillMaxWidth()
             .alpha(if (isHidden && !isSelected) 0.62f else 1f)
-            .portusPressable(RoundedCornerShape(scale.corner), onClick = onClick, onLongClick = onLongClick)
+            .portusPressable(
+                RoundedCornerShape(scale.corner),
+                onClick = onClick,
+                onLongClick = onLongClick,
+                onLongClickLabel = SelectLabel.takeUnless { selecting },
+            )
+            .saidAsOne(spoken, printedName(fullName, isDirectory, isSymlink), selecting, isSelected, isOpening, onSelect = onLongClick)
             .clip(RoundedCornerShape(scale.corner))
             .background(if (isSelected) colors.accent else colors.surface)
             .padding(scale.padding),

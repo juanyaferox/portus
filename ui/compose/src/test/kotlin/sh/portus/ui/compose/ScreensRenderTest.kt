@@ -47,6 +47,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.text.TextLayoutResult
 import sh.portus.designsystem.compose.icons.PortusIcons
 import androidx.compose.ui.test.performClick
@@ -386,7 +388,7 @@ class ScreensRenderTest {
             }
         }
         // "01" is both the selection counter and the first row's index.
-        compose.onAllNodesWithText("01").assertCountEquals(2)
+        compose.onAllNodesWithText("01", useUnmergedTree = true).assertCountEquals(2)
         compose.onNodeWithText("SELECCIONADO").assertIsDisplayed()
         // Path "/srv" reads "/ srv": the root slash is its own separator.
         compose.onAllNodesWithText(" / ").assertCountEquals(0)
@@ -457,9 +459,9 @@ class ScreensRenderTest {
         compose.onNodeWithText("Subir aquí").assertExists()
         compose.onNodeWithContentDescription("Vista en 4 columnas").assertExists()
         // Grid cells read like list rows: an index, and folders show their mode, not "DIR".
-        compose.onNodeWithText("01").assertExists()
-        compose.onAllNodesWithText("DIR").assertCountEquals(0)
-        compose.onAllNodesWithText("755").assertCountEquals(3)
+        compose.onNodeWithText("01", useUnmergedTree = true).assertExists()
+        compose.onAllNodesWithText("DIR", useUnmergedTree = true).assertCountEquals(0)
+        compose.onAllNodesWithText("755", useUnmergedTree = true).assertCountEquals(3)
     }
 
     @Test
@@ -533,7 +535,7 @@ class ScreensRenderTest {
         compose.waitUntil(timeoutMillis = 5_000) {
             compose.mainClock.advanceTimeBy(50)
             compose.waitForIdle()
-            compose.onAllNodesWithText("JPG").fetchSemanticsNodes().isEmpty()
+            compose.onAllNodesWithText("JPG", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
         }
         compose.mainClock.advanceTimeBy(300)
         compose.waitForIdle()
@@ -544,8 +546,8 @@ class ScreensRenderTest {
         File(dir, "browser-pdf-thumbnails.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
 
         compose.onNodeWithText("factura_2026.pdf").assertExists()
-        compose.onNodeWithText("PDF").assertExists()
-        compose.onAllNodesWithText("JPG").assertCountEquals(0)
+        compose.onNodeWithText("PDF", useUnmergedTree = true).assertExists()
+        compose.onAllNodesWithText("JPG", useUnmergedTree = true).assertCountEquals(0)
     }
 
     /** Height of the grid cell or list row that shows [name]. */
@@ -555,7 +557,7 @@ class ScreensRenderTest {
 
     /** What the file name component printed for [name], line by line. */
     private fun printed(name: String): String =
-        compose.onNode(hasText(name), useUnmergedTree = true).fetchSemanticsNode().config[PrintedFileName]
+        compose.onNode(hasText(name) and !hasClickAction(), useUnmergedTree = true).fetchSemanticsNode().config[PrintedFileName]
 
     @Test
     fun fileNamesBreakAtTheirCaseAndKeepTheExtension() {
@@ -636,7 +638,7 @@ class ScreensRenderTest {
         compose.waitUntil(timeoutMillis = 5_000) {
             compose.mainClock.advanceTimeBy(50)
             compose.waitForIdle()
-            compose.onAllNodesWithText("JPG").fetchSemanticsNodes().isEmpty() &&
+            compose.onAllNodesWithText("JPG", useUnmergedTree = true).fetchSemanticsNodes().isEmpty() &&
                 compose.onAllNodesWithText("jpg").fetchSemanticsNodes().isEmpty()
         }
         // Decoding the thumbnail and preparing a grid cell's poster happen on background threads,
@@ -674,7 +676,7 @@ class ScreensRenderTest {
     }
 
     private fun nameBounds(name: String) =
-        compose.onAllNodes(hasText(name), useUnmergedTree = true).onFirst().fetchSemanticsNode().boundsInRoot
+        compose.onAllNodes(hasText(name) and !hasClickAction(), useUnmergedTree = true).onFirst().fetchSemanticsNode().boundsInRoot
 
     /** The photo starts solid, ends gone, and never changes by much between two samples: a fade, not a cut. */
     private fun assertFadesOut(profile: List<Int>) {
@@ -843,8 +845,7 @@ class ScreensRenderTest {
     @Test
     fun aPhotoAlongAListRowLeavesTheNameWhereItWas() {
         renderWithPhoto("browser-list-photo", withPhoto(sampleBrowser(columns = 1)))
-        val left = { name: String -> compose.onAllNodes(hasText(name), useUnmergedTree = true).onFirst().fetchSemanticsNode().boundsInRoot.left }
-        assertEquals(left("app.log"), left("photo.jpg"), 0.5f)
+        assertEquals(nameBounds("app.log").left, nameBounds("photo.jpg").left, 0.5f)
         assertEquals(heightOf("app.log"), heightOf("photo.jpg"), 0.5f)
     }
 
@@ -968,13 +969,13 @@ class ScreensRenderTest {
             )
         }
         // Only the selection counter reads "01": no cell carries an index.
-        compose.onAllNodesWithText("01").assertCountEquals(1)
-        compose.onAllNodesWithText("02").assertCountEquals(0)
+        compose.onAllNodesWithText("01", useUnmergedTree = true).assertCountEquals(1)
+        compose.onAllNodesWithText("02", useUnmergedTree = true).assertCountEquals(0)
         // Files show their size on top, folders their mode; the selected cell keeps its size.
-        compose.onNode(hasText("app.log") and hasText("230 MB")).assertExists()
-        compose.onNodeWithContentDescription("Seleccionado").assertExists()
+        compose.onNode(hasText("app.log") and hasAnyDescendant(hasText("230 MB")), useUnmergedTree = true).assertExists()
+        compose.onNodeWithContentDescription("Seleccionado", useUnmergedTree = true).assertExists()
         // The bottom line moved up: the three folders still show their mode.
-        compose.onAllNodesWithText("755", substring = true).assertCountEquals(3)
+        compose.onAllNodesWithText("755", substring = true, useUnmergedTree = true).assertCountEquals(3)
     }
 
     @Test
@@ -988,8 +989,8 @@ class ScreensRenderTest {
                 onGoToHosts = {},
             )
         }
-        compose.onAllNodesWithText("01").assertCountEquals(0)
-        compose.onNode(hasText("yml") and hasText("docker-compose.yml")).assertExists()
+        compose.onAllNodesWithText("01", useUnmergedTree = true).assertCountEquals(0)
+        compose.onNode(hasText("docker-compose.yml") and hasAnyDescendant(hasText("yml")), useUnmergedTree = true).assertExists()
     }
 
     @Test
@@ -1007,8 +1008,8 @@ class ScreensRenderTest {
         // Too long for its lines: the rest fades, the extension stays at the end.
         assertTrue(printed("docker-compose.yml").endsWith(".yml"))
         // At six columns a cell has room for its glyph and name only: no index, no metadata.
-        compose.onAllNodesWithText("01").assertCountEquals(0)
-        compose.onAllNodesWithText("755").assertCountEquals(0)
+        compose.onAllNodesWithText("01", useUnmergedTree = true).assertCountEquals(0)
+        compose.onAllNodesWithText("755", useUnmergedTree = true).assertCountEquals(0)
     }
 
     @Test
@@ -1029,8 +1030,8 @@ class ScreensRenderTest {
             )
         }
         // "01" is both the selection counter and the first cell's index.
-        compose.onAllNodesWithText("01").assertCountEquals(2)
-        compose.onNodeWithContentDescription("Seleccionado").assertExists()
+        compose.onAllNodesWithText("01", useUnmergedTree = true).assertCountEquals(2)
+        compose.onNodeWithContentDescription("Seleccionado", useUnmergedTree = true).assertExists()
         compose.onNodeWithText("TODO").assertIsDisplayed()
         compose.onNodeWithContentDescription("Salir de la selección").assertExists()
     }

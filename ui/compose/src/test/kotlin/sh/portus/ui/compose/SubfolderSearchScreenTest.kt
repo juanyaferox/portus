@@ -111,7 +111,7 @@ class SubfolderSearchScreenTest {
         // In a grid too, what is found is a list: a cell cannot say where the file is.
         state = filtering.copy(items = found, totalCount = found.size, gridColumns = 3, subfolderSearch = SubfolderSearchUi(isRunning = true))
         compose.onNodeWithText("Buscar también en subcarpetas").assertDoesNotExist()
-        compose.onNodeWithText("2024/facturas").assertIsDisplayed()
+        compose.onNodeWithText("2024/facturas", useUnmergedTree = true).assertIsDisplayed()
         capture("search-running")
         intents.clear()
         compose.onNodeWithText("PARAR").assertHeightIsAtLeast(48.dp).performClick()

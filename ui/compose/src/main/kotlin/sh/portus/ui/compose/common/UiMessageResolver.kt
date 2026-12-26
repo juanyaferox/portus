@@ -98,6 +98,8 @@ private val dateFormat = spanishFormat("dd MMM yyyy · HH:mm")
 private val shortDateFormat = spanishFormat("dd.MM")
 private val shortDateWithYearFormat = spanishFormat("dd.MM.yy")
 private val shortTimeFormat = spanishFormat("HH:mm")
+private val spokenDayFormat = spanishFormat("d 'de' MMMM")
+private val spokenDayWithYearFormat = spanishFormat("d 'de' MMMM 'de' yyyy")
 
 private fun localTime(epochMillis: Long): ZonedDateTime = Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault())
 
@@ -117,6 +119,19 @@ fun formatCompactDate(epochMillis: Long, nowMillis: Long = System.currentTimeMil
     val time = localTime(epochMillis)
     val now = localTime(nowMillis)
     return if (time.toLocalDate() == now.toLocalDate()) shortTimeFormat.format(time) else shortDay(time, now)
+}
+
+/** The same date as it is said: `hoy a las 21:30`, `ayer`, `3 de diciembre` or `3 de diciembre de 2019`. */
+fun formatSpokenDate(epochMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
+    if (epochMillis <= 0L) return ""
+    val time = localTime(epochMillis)
+    val now = localTime(nowMillis)
+    return when {
+        time.toLocalDate() == now.toLocalDate() -> "hoy a las ${shortTimeFormat.format(time)}"
+        time.toLocalDate() == now.toLocalDate().minusDays(1) -> "ayer"
+        time.year == now.year -> spokenDayFormat.format(time)
+        else -> spokenDayWithYearFormat.format(time)
+    }
 }
 
 /** Compact relative recency for host module's `ÚLTIMA` telemetry cell. */

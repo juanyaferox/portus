@@ -55,7 +55,10 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -469,6 +472,14 @@ private fun HostModuleWidget(
                         modifier = Modifier
                             .size(80.dp)
                             .portusPressable(CircleShape, onClick = onConnect)
+                            .semantics {
+                                contentDescription = when (status) {
+                                    HostCardStatus.Connected -> "Explorar ${host.name}"
+                                    HostCardStatus.Connecting -> "Conectando a ${host.name}"
+                                    HostCardStatus.Lost, HostCardStatus.Closed -> "Reconectar a ${host.name}"
+                                    HostCardStatus.Idle -> "Conectar a ${host.name}"
+                                }
+                            }
                             .clip(CircleShape)
                             .background(knobColor),
                     ) {
@@ -481,11 +492,7 @@ private fun HostModuleWidget(
                                     HostCardStatus.Lost, HostCardStatus.Closed -> PortusIcons.RotateCcw
                                     HostCardStatus.Connecting, HostCardStatus.Idle -> PortusIcons.ArrowRight
                                 },
-                                contentDescription = when (status) {
-                                    HostCardStatus.Connected -> "Explorar ${host.name}"
-                                    HostCardStatus.Lost, HostCardStatus.Closed -> "Reconectar a ${host.name}"
-                                    HostCardStatus.Connecting, HostCardStatus.Idle -> "Conectar a ${host.name}"
-                                },
+                                contentDescription = null,
                                 tint = knobInk,
                                 modifier = Modifier.size(28.dp),
                             )
@@ -596,7 +603,9 @@ private fun QuickBookmarkRow(
                     onLongClick = onLongClick,
                     pressedScale = 0.98f,
                     inset = DpSize(10.dp, 4.dp),
+                    onLongClickLabel = "Borrar",
                 )
+                .semantics { customActions = listOf(CustomAccessibilityAction("Borrar") { onLongClick(); true }) }
                 .padding(horizontal = 20.dp, vertical = 10.dp),
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {

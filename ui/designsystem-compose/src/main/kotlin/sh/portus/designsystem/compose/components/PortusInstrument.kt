@@ -55,9 +55,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -420,6 +426,9 @@ fun PortusFileRow(
     location: String? = null,
     /** The folder is being opened: running pixels take the left column. */
     isOpening: Boolean = false,
+    /** The whole row in one sentence (see [saidAsOne]). */
+    spoken: String,
+    selecting: Boolean,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
@@ -466,7 +475,9 @@ fun PortusFileRow(
                     onLongClick = onLongClick,
                     pressedScale = 0.98f,
                     inset = DpSize(16.dp, 6.dp),
+                    onLongClickLabel = SelectLabel.takeUnless { selecting },
                 )
+                .saidAsOne(spoken, printedName(fullName, isDirectory, isSymlink), selecting, isSelected, isOpening, onSelect = onLongClick)
                 .padding(horizontal = 10.dp, vertical = 2.dp)
                 .drawBehind {
                     if (selection > 0f) {
@@ -598,6 +609,37 @@ fun PortusFittedLine(
         }
         Text(text = text, style = style, color = color, minLines = 1, maxLines = 1, softWrap = false, overflow = overflow)
     }
+}
+
+/** What a long press does on a row or cell. */
+internal const val SelectLabel = "Seleccionar"
+
+/** The name with the marks [styledFileName] adds to it. */
+internal fun printedName(fullName: String, isDirectory: Boolean, isSymlink: Boolean): String =
+    fullName + (if (isDirectory) "/" else "") + (if (isSymlink) " ↗" else "")
+
+/**
+ * A row or cell as a single stop: [spoken] says all of it, so its pieces stay silent. While
+ * [selecting] it says whether it is chosen; before, choosing it (its long press) is also among its
+ * actions, where TalkBack lists them. Goes after the press modifier, whose own action stays.
+ */
+internal fun Modifier.saidAsOne(
+    spoken: String,
+    printedName: String,
+    selecting: Boolean,
+    isSelected: Boolean,
+    isOpening: Boolean,
+    onSelect: () -> Unit,
+): Modifier = clearAndSetSemantics {
+    contentDescription = spoken
+    // By which it is found: a voice command says the name alone.
+    text = AnnotatedString(printedName)
+    if (selecting) {
+        selected = isSelected
+    } else {
+        customActions = listOf(CustomAccessibilityAction(SelectLabel) { onSelect(); true })
+    }
+    if (isOpening) stateDescription = "Abriendo"
 }
 
 /** A file name as Portus prints it: bold stem, dimmed extension, signal "/" after folders, "↗" on links. */

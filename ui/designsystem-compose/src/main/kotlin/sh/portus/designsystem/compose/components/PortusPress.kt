@@ -88,7 +88,10 @@ fun Modifier.portusPressFeedback(
     }
 }
 
-/** A clickable with [portusPressFeedback] instead of the platform ripple. */
+/**
+ * A clickable with [portusPressFeedback] instead of the platform ripple. [onClickLabel] and
+ * [onLongClickLabel] tell TalkBack what each press does, when the element's own text does not.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 fun Modifier.portusPressable(
     shape: Shape,
@@ -98,6 +101,8 @@ fun Modifier.portusPressable(
     role: Role = Role.Button,
     pressedScale: Float = 0.94f,
     inset: DpSize = DpSize.Zero,
+    onClickLabel: String? = null,
+    onLongClickLabel: String? = null,
 ): Modifier = composed {
     val interaction = remember { MutableInteractionSource() }
     val haptics = LocalHapticFeedback.current
@@ -107,6 +112,8 @@ fun Modifier.portusPressable(
             indication = null,
             enabled = enabled,
             role = role,
+            onClickLabel = onClickLabel,
+            onLongClickLabel = onLongClickLabel,
             onLongClick = onLongClick,
             onClick = {
                 haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)

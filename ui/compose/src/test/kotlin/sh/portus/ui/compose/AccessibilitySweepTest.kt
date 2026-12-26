@@ -19,6 +19,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -28,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import java.io.File
 import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -41,6 +44,7 @@ import sh.portus.presentation.browser.BookmarkItemUi
 import sh.portus.presentation.browser.BookmarksSheetUi
 import sh.portus.presentation.browser.BreadcrumbSegmentUi
 import sh.portus.presentation.browser.BrowserDialogUi
+import sh.portus.presentation.browser.BrowserIntent
 import sh.portus.presentation.browser.BrowserState
 import sh.portus.presentation.browser.ChmodEditorUi
 import sh.portus.presentation.browser.ClipItemUi
@@ -90,6 +94,7 @@ import sh.portus.ui.compose.browser.BrowserScreen
 import sh.portus.ui.compose.browser.BrowserSelectionActionBar
 import sh.portus.ui.compose.common.PortusToastHost
 import sh.portus.ui.compose.common.ToastController
+import sh.portus.ui.compose.common.formatCompactDate
 import sh.portus.ui.compose.hosts.HostsScreen
 import sh.portus.ui.compose.hosts.TofuVerificationDialog
 import sh.portus.ui.compose.lock.LockScreen
@@ -120,6 +125,49 @@ class AccessibilitySweepTest {
     @Test
     @Config(fontScale = 2f)
     fun atTheLargestFontSize() = sweep("x2")
+
+    @Test
+    fun aFileIsOneSentenceWithItsStateAndItsLongPressAmongItsActions() {
+        val today = "hoy a las " + formatCompactDate(System.currentTimeMillis())
+        fun at(state: BrowserState) = state.copy(items = state.items.map { it.copy(modifiedAtEpochMillis = System.currentTimeMillis()) })
+        val intents = mutableListOf<BrowserIntent>()
+        var state by mutableStateOf(at(folder()))
+        compose.setContent {
+            PortusTheme { BrowserScreen(state, TransfersState(), onIntent = { intents += it }, onTransfersIntent = {}, onGoToHosts = {}) }
+        }
+        val sentences = listOf(
+            "nginx, carpeta, permisos 755, $today",
+            "backup.tar.gz, archivo, 1,2 gigas, $today",
+            "app.log, enlace a /var/log/app/current.log, $today",
+        )
+        for (columns in listOf(1, 3)) {
+            state = at(folder()).copy(gridColumns = columns)
+            compose.waitForIdle()
+            for (sentence in sentences) {
+                val row = compose.onNodeWithContentDescription(sentence).fetchSemanticsNode().config
+                assertNull(row.getOrNull(SemanticsProperties.Selected))
+                assertEquals("Seleccionar", row[SemanticsActions.OnLongClick].label)
+                assertEquals(listOf("Seleccionar"), row[SemanticsActions.CustomActions].map { it.label })
+            }
+            intents.clear()
+            compose.runOnUiThread { compose.onNodeWithContentDescription(sentences[0]).fetchSemanticsNode().config[SemanticsActions.CustomActions].single().action() }
+            assertEquals(listOf<BrowserIntent>(BrowserIntent.LongPressItem("/srv/nginx")), intents)
+
+            state = state.copy(selectionMode = true, selectedPaths = setOf("/srv/nginx"), items = state.items.map { it.copy(isSelected = it.fullName == "nginx") })
+            compose.onNodeWithContentDescription(sentences[0]).assertIsSelected()
+            compose.onNodeWithContentDescription(sentences[1]).assertIsNotSelected()
+        }
+    }
+
+    @Test
+    fun aQuickAccessOffersItsLongPressAmongItsActions() {
+        val bookmarked = host("1", "nas-casa", HostCardStatus.Connected, bookmarks = listOf(BookmarkChipUi("b1", "", "/var/log/nginx")))
+        compose.setContent { PortusTheme { Hosts(HostsState(hosts = listOf(bookmarked), isLoading = false)) } }
+        val row = compose.onNodeWithText("/var/log/nginx").fetchSemanticsNode().config
+        assertEquals("Borrar", row[SemanticsActions.OnLongClick].label)
+        compose.runOnUiThread { row[SemanticsActions.CustomActions].single { it.label == "Borrar" }.action() }
+        compose.onNodeWithText("¿Borrar este acceso rápido?").assertExists()
+    }
 
     /** A screen as the app shows it; [open] taps what brings up its menu. */
     private class Screen(val name: String, val open: () -> Unit = {}, val content: @Composable () -> Unit)
@@ -269,6 +317,7 @@ class AccessibilitySweepTest {
         )
         return listOf(
             Screen("servidores") { Hosts(hosts) },
+            Screen("servidores-conectando") { Hosts(hosts.copy(hosts = listOf(host("1", "nas-casa", HostCardStatus.Connecting)))) },
             Screen("servidores-vacio") { Hosts(HostsState(isLoading = false)) },
             Screen("servidores-menu", open = tap("Opciones de nas-casa")) { Hosts(hosts) },
             Screen("editor-nuevo") { Hosts(hosts.copy(editor = HostEditorFormUi(validationError = ValidationReason.EMPTY_HOST))) },

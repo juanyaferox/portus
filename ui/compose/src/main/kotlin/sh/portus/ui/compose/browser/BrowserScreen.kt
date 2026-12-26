@@ -145,6 +145,7 @@ import sh.portus.ui.compose.common.formatTimestamp
 import sh.portus.ui.compose.common.fullLabel
 import sh.portus.ui.compose.common.hostAccentColor
 import sh.portus.ui.compose.common.rememberThumbnail
+import sh.portus.ui.compose.common.spoken
 import sh.portus.ui.compose.common.toSpanishText
 import sh.portus.ui.compose.common.toTileDensity
 import sh.portus.ui.compose.transfers.OperationStrip
@@ -1056,6 +1057,8 @@ private fun InstrumentFileList(state: BrowserState, viewedPath: String?, onInten
                 location = item.subfolder,
                 density = tileDensity,
                 isOpening = item.path == opening,
+                spoken = remember(item, state.showSize, state.showPermissions) { item.spoken(state.showSize, state.showPermissions) },
+                selecting = state.selectionMode,
                 onClick = { onIntent(BrowserIntent.ClickItem(item.path)) },
                 onLongClick = { onIntent(BrowserIntent.LongPressItem(item.path)) },
                 modifier = Modifier.animateItem(),
@@ -1103,6 +1106,8 @@ private fun FileGrid(state: BrowserState, viewedPath: String?, onIntent: (Browse
                 columns = state.gridColumns,
                 isSelected = item.isSelected,
                 isOpening = item.path == opening,
+                spoken = remember(item, state.showSize, state.showPermissions) { item.spoken(state.showSize, state.showPermissions) },
+                selecting = state.selectionMode,
                 onClick = { onIntent(BrowserIntent.ClickItem(item.path)) },
                 onLongClick = { onIntent(BrowserIntent.LongPressItem(item.path)) },
                 thumbnail = thumbnail,
