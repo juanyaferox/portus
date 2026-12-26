@@ -282,6 +282,38 @@ class TransferEngineTest {
     }
 
     @Test
+    fun `an upload cancelled while it sends or while it is paused leaves no partial file on the server`() = runTest {
+        for (pausedFirst in listOf(false, true)) {
+            val h = Harness(this)
+            try {
+                h.connect()
+                h.sources.add("ref:big", "big.bin", bytes(1024 * 1024))
+                val gate = Channel<Unit>(Channel.UNLIMITED)
+                h.fs.chunkGate = { _, _ -> gate.receive() }
+                val plan = (h.service.planUpload(h.hostId, RemotePath.of("/srv"), listOf("ref:big")) as DomainResult.Success).value
+                h.service.enqueueUploads(plan, ConflictPolicy.KEEP_BOTH)
+                gate.send(Unit)
+                h.scope.advanceUntilIdle()
+                if (pausedFirst) {
+                    h.service.pauseTransfer(h.task("big.bin").id)
+                    gate.send(Unit)
+                    h.scope.advanceUntilIdle()
+                    assertTrue(h.task("big.bin").state is TransferState.Paused)
+                }
+                assertEquals(1, h.fs.nodes.keys.count { it.name.endsWith(".portus-part") })
+
+                h.service.cancelTransfer(h.task("big.bin").id)
+                h.scope.advanceUntilIdle()
+
+                assertEquals(TransferState.Cancelled, h.task("big.bin").state)
+                assertEquals(emptyList<RemotePath>(), h.fs.nodes.keys.filter { it.name.endsWith(".portus-part") })
+            } finally {
+                h.close()
+            }
+        }
+    }
+
+    @Test
     fun `while offline the transfer waits for the network and resumes as soon as it returns`() = runTest {
         val h = Harness(this)
         try {
