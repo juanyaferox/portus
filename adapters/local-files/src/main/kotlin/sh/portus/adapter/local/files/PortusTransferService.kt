@@ -293,6 +293,7 @@ class AndroidTransferBackgroundBridge(
             PortusTransferService.currentSummary.set(PortusTransferService.OngoingSummary(activeCount = 0))
             // A service that has not started yet sees for itself that nothing is active.
             PortusTransferService.running.get()?.let { mainHandler.post(it::stopIfIdle) }
+            BackgroundTransferJob.finish()
             if (wakeLock.isHeld) wakeLock.release()
             nm?.cancel(PortusTransferService.ONGOING_NOTIFICATION_ID)
             when {
@@ -326,7 +327,10 @@ class AndroidTransferBackgroundBridge(
             }
             ContextCompat.startForegroundService(appContext, start)
         }.isSuccess
-        if (!started) showOngoing()
+        if (!started) {
+            BackgroundTransferJob.schedule(appContext)
+            showOngoing()
+        }
     }
 
     @Synchronized
