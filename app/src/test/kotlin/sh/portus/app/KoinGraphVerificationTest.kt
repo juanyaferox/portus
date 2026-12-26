@@ -1,8 +1,12 @@
 package sh.portus.app
 
+import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -14,7 +18,16 @@ import org.koin.core.module.Module
 import org.koin.dsl.module
 import org.koin.test.verify.verify
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import sh.portus.adapter.local.files.AndroidTransferBackgroundBridge
 import sh.portus.app.di.portusAppModules
+import sh.portus.domain.model.HostId
+import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.TransferId
+import sh.portus.domain.model.TransferPurpose
+import sh.portus.domain.model.TransferState
+import sh.portus.domain.model.TransferTask
 import sh.portus.domain.port.inbound.BrowseRemoteUseCase
 import sh.portus.domain.port.inbound.ManageHostsUseCase
 import sh.portus.domain.port.inbound.ManagePreferencesUseCase
@@ -52,8 +65,37 @@ class KoinGraphVerificationTest {
                 android.app.Application::class,
                 // The failure wording the bridge gets is passed by hand from presentation, not resolved.
                 Function1::class,
+                // Nor is the intent its notifications open the app with.
+                Intent::class,
             ),
         )
+    }
+
+    /** By its activity: the launcher alias of the moment is disabled when the icon changes colour. */
+    @Test
+    fun aTransferNotificationOpensMainActivityItself() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        stopKoin()
+        val koin = startKoin {
+            androidContext(context)
+            modules(portusAppModules)
+        }.koin
+        val error = SftpError.Unknown("x")
+        val task = TransferTask(
+            id = TransferId("t1"),
+            hostId = HostId("h1"),
+            hostName = "nas",
+            remotePath = RemotePath.of("/srv/a.txt"),
+            fileName = "a.txt",
+            purpose = TransferPurpose.DOWNLOAD,
+            state = TransferState.Failed(error),
+            createdAtEpochMillis = 1L,
+        )
+
+        koin.get<AndroidTransferBackgroundBridge>().onTransferFailed(task, error)
+
+        val shown = shadowOf(context.getSystemService(NotificationManager::class.java)).allNotifications.single()
+        assertEquals(ComponentName(context, MainActivity::class.java), shadowOf(shown.contentIntent).savedIntent.component)
     }
 
     @Test

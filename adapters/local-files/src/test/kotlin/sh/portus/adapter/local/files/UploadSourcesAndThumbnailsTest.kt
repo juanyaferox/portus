@@ -3,6 +3,7 @@ package sh.portus.adapter.local.files
 import android.app.NotificationManager
 import android.app.Notification
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -302,7 +303,7 @@ class UploadSourcesAndThumbnailsTest {
         )
         assertEquals(R.drawable.ic_portus_notif_retry, waiting.smallIcon.resId)
 
-        val bridge = AndroidTransferBackgroundBridge(context, failureReason = { "" })
+        val bridge = AndroidTransferBackgroundBridge(context, openApp = Intent(), failureReason = { "" })
         val task = TransferTask(
             id = TransferId("up-1"),
             hostId = HostId("h1"),
@@ -328,7 +329,7 @@ class UploadSourcesAndThumbnailsTest {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancelAll()
         val raw = "java.io.IOException: write failed: ENOSPC (No space left on device)"
-        val bridge = AndroidTransferBackgroundBridge(context, failureReason = { "No queda espacio en el móvil." })
+        val bridge = AndroidTransferBackgroundBridge(context, openApp = Intent(), failureReason = { "No queda espacio en el móvil." })
         val task = TransferTask(
             id = TransferId("down-1"),
             hostId = HostId("h1"),
@@ -352,7 +353,7 @@ class UploadSourcesAndThumbnailsTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancelAll()
-        val bridge = AndroidTransferBackgroundBridge(context, failureReason = { "Error" })
+        val bridge = AndroidTransferBackgroundBridge(context, openApp = Intent(), failureReason = { "Error" })
         bridge.setAppInForeground(false)
 
         val walking = TransferTask(
