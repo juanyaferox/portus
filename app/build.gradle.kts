@@ -30,6 +30,8 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            // Messages of BouncyCastle's certificate reviewer, which the app does not have.
+            excludes += "/org/bouncycastle/x509/*.properties"
         }
     }
 }
