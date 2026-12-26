@@ -9,6 +9,7 @@ import org.apache.sshd.server.keyprovider.SimpleGeneratorHostKeyProvider
 import org.apache.sshd.sftp.server.SftpSubsystem
 import org.apache.sshd.sftp.server.SftpSubsystemFactory
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import sh.portus.domain.contract.ByteArrayUploadSource
@@ -24,9 +25,12 @@ import sh.portus.domain.port.outbound.SftpSession
 import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.FileTime
 import java.time.Instant
 import kotlin.io.path.getLastModifiedTime
 import kotlin.io.path.readText
+import kotlin.io.path.setLastModifiedTime
+import kotlin.io.path.writeText
 
 /** Dates on the disk of the server, beyond what the contract suites can see through a session. */
 class JschFileDatesTest {
@@ -86,8 +90,38 @@ class JschFileDatesTest {
             for ((name, date) in mapOf("none" to 0L, "1969" to -86_400_000L, "2200" to year2200)) {
                 assertEquals(DomainResult.ok(1L), session.upload(name, "x", date))
                 val saved = root.resolve(name).getLastModifiedTime().toMillis()
-                assertEquals(true, saved in before..System.currentTimeMillis(), "$name was saved with $saved")
+                assertTrue(saved in before..System.currentTimeMillis(), "$name was saved with $saved")
             }
+        }
+    }
+
+    @Test
+    fun `A folder copied through the phone keeps its own date too`(@TempDir tempDir: Path) = runTest {
+        val date = FileTime.fromMillis(1_626_340_830_000L)
+        withSession(tempDir) { session, root ->
+            val folder = Files.createDirectory(root.resolve("album")).also { it.resolve("photo.jpg").writeText("jpeg") }
+            folder.setLastModifiedTime(date)
+
+            assertTrue(session.copy(RemotePath.of("/album"), RemotePath.of("/copy")).isSuccess)
+            assertEquals(date, root.resolve("copy").getLastModifiedTime())
+        }
+    }
+
+    @Test
+    fun `A date before 1970 reads as no date, and a copy does not turn it into one of the next century`(@TempDir tempDir: Path) = runTest {
+        withSession(tempDir) { session, root ->
+            val old = root.resolve("old.txt").apply {
+                writeText("x")
+                setLastModifiedTime(FileTime.from(Instant.parse("1969-07-20T20:17:40Z")))
+            }
+
+            val listed = (session.listDirectory(RemotePath.ROOT) as DomainResult.Success).value.single()
+            val stat = (session.stat(RemotePath.of("/old.txt")) as DomainResult.Success).value
+            assertTrue(listed.modifiedAtEpochMillis <= 0L && stat.modifiedAtEpochMillis <= 0L, "$listed, $stat")
+
+            assertTrue(session.copy(RemotePath.of("/old.txt"), RemotePath.of("/copy.txt")).isSuccess)
+            val copied = root.resolve("copy.txt").getLastModifiedTime()
+            assertTrue(copied >= old.getLastModifiedTime() && copied.toMillis() <= System.currentTimeMillis(), "$copied")
         }
     }
 }

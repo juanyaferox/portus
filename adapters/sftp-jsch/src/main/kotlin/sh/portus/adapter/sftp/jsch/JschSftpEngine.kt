@@ -654,6 +654,7 @@ internal class JschSftpSession(
                 copyRecursive(from.resolve(entry.filename), to.resolve(entry.filename))
             }
             runCatching { channel.chmod(attrs.permissions and 0x1FF, to.value) }
+            keepDate(attrs.mTime, to)
         } else {
             val writeChannel = (session.openChannel("sftp") as ChannelSftp).apply {
                 connect(10_000)
@@ -673,7 +674,16 @@ internal class JschSftpSession(
                 runCatching { writeChannel.disconnect() }
             }
             runCatching { channel.chmod(attrs.permissions and 0x1FF, to.value) }
+            keepDate(attrs.mTime, to)
         }
+    }
+
+    /**
+     * Gives a finished copy the date of its original, in SFTP seconds. Zero is a server that gives none. A date
+     * before 1970, negative here, stays out too: the server would write it down as one after 2038.
+     */
+    private fun keepDate(seconds: Int, copy: RemotePath) {
+        if (seconds > 0) runCatching { channel.setMtime(copy.value, seconds) }
     }
 
     private suspend fun <T> execute(

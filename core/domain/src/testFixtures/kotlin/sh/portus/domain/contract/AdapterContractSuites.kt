@@ -139,6 +139,7 @@ object SftpEngineContractSuite {
             val copiedDir = writableRoot.resolve("tck-copy")
             contractCheck(session.copy(renamedDir, copiedDir).isSuccess) { "copy failed" }
             contractCheck(session.stat(copiedDir).isSuccess) { "Copied dir not found" }
+            verifyCopyKeepsDateAndMode(session, writableRoot.resolve("tck-dated"))
 
             contractCheck(session.delete(renamedDir, recursive = true).isSuccess) { "delete renamedDir failed" }
             contractCheck(session.delete(copiedDir, recursive = true).isSuccess) { "delete copiedDir failed" }
@@ -147,6 +148,27 @@ object SftpEngineContractSuite {
             session.close()
         }
         contractCheck(!session.isAlive) { "Closed session must report isAlive == false" }
+    }
+
+    /** What a folder holds is copied with its date and permissions, as `cp -a` does. */
+    private suspend fun verifyCopyKeepsDateAndMode(session: SftpSession, folder: RemotePath) {
+        val script = folder.resolve("script.sh")
+        val copy = folder.parent().resolve("tck-dated-copy")
+        val date = 1_626_340_830_000L
+        val mode = PosixPermissions.fromOctal("750")!!
+        contractCheck(session.mkdir(folder).isSuccess) { "mkdir($folder) failed" }
+        val source = ByteArrayUploadSource("#!/bin/sh".encodeToByteArray(), date)
+        contractCheck(session.transferOps!!.uploadFrom(script, source).isSuccess) { "Uploading $script failed" }
+        contractCheck(session.chmod(script, mode).isSuccess) { "chmod($script) failed" }
+
+        contractCheck(session.copy(folder, copy).isSuccess) { "copy($folder) failed" }
+        for (file in listOf(script, copy.resolve(script.name))) {
+            val st = session.stat(file)
+            contractCheck(st is DomainResult.Success && st.value.modifiedAtEpochMillis == date && st.value.permissions == mode) {
+                "$file must have the date $date and the mode ${mode.toOctalString()}, got $st"
+            }
+        }
+        for (dir in listOf(folder, copy)) contractCheck(session.delete(dir, recursive = true).isSuccess) { "delete($dir) failed" }
     }
 }
 

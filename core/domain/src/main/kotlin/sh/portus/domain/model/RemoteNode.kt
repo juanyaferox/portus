@@ -22,6 +22,11 @@ sealed interface RemoteNode {
     val permissions: PosixPermissions
     val owner: String
     val group: String
+
+    /**
+     * Zero or negative is no date. SFTP writes 1969 and 2105 the same way, and before 1970 wins: whatever is
+     * out of 1970..2038 reads as negative.
+     */
     val modifiedAtEpochMillis: Long
 
     val isHidden: Boolean get() = name.startsWith(".")
