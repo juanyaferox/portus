@@ -42,6 +42,8 @@ import sh.portus.domain.port.outbound.SecretVault
 import sh.portus.domain.port.outbound.SftpEngine
 import sh.portus.domain.port.outbound.SftpSession
 import sh.portus.domain.port.outbound.UploadSource
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 
 private inline fun contractCheck(condition: Boolean, message: () -> String) {
     if (!condition) throw AssertionError(message())
@@ -651,6 +653,23 @@ object SftpTransferOpsContractSuite {
         contractCheck(download is DomainResult.Success) { "Gap-only download failed: $download" }
         contractCheck(sink.bytes.contentEquals(second)) { "Gap-only download produced different bytes" }
         contractCheck(lastDone == second.size.toLong()) { "Progress must reach the full size, got $lastDone" }
+
+        // 5. In-order download from where it is told
+        for (offset in listOf(0, 1, 300_000, second.size)) {
+            val rest = ByteArrayOutputStream()
+            val read = ops.downloadTo(target, rest, startOffset = offset.toLong())
+            contractCheck(read == DomainResult.ok(second.size.toLong() - offset)) { "downloadTo from $offset gave $read" }
+            contractCheck(rest.toByteArray().contentEquals(second.copyOfRange(offset, second.size))) { "downloadTo from $offset gave other bytes" }
+        }
+
+        // 6. An upload whose source breaks fails; it neither throws nor passes for done
+        val broken = object : UploadSource {
+            override val sizeBytes: Long = -1L
+            override fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int =
+                if (position == 0L) length else throw IOException("The source broke")
+        }
+        contractCheck(!ops.uploadFrom(target, broken).isSuccess) { "An upload whose source broke passed for done" }
+        contractCheck(session.isAlive) { "A broken source took the session with it" }
 
         contractCheck(session.delete(target, recursive = false).isSuccess) { "Cleanup failed" }
     }

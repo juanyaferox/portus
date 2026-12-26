@@ -107,11 +107,16 @@ interface SftpTransferOps {
     fun readChunks(path: RemotePath, chunkSizeBytes: Int = 64 * 1024): Flow<ByteArray>
     suspend fun writeChunks(path: RemotePath, chunks: Flow<ByteArray>): DomainResult<Long, SftpError>
 
+    /**
+     * Writes [path], from [startOffset] to its end, into [destination] in order; a [destination] that
+     * blocks holds the download back. Returns the bytes written.
+     */
     suspend fun downloadTo(
         path: RemotePath,
         destination: OutputStream,
         onProgress: (bytesTransferred: Long, totalBytes: Long) -> Unit = { _, _ -> },
         isCancelled: () -> Boolean = { false },
+        startOffset: Long = 0L,
     ): DomainResult<Long, SftpError>
 
     /**

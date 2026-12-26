@@ -441,12 +441,13 @@ class FakeSftpSession(
             destination: OutputStream,
             onProgress: (bytesTransferred: Long, totalBytes: Long) -> Unit,
             isCancelled: () -> Boolean,
+            startOffset: Long,
         ): DomainResult<Long, SftpError> {
             checkFailure()?.let { return DomainResult.err(it) }
             if (path !in nodes && path !in fileContents) return DomainResult.err(SftpError.NotFound(path))
             fs.unreadable[path]?.let { return DomainResult.err(it) }
-            val content = contentOf(path)
-            val total = content.size.toLong()
+            val whole = contentOf(path)
+            val content = whole.copyOfRange(minOf(startOffset, whole.size.toLong()).toInt(), whole.size)
             var sent = 0
             while (sent < content.size || content.isEmpty()) {
                 fs.chunkGate?.invoke(path, sent.toLong())
@@ -460,9 +461,9 @@ class FakeSftpSession(
                 destination.write(content, sent, chunk)
                 sent += chunk
                 fs.bytesDownloaded += chunk
-                onProgress(sent.toLong(), total)
+                onProgress(startOffset + sent, whole.size.toLong())
             }
-            return DomainResult.ok(total)
+            return DomainResult.ok(content.size.toLong())
         }
 
         override suspend fun downloadToRandomAccess(
@@ -531,7 +532,12 @@ class FakeSftpSession(
                     persist()
                     return DomainResult.err(SftpError.Cancelled)
                 }
-                val n = source.readAt(pos, buffer, 0, buffer.size)
+                val n = try {
+                    source.readAt(pos, buffer, 0, buffer.size)
+                } catch (e: IOException) {
+                    persist()
+                    return DomainResult.err(SftpError.Disconnected(e.message))
+                }
                 if (n <= 0) break
                 faultFor(sentThisAttempt, n)?.let { fault ->
                     persist()

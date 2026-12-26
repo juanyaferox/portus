@@ -376,11 +376,13 @@ internal class JschSftpSession(
             destination: OutputStream,
             onProgress: (bytesTransferred: Long, totalBytes: Long) -> Unit,
             isCancelled: () -> Boolean,
+            startOffset: Long,
         ): DomainResult<Long, SftpError> = fastDownloader.downloadSequential(
             path = path,
             destination = destination,
             onProgress = onProgress,
             isCancelled = isCancelled,
+            startOffset = startOffset,
         )
 
         override suspend fun downloadToRandomAccess(
