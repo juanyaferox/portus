@@ -114,3 +114,12 @@ portus/
 adb install -r app/build/outputs/apk/release/app-release.apk
 adb shell cmd package compile -m speed -f sh.portus   # opcional: compilación AOT completa ya
 ```
+
+## Licencia
+
+Copyright 2026 Juan Iago. El código es **público para consulta, pero no es *open source***: se publica bajo [PolyForm Strict 1.0.0](LICENSE) (`PolyForm-Strict-1.0.0`).
+
+* **Permitido:** consultar el código y usarlo para fines personales o no comerciales.
+* **No permitido sin permiso expreso del autor:** copiar y redistribuir la aplicación (gratis o de pago), modificarla o crear obras derivadas (incluidos clones), desplegarla o monetizarla comercialmente.
+
+La licencia cuenta como no comercial el uso por entidades benéficas, centros educativos, organismos de investigación, salud, seguridad o medio ambiente e instituciones públicas. En caso de duda manda el texto de [LICENSE](LICENSE). Las fuentes y librerías de terceros conservan sus propias licencias.
