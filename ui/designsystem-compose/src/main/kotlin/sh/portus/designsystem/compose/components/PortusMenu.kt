@@ -53,6 +53,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -146,6 +148,8 @@ fun PortusMenuItem(
             .heightIn(min = 48.dp)
             .alpha(if (enabled) 1f else 0.38f)
             .portusPressable(MenuItemShape, onClick = onClick, enabled = enabled)
+            // Only the current choice says so: the rest may be plain actions.
+            .then(if (selected) Modifier.semantics { this.selected = true } else Modifier)
             .clip(MenuItemShape)
             .background(if (selected) colors.accent.copy(alpha = 0.10f) else Color.Transparent)
             .padding(horizontal = 14.dp),

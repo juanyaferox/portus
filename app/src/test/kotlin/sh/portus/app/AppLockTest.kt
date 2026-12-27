@@ -11,10 +11,12 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -23,6 +25,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
@@ -101,7 +104,7 @@ import sh.portus.ui.compose.viewmodel.ViewerViewModel
 /**
  * The app lock on the real app root, with the real wiring over in-memory adapters: whatever is open
  * when it engages stays out of sight and reach until the unlock, and it neither skips itself nor
- * gets stuck.
+ * gets stuck. The viewer, the other layer over the whole app, keeps what it covers out of reach too.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, qualifiers = "w384dp-h832dp-xxhdpi")
@@ -281,7 +284,7 @@ class AppLockTest {
         assertLocked(false)
         assertWindows(2)
         compose.onNode(hasSetTextAction() and hasText("oficina")).assertExists()
-        compose.onNodeWithText("VER").performClick()
+        compose.onNodeWithContentDescription("Ver contraseña").performClick()
         compose.onNode(hasSetTextAction() and hasText("demo")).assertExists()
     }
 
@@ -427,6 +430,65 @@ class AppLockTest {
         compose.onNodeWithContentDescription("Añadir servidor").assertExists()
         compose.onNodeWithText("casa").assertExists()
         compose.onNodeWithContentDescription("Ajustes").assertExists()
+    }
+
+    @Test
+    fun aTouchOnTheLockDoesNotGoThroughIt() {
+        launch()
+        answer(AuthResult.Success)
+        val menuOfTheServer = compose.onNodeWithContentDescription("Opciones de casa").fetchSemanticsNode().boundsInRoot.center
+        leaveAndReturn()
+        assertLocked(true)
+        compose.onNode(isRoot()).performTouchInput { click(menuOfTheServer) }
+
+        answer(AuthResult.Success)
+        compose.onNodeWithText("Borrar").assertDoesNotExist()
+    }
+
+    /** The viewer over the folder, with a file that has nothing to show: a message in an empty screen. */
+    private fun openInTheViewer() {
+        compose.runOnUiThread {
+            ViewModelProvider(compose.activity)[ViewerViewModel::class.java]
+                .dispatch(ViewerIntent.OpenText(server.id.value, "/home/ana/informe.odt", "informe.odt", 64))
+        }
+        compose.onNodeWithText("Archivo binario").assertExists()
+    }
+
+    @Test
+    fun nothingBehindTheViewerIsReachableByTalkBackOrTouch() {
+        launchInTheServer()
+        val photo = compose.onNodeWithText("foto.png").fetchSemanticsNode().boundsInRoot.center
+        openInTheViewer()
+        compose.onNodeWithText("foto.png").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Buscar").assertDoesNotExist()
+
+        compose.onNode(isRoot()).performTouchInput { click(photo) }
+        compose.onNodeWithText("Archivo binario").assertExists()
+
+        compose.onNodeWithContentDescription("Cerrar visor").performClick()
+        compose.onNodeWithText("foto.png").assertExists()
+    }
+
+    @Test
+    fun aKeyboardCannotReachWhatIsBehindTheViewer() {
+        launchInTheServer()
+        compose.onNodeWithContentDescription("Buscar").performClick()
+        compose.onNode(hasSetTextAction()).performClick().performTextInput("inf")
+        openInTheViewer()
+        press(KeyEvent.KEYCODE_X)
+
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        compose.runOnUiThread { compose.activity.window.decorView.restoreDefaultFocus() }
+        val focused = mutableSetOf<String>()
+        repeat(8) {
+            press(KeyEvent.KEYCODE_TAB)
+            val control = compose.onNode(isFocused()).fetchSemanticsNode().config
+            focused += control.getOrNull(SemanticsProperties.ContentDescription) ?: control[SemanticsProperties.Text].map { it.text }
+        }
+        assertEquals("the viewer's own controls", setOf("Cerrar visor", "Más acciones", "Abrir con otra app", "Descargar"), focused)
+
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNode(hasSetTextAction() and hasText("inf")).assertExists()
     }
 
     @Test

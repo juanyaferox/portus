@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -32,6 +34,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -228,7 +233,7 @@ fun SettingsScreen(
                     Spacer(Modifier.height(12.dp))
                     Row(
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().selectableGroup(),
                     ) {
                         AccentVariant.entries.forEach { accent ->
                             AccentSwatch(
@@ -343,7 +348,7 @@ fun SettingsScreen(
                             .background(colors.surface)
                             .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
                             Text(
                                 text = "${kh.host}:${kh.port}",
                                 style = mono.code,
@@ -361,6 +366,7 @@ fun SettingsScreen(
                             label = "revocar",
                             onClick = { onIntent(SettingsIntent.RevokeKnownHost(kh.host, kh.port)) },
                             color = colors.danger,
+                            spoken = "Revocar ${kh.host}",
                         )
                     }
                 }
@@ -439,6 +445,10 @@ private fun AccentSwatch(
             modifier = Modifier
                 .size(44.dp)
                 .portusPressable(CircleShape, onClick = onClick, role = Role.RadioButton)
+                .semantics {
+                    contentDescription = accent.label()
+                    this.selected = selected
+                }
                 .clip(CircleShape)
                 .then(
                     if (selected) Modifier.border(2.dp, colors.textPrimary, CircleShape) else Modifier,
@@ -466,6 +476,8 @@ private fun AccentSwatch(
             text = accent.label(),
             color = if (selected) colors.textPrimary else colors.textDim,
             tight = true,
+            // The swatch says its name. No wider than its share of the row, so all of them fit.
+            modifier = Modifier.widthIn(max = 48.dp).clearAndSetSemantics {},
         )
     }
 }

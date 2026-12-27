@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -73,8 +74,8 @@ class HostKeyDialogTest {
         capture("dialog-host-key-new")
         compose.onNodeWithText("ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub").performScrollTo().assertIsDisplayed()
 
-        compose.onNodeWithText("COPIAR").performScrollTo().performClick()
-        compose.onNodeWithText("COPIADA").assertExists()
+        compose.onNodeWithContentDescription("Copiar huella").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Huella copiada").assertExists()
         compose.onNodeWithText("Confiar y conectar").performClick()
         assertEquals(listOf("copia ${newKey.sha256}", "confía"), log)
     }

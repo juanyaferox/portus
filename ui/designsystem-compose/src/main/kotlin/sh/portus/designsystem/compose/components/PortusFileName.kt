@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -50,7 +51,8 @@ internal data class NameLayout(val lines: List<AnnotatedString>, val fadedHead: 
  *    it (words stay whole), and otherwise the line breaks at the width, moved back to the nearest
  *    syllable unless the width already sits on a clean edge. The extension is never split.
  * 3. If what is left still does not fit its line, its end fades out and the extension (or a
- *    folder's "/") stays pinned and visible at the right.
+ *    folder's "/") stays pinned and visible at the right, in smaller letters if the phone's font
+ *    size makes it wider than the line.
  * A folder's "/" counts in every width: it is measured with the name and never sits alone.
  * With [reserveLines] it always takes [maxLines] lines, anchored to the bottom.
  */
@@ -72,13 +74,18 @@ fun PortusFileName(
         val width = constraints.maxWidth.toFloat()
         val styled = styledFileName(fullName, isDirectory, isSymlink, primaryInk, mutedInk, slashColor)
         val tailStart = if (isDirectory) fullName.length else splitFileExtension(fullName).first.length
-        val layout = remember(styled, width, style, maxLines, isDirectory) {
-            layoutFileName(styled, tailStart, width, maxLines, isDirectory) { text ->
-                measurer.measure(text, style, softWrap = false, maxLines = 1).size.width.toFloat()
-            }
-        }
+        fun widthOf(text: AnnotatedString, style: TextStyle) = measurer.measure(text, style, softWrap = false, maxLines = 1).size.width.toFloat()
         if (reserveLines) {
             Text(text = "", style = style, minLines = maxLines, modifier = Modifier.clearAndSetSemantics {})
+        }
+        // Large letters in a narrow cell: the name comes down to the size at which its extension fits.
+        val fontScale = LocalDensity.current.fontScale
+        val style = remember(styled, width, style, fontScale) {
+            val tail = if (fontScale > 1f) widthOf(styled.subSequence(tailStart, styled.length), style) else 0f
+            if (tail > width) style.copy(fontSize = style.fontSize * (width / tail * 0.97f)) else style
+        }
+        val layout = remember(styled, width, style, maxLines, isDirectory) {
+            layoutFileName(styled, tailStart, width, maxLines, isDirectory) { widthOf(it, style) }
         }
         Column(
             modifier = Modifier.clearAndSetSemantics {

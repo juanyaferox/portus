@@ -9,6 +9,7 @@ import sh.portus.ui.compose.common.formatRelativeLastConnected
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.TimeZone
+import sh.portus.ui.compose.common.formatSpokenDate
 
 class CompactDateTest {
     private val previousZone = TimeZone.getDefault()
@@ -40,6 +41,14 @@ class CompactDateTest {
         assertEquals("03.01", formatCompactDate(at("2026-01-03T12:00:00"), now))
         assertEquals("03.12.19", formatCompactDate(at("2019-12-03T12:00:00"), now))
         assertEquals("03.12.19", formatRelativeLastConnected(at("2019-12-03T12:00:00"), now))
+    }
+
+    @Test
+    fun aDateIsSaidInWords() {
+        assertEquals("hoy a las 08:15", formatSpokenDate(at("2026-12-23T08:15:00"), now))
+        assertEquals("ayer", formatSpokenDate(at("2026-12-22T00:05:00"), now))
+        assertEquals("3 de enero", formatSpokenDate(at("2026-01-03T12:00:00"), now))
+        assertEquals("3 de diciembre de 2019", formatSpokenDate(at("2019-12-03T12:00:00"), now))
     }
 
     @Test

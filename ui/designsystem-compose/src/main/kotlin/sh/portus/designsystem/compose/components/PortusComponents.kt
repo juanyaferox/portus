@@ -8,6 +8,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -32,6 +34,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,6 +75,11 @@ fun PortusSessionChip(
         modifier = modifier
             .heightIn(min = 40.dp)
             .portusPressable(CircleShape, onClick = onClick, role = Role.Tab)
+            .semantics {
+                selected = isActive
+                // The dot only says it in colour.
+                if (!isConnected) stateDescription = "Sin conexión"
+            }
             .clip(CircleShape)
             .background(bg)
             .padding(start = 10.dp, end = if (onClose != null && isActive) 6.dp else 12.dp),
@@ -220,6 +234,8 @@ fun PortusChmodMatrix(
     val shape = RoundedCornerShape(24.dp)
     val rows = listOf("Dueño", "Grupo", "Otros")
     val cols = listOf("LEER" to "R", "ESCRIBIR" to "W", "EJECUTAR" to "X")
+    // Each key says its row and its column, so their headings stay silent.
+    val silent = Modifier.clearAndSetSemantics {}
 
     Column(
         modifier = modifier
@@ -227,9 +243,11 @@ fun PortusChmodMatrix(
             .background(containerColor, shape)
             .padding(16.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
+        // The mode goes under its title when the letters are too large for both.
+        FlowRow(
+            itemVerticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
             PortusMicroLabel(text = "Permisos POSIX (chmod)", color = colors.textMuted)
@@ -241,6 +259,8 @@ fun PortusChmodMatrix(
                 Text(
                     text = "$octalDisplay · $rwxDisplay",
                     style = mono.code,
+                    autoSize = growsToFit(mono.code.fontSize),
+                    maxLines = 1,
                     color = colors.accent,
                 )
             }
@@ -257,9 +277,11 @@ fun PortusChmodMatrix(
                 Text(
                     text = header,
                     style = mono.micro,
+                    autoSize = growsToFit(mono.micro.fontSize),
+                    maxLines = 1,
                     color = colors.textDim,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).then(silent),
                 )
             }
         }
@@ -278,11 +300,13 @@ fun PortusChmodMatrix(
                     text = rowLabel,
                     fontFamily = InstrumentSansFamily,
                     fontSize = 13.sp,
+                    autoSize = growsToFit(13.sp),
+                    maxLines = 1,
                     fontWeight = FontWeight.Medium,
                     color = colors.textMuted,
-                    modifier = Modifier.width(60.dp),
+                    modifier = Modifier.width(60.dp).then(silent),
                 )
-                cols.forEachIndexed { colIdx, (_, symbol) ->
+                cols.forEachIndexed { colIdx, (header, symbol) ->
                     val enabled = hasBit(rowIdx, colIdx)
                     val bitShape = RoundedCornerShape(14.dp)
                     Box(
@@ -291,6 +315,10 @@ fun PortusChmodMatrix(
                             .weight(1f)
                             .height(48.dp)
                             .portusPressable(bitShape, onClick = { onToggleBit(rowIdx, colIdx) }, role = Role.Checkbox)
+                            .clearAndSetSemantics {
+                                contentDescription = "$rowLabel, ${header.lowercase()}"
+                                toggleableState = ToggleableState(enabled)
+                            }
                             .clip(bitShape)
                             .background(if (enabled) colors.accent else colors.surfaceElevated),
                     ) {
@@ -320,7 +348,8 @@ fun <T> PortusSegmentedSelector(
         modifier = modifier
             .fillMaxWidth()
             .background(colors.canvas, RoundedCornerShape(999.dp))
-            .padding(4.dp),
+            .padding(4.dp)
+            .selectableGroup(),
     ) {
         options.forEach { (value, label) ->
             val isSelected = value == selected
@@ -331,6 +360,7 @@ fun <T> PortusSegmentedSelector(
                     .weight(label.length + 4f)
                     .heightIn(min = 42.dp)
                     .portusPressable(CircleShape, onClick = { onSelect(value) }, role = Role.RadioButton)
+                    .semantics { this.selected = isSelected }
                     .clip(CircleShape)
                     .background(if (isSelected) colors.textPrimary else Color.Transparent)
                     .padding(horizontal = 6.dp, vertical = 8.dp),
@@ -338,6 +368,7 @@ fun <T> PortusSegmentedSelector(
                 Text(
                     text = label,
                     style = mono.code.copy(fontSize = 11.5.sp),
+                    autoSize = growsToFit(11.5.sp),
                     color = if (isSelected) colors.canvas else colors.textMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -392,6 +423,7 @@ fun PortusMiniPill(
         Text(
             text = label,
             style = mono.meta.copy(fontWeight = FontWeight.SemiBold),
+            autoSize = growsToFit(mono.meta.fontSize),
             color = if (active) colors.onAccent else colors.textPrimary,
             maxLines = 1,
         )
@@ -412,7 +444,7 @@ fun PortusSectionLabel(
             .fillMaxWidth()
             .padding(horizontal = 2.dp, vertical = 4.dp),
     ) {
-        PortusMicroLabel(text = text, color = colors.textDim)
+        PortusMicroLabel(text = text, color = colors.textDim, modifier = Modifier.weight(1f, fill = false))
         if (!trailing.isNullOrBlank()) {
             PortusMicroLabel(text = trailing, color = colors.textMuted)
         }

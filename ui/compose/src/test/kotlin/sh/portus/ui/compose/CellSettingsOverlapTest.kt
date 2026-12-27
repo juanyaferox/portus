@@ -18,12 +18,14 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
@@ -31,6 +33,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import sh.portus.designsystem.compose.components.PortusFileTile
 import sh.portus.designsystem.compose.components.PrintedFileName
 import sh.portus.designsystem.compose.components.portusBackdrop
 import sh.portus.designsystem.compose.theme.PortusAccent
@@ -75,6 +78,23 @@ class CellSettingsOverlapTest {
     @Test fun fourColumnCellsKeepTheirPiecesApartWithLargeText() = sweep(columns = 4, fontScale = LargeText)
     @Test fun fiveColumnCellsKeepTheirPiecesApartWithLargeText() = sweep(columns = 5, fontScale = LargeText)
     @Test fun sixColumnCellsKeepTheirPiecesApartWithLargeText() = sweep(columns = 6, fontScale = LargeText)
+
+    /** Android enlarges small letters more than big ones, so a glyph cannot just be divided by the font scale. */
+    @Test
+    @Config(fontScale = 2f)
+    fun aGlyphIsAPictureOfTheSameSizeInAnyFontSize() {
+        compose.setContent {
+            PortusTheme {
+                PortusFileTile(
+                    index = 1, fullName = "nginx", isDirectory = true, isSymlink = false, isHidden = false, typeLabel = null,
+                    meta = emptyList(), columns = 3, isSelected = false, onClick = {}, onLongClick = {}, spoken = "nginx", selecting = false,
+                )
+            }
+        }
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNode(hasText("/"), useUnmergedTree = true).fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
+        with(layouts.single().layoutInput) { assertEquals(48f, with(density) { style.fontSize.toDp().value }, 0.5f) }
+    }
 
     /** One set of settings. */
     private data class Combo(
@@ -370,7 +390,7 @@ class CellSettingsOverlapTest {
 
     private companion object {
         /** Android's largest font size. */
-        const val LargeText = 1.3f
+        const val LargeText = 2f
 
         const val CellLabel = "(celda)"
 

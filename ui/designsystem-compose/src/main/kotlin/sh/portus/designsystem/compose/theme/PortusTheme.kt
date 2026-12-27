@@ -16,6 +16,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import sh.portus.designsystem.compose.R
 
@@ -297,7 +298,7 @@ data class PortusMonoStyles(
         fontWeight = FontWeight.Normal,
         fontSize = 10.sp,
         lineHeight = 13.sp,
-        letterSpacing = 1.4.sp,
+        letterSpacing = 0.14.em,
     ),
     /** Compact uppercase instrument label for tight docks (9sp, +0.10em tracking). */
     val microTight: TextStyle = TextStyle(
@@ -305,7 +306,7 @@ data class PortusMonoStyles(
         fontWeight = FontWeight.Normal,
         fontSize = 9.sp,
         lineHeight = 11.sp,
-        letterSpacing = 0.9.sp,
+        letterSpacing = 0.1.em,
     ),
     /** Row index column (`01`, `02`, ...). */
     val index: TextStyle = TextStyle(

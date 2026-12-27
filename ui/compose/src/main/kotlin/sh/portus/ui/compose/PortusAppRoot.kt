@@ -42,7 +42,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -381,9 +384,12 @@ fun PortusAppRoot(
         }
 
         val focusManager = LocalFocusManager.current
-        LaunchedEffect(lockState.isLocked) {
-            if (lockState.isLocked) focusManager.clearFocus(force = true)
+        val viewerOpen = viewerState.content != null
+        LaunchedEffect(lockState.isLocked, viewerOpen) {
+            if (lockState.isLocked || viewerOpen) focusManager.clearFocus(force = true)
         }
+        val lockFocus = remember { FocusRequester() }
+        val viewerFocus = remember { FocusRequester() }
 
         val menuBackdrop = remember { PortusMenuBackdrop() }
         CompositionLocalProvider(
@@ -401,26 +407,17 @@ fun PortusAppRoot(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    // Out of reach while locked: for TalkBack and for the Tab key of a keyboard.
-                    .then(
-                        if (lockState.isLocked) {
-                            Modifier
-                                .clearAndSetSemantics {}
-                                .focusProperties { onEnter = { cancelFocusChange() } }
-                                .focusGroup()
-                        } else {
-                            Modifier
-                        },
-                    ),
+                    .then(if (lockState.isLocked) Modifier.behind(lockFocus) else Modifier),
             ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(if (viewerOpen) Modifier.behind(viewerFocus) else Modifier)
                     .windowInsetsPadding(WindowInsets.statusBars),
             ) {
                 PortusTabPager(
                     pages = pages,
-                    swipeEnabled = !inSelection && viewerState.content == null && !lockState.isLocked,
+                    swipeEnabled = !inSelection && !viewerOpen && !lockState.isLocked,
                     modifier = Modifier.fillMaxSize(),
                 ) { tab ->
                 when (tab) {
@@ -451,7 +448,7 @@ fun PortusAppRoot(
             }
 
             // One floating dock: navigation, or the selection actions or the «+» bar in the same capsule.
-            PortusOverlay(visible = viewerState.content == null, modifier = Modifier.align(Alignment.BottomCenter)) {
+            PortusOverlay(visible = !viewerOpen, modifier = Modifier.align(Alignment.BottomCenter)) {
               Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
                 PortusBottomFade(height = DockClearance + 16.dp, modifier = Modifier.align(Alignment.BottomCenter))
                 PortusBottomDock(
@@ -488,7 +485,7 @@ fun PortusAppRoot(
               }
             }
 
-            PortusOverlay(value = viewerState.content) { content ->
+            PortusOverlay(value = viewerState.content, modifier = Modifier.focusRequester(viewerFocus).focusGroup()) { content ->
                 ViewerScreen(
                     content = content,
                     onIntent = viewerViewModel::dispatch,
@@ -496,6 +493,8 @@ fun PortusAppRoot(
                     modifier = Modifier
                         .fillMaxSize()
                         .portusBackdrop()
+                        // Takes every touch, or an empty spot would open the file behind it.
+                        .pointerInput(Unit) {}
                         .windowInsetsPadding(WindowInsets.systemBars),
                 )
             }
@@ -575,7 +574,12 @@ fun PortusAppRoot(
             }
 
             // The lock covers at once (nothing may show through) and lifts away with a fade.
-            AnimatedVisibility(visible = lockState.isLocked, enter = EnterTransition.None, exit = fadeOut(PortusMotion.leave(220))) {
+            AnimatedVisibility(
+                visible = lockState.isLocked,
+                modifier = Modifier.focusRequester(lockFocus).focusGroup(),
+                enter = EnterTransition.None,
+                exit = fadeOut(PortusMotion.leave(220)),
+            ) {
                 LockScreen(
                     state = lockState,
                     onUnlockRequest = requestUnlock,
@@ -586,6 +590,12 @@ fun PortusAppRoot(
         }
     }
 }
+
+/** Out of reach behind the layer of [cover]: silent for TalkBack, and a keyboard's focus goes to that layer instead. */
+private fun Modifier.behind(cover: FocusRequester): Modifier = this
+    .clearAndSetSemantics {}
+    .focusProperties { onEnter = { if (!cover.requestFocus()) cancelFocusChange() } }
+    .focusGroup()
 
 private tailrec fun android.content.Context.findActivity(): android.app.Activity? = when (this) {
     is android.app.Activity -> this

@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -83,8 +84,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -114,7 +119,9 @@ import sh.portus.designsystem.compose.components.PortusPillButton
 import sh.portus.designsystem.compose.components.PortusSessionChip
 import sh.portus.designsystem.compose.components.PortusSignalDot
 import sh.portus.designsystem.compose.components.TileDensity
+import sh.portus.designsystem.compose.components.growsToFit
 import sh.portus.designsystem.compose.components.horizontalFadingEdges
+import sh.portus.designsystem.compose.components.isLargeText
 import sh.portus.designsystem.compose.icons.PortusIcons
 import sh.portus.designsystem.compose.theme.InstrumentSansFamily
 import sh.portus.designsystem.compose.theme.PortusThemeTokens
@@ -141,6 +148,7 @@ import sh.portus.ui.compose.common.formatTimestamp
 import sh.portus.ui.compose.common.fullLabel
 import sh.portus.ui.compose.common.hostAccentColor
 import sh.portus.ui.compose.common.rememberThumbnail
+import sh.portus.ui.compose.common.spoken
 import sh.portus.ui.compose.common.toSpanishText
 import sh.portus.ui.compose.common.toTileDensity
 import sh.portus.ui.compose.transfers.OperationStrip
@@ -423,7 +431,11 @@ private fun BrowserTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .weight(1f)
-                    .portusPressable(CircleShape, onClick = { onIntent(BrowserIntent.OpenHostPicker) })
+                    .portusPressable(
+                        CircleShape,
+                        onClick = { onIntent(BrowserIntent.OpenHostPicker) },
+                        onClickLabel = "Cambiar de servidor",
+                    )
                     .padding(horizontal = 4.dp, vertical = 8.dp),
             ) {
                 PortusSignalDot(
@@ -596,6 +608,7 @@ private fun BrowserDirectoryHero(
                     verticalAlignment = Alignment.Bottom,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .semantics(mergeDescendants = true) {}
                         .padding(horizontal = 20.dp, vertical = 2.dp),
                 ) {
                     Text(
@@ -841,7 +854,7 @@ private fun InstrumentControlStrip(
                         )
                         Icon(
                             imageVector = if (sortAsc) PortusIcons.ArrowUp else PortusIcons.ArrowDown,
-                            contentDescription = null,
+                            contentDescription = if (sortAsc) "ascendente" else "descendente",
                             tint = colors.textPrimary,
                             modifier = Modifier.size(12.dp),
                         )
@@ -870,7 +883,11 @@ private fun InstrumentControlStrip(
                     style = mono.micro,
                     color = if (state.showDotfiles) colors.textPrimary else colors.textMuted,
                     modifier = Modifier
-                        .portusPressable(RoundedCornerShape(8.dp), onClick = { onIntent(BrowserIntent.ToggleDotfiles) })
+                        .portusPressable(RoundedCornerShape(8.dp), onClick = { onIntent(BrowserIntent.ToggleDotfiles) }, role = Role.Switch)
+                        .clearAndSetSemantics {
+                            contentDescription = "Archivos ocultos"
+                            toggleableState = ToggleableState(state.showDotfiles)
+                        }
                         .padding(vertical = 8.dp),
                 )
 
@@ -880,6 +897,9 @@ private fun InstrumentControlStrip(
                     color = if (state.gridColumns > 1) colors.accent else colors.textMuted,
                     modifier = Modifier
                         .portusPressable(RoundedCornerShape(8.dp), onClick = { onIntent(BrowserIntent.CycleGridColumns) })
+                        .clearAndSetSemantics {
+                            contentDescription = if (state.gridColumns <= 1) "Vista en lista" else "Vista en ${state.gridColumns} columnas"
+                        }
                         .padding(vertical = 8.dp),
                 )
             }
@@ -889,6 +909,7 @@ private fun InstrumentControlStrip(
                 text = if (state.isUnread) "--" else state.totalCount.toString(),
                 style = dot.counter,
                 color = colors.textPrimary,
+                modifier = if (state.isUnread) Modifier.clearAndSetSemantics {} else Modifier.sayingItems(state.totalCount),
             )
         }
         }
@@ -907,7 +928,7 @@ private fun SubfolderSearchStrip(search: SubfolderSearchUi, count: Int, onStop: 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = Modifier.fillMaxWidth().height(STRIP_HEIGHT).padding(horizontal = 20.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = STRIP_HEIGHT).height(IntrinsicSize.Min).padding(horizontal = 20.dp),
     ) {
         val unreadable = search.unreadableFolders
         Text(
@@ -919,7 +940,8 @@ private fun SubfolderSearchStrip(search: SubfolderSearchUi, count: Int, onStop: 
             },
             style = mono.micro,
             color = if (search.isRunning) colors.textPrimary else colors.textMuted,
-            maxLines = 1,
+            autoSize = growsToFit(mono.micro.fontSize),
+            maxLines = if (isLargeText) 3 else 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
@@ -935,9 +957,12 @@ private fun SubfolderSearchStrip(search: SubfolderSearchUi, count: Int, onStop: 
                     .wrapContentHeight(),
             )
         }
-        Text(text = count.toString(), style = PortusThemeTokens.dot.counter, color = colors.textPrimary)
+        Text(text = count.toString(), style = PortusThemeTokens.dot.counter, color = colors.textPrimary, modifier = Modifier.sayingItems(count))
     }
 }
+
+/** A bare counter says what it counts. */
+private fun Modifier.sayingItems(count: Int): Modifier = semantics { contentDescription = countLabel(count, "elemento", "elementos") }
 
 @Composable
 private fun SelectionControls(state: BrowserState, onIntent: (BrowserIntent) -> Unit) {
@@ -1040,6 +1065,8 @@ private fun InstrumentFileList(state: BrowserState, viewedPath: String?, onInten
                 location = item.subfolder,
                 density = tileDensity,
                 isOpening = item.path == opening,
+                spoken = remember(item, state.showSize, state.showPermissions) { item.spoken(state.showSize, state.showPermissions) },
+                selecting = state.selectionMode,
                 onClick = { onIntent(BrowserIntent.ClickItem(item.path)) },
                 onLongClick = { onIntent(BrowserIntent.LongPressItem(item.path)) },
                 modifier = Modifier.animateItem(),
@@ -1087,6 +1114,8 @@ private fun FileGrid(state: BrowserState, viewedPath: String?, onIntent: (Browse
                 columns = state.gridColumns,
                 isSelected = item.isSelected,
                 isOpening = item.path == opening,
+                spoken = remember(item, state.showSize, state.showPermissions) { item.spoken(state.showSize, state.showPermissions) },
+                selecting = state.selectionMode,
                 onClick = { onIntent(BrowserIntent.ClickItem(item.path)) },
                 onLongClick = { onIntent(BrowserIntent.LongPressItem(item.path)) },
                 thumbnail = thumbnail,
@@ -1138,6 +1167,7 @@ private fun EmptyFolder(state: BrowserState, onIntent: (BrowserIntent) -> Unit) 
                     text = if (state.isUnread) "--" else "00",
                     style = dot.stat,
                     color = colors.border,
+                    modifier = Modifier.clearAndSetSemantics {},
                 )
                 Spacer(Modifier.height(8.dp))
                 PortusMicroLabel(
@@ -1429,12 +1459,20 @@ private fun MetaKvTile(
     val mono = PortusThemeTokens.mono
     Column(
         modifier = modifier
+            .semantics(mergeDescendants = true) {}
             .background(colors.surface, RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         PortusMicroLabel(text = label, color = colors.textDim, tight = true)
         Spacer(Modifier.height(3.dp))
-        Text(value, style = mono.code.copy(fontSize = 12.sp), color = valueColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            value,
+            style = mono.code.copy(fontSize = 12.sp),
+            autoSize = growsToFit(12.sp),
+            color = valueColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         note()
     }
 }
@@ -1529,6 +1567,7 @@ internal fun BookmarksSheetContent(
                             onClick = { onIntent(BrowserIntent.OpenBookmark(bookmark.path)) },
                             pressedScale = 0.98f,
                         )
+                        .then(if (bookmark.isCurrent) Modifier.semantics { stateDescription = "Carpeta abierta" } else Modifier)
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -1768,6 +1807,7 @@ private fun NoSessionEmptyState(
             text = "00",
             style = dot.stat,
             color = colors.border,
+            modifier = Modifier.clearAndSetSemantics {},
         )
         Spacer(Modifier.height(10.dp))
         PortusMicroLabel(text = "ninguna sesión abierta")
