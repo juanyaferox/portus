@@ -66,6 +66,7 @@ import sh.portus.domain.port.outbound.PreferencesRepository
 import sh.portus.domain.port.outbound.RandomAccessSink
 import sh.portus.domain.port.outbound.SftpSession
 import sh.portus.domain.port.outbound.SftpTransferOps
+import sh.portus.domain.port.outbound.SmallFile
 import sh.portus.domain.port.outbound.SmallUpload
 import sh.portus.domain.port.outbound.TransferBackgroundBridge
 import sh.portus.domain.port.outbound.UploadSource
@@ -1317,6 +1318,15 @@ class TransferRemoteFileService(
             }
         }
 
+        /** The contents of those of [files], on the server [hostId], that are as small now as their folder said. */
+        suspend fun readTogether(hostId: HostId, files: List<LocalFolderFile>): Map<RemotePath, ByteArray> {
+            val asked = files.map { SmallFile(RemotePath.of(it.ref), it.sizeBytes.toInt()) }
+            val read = coordinator.withConnectedSession(hostId) { session ->
+                DomainResult.ok(session.transferOps?.readSmallFiles(asked, isCancelled = { control.isInterrupted }).orEmpty())
+            }
+            return (read as? DomainResult.Success)?.value.orEmpty()
+        }
+
         fun fileArrived(file: LocalFolderFile, finalSize: Long) {
             memory.doneFiles[file.relativePath] = finalSize
             synchronized(stateLock) {
@@ -1336,6 +1346,7 @@ class TransferRemoteFileService(
          */
         suspend fun uploadTogether(files: List<LocalFolderFile>, workerLease: PermitLease): List<LocalFolderFile> {
             val temps = ArrayList<RemotePath>()
+            val fromServer = task.origin?.let { readTogether(it.hostId, files) }
             try {
                 val uploads = LinkedHashMap<LocalFolderFile, SmallUpload>()
                 for (file in files) {
@@ -1347,7 +1358,10 @@ class TransferRemoteFileService(
                     if (control.isCancelled || fatalError.get() != null) return files
                     if (parentRes is DomainResult.Success) {
                         val temp = takeTemp(task.hostId, finalPath).also(temps::add)
-                        readWhole(file, finalPath, temp)?.let { uploads[file] = it }
+                        val upload = if (fromServer == null) readWhole(file, finalPath, temp) else {
+                            fromServer[RemotePath.of(file.ref)]?.let { SmallUpload(finalPath, temp, it) }
+                        }
+                        if (upload != null) uploads[file] = upload
                     }
                 }
                 // Two phone names can end up as the same one on the server: those go one after the other.
