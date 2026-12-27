@@ -11,6 +11,8 @@ import sh.portus.domain.model.ChmodReport
 import sh.portus.domain.model.ConcurrentTransfers
 import sh.portus.domain.model.ConflictPolicy
 import sh.portus.domain.model.DeleteReport
+import sh.portus.domain.model.DocumentDraft
+import sh.portus.domain.model.DocumentFolder
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.EditableText
 import sh.portus.domain.model.FolderUpload
@@ -31,6 +33,7 @@ import sh.portus.domain.model.PasteConflict
 import sh.portus.domain.model.PasteReport
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.PreviewWindow
+import sh.portus.domain.model.RemoteDocument
 import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SaveTextResult
@@ -378,6 +381,52 @@ interface EditRemoteTextUseCase {
         opened: EditableText,
         replace: Boolean = false,
     ): DomainResult<SaveTextResult, SftpError>
+}
+
+/** An open file of a server. */
+interface DocumentReader {
+    val sizeBytes: Long
+
+    /** Fills [buffer] with up to [length] bytes from [position]; hands back how many, fewer only at the end of the file. */
+    suspend fun readAt(position: Long, buffer: ByteArray, length: Int): DomainResult<Int, SftpError>
+    fun close()
+}
+
+/**
+ * The saved servers as other apps see them in Android's file picker, next to Drive. Its connections are
+ * its own: they open nothing in Portus and close by themselves when nobody uses them.
+ */
+interface ServeDocumentsUseCase {
+    /** The servers on offer: those connected to at least once, whose identity and password are known to be good. */
+    suspend fun servers(): List<HostProfile>
+
+    /**
+     * What [folder] holds, without making the picker wait for a slow server: past a moment it hands back
+     * what it has, still loading, and [sh.portus.domain.port.outbound.DocumentsListener] tells when there is more.
+     */
+    suspend fun list(folder: RemoteDocument): DocumentFolder
+
+    /** The file or folder at [document], or the one it links to. */
+    suspend fun find(document: RemoteDocument): DomainResult<RemoteNode, SftpError>
+
+    /** Absolute path of the thumbnail of [document], if it has one and the user's data-saving rule allows it. */
+    suspend fun thumbnailOf(document: RemoteDocument): String?
+
+    /** Makes an empty file, or a folder, called [name] in [folder]; under the next free name if it is taken. */
+    suspend fun create(folder: RemoteDocument, name: String, isFolder: Boolean): DomainResult<RemoteDocument, SftpError>
+
+    suspend fun read(document: RemoteDocument): DomainResult<DocumentReader, SftpError>
+
+    /** A phone copy of the file at [document] to write in, with its contents or, without [keepContents], empty. */
+    suspend fun startWriting(document: RemoteDocument, keepContents: Boolean): DomainResult<DocumentDraft, SftpError>
+
+    /** Uploads [draft] over its file, as one more transfer of Portus. */
+    suspend fun save(draft: DocumentDraft): DomainResult<TransferId, SftpError>
+    suspend fun discard(draft: DocumentDraft)
+
+    /** Whether the app lock has to be opened before showing a folder. It stays open while folders are being looked at. */
+    suspend fun isLocked(): Boolean
+    fun unlock()
 }
 
 interface ThumbnailUseCase {

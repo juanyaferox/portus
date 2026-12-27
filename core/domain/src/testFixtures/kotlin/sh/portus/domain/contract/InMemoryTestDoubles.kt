@@ -36,6 +36,7 @@ import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.ResolvedCredentials
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.ThumbnailKind
+import sh.portus.domain.model.onFailure
 import sh.portus.domain.port.outbound.BookmarkRepository
 import sh.portus.domain.port.outbound.ClockPort
 import sh.portus.domain.port.outbound.DispatcherProvider
@@ -47,6 +48,7 @@ import sh.portus.domain.port.outbound.KnownHostRepository
 import sh.portus.domain.port.outbound.LastSessionStore
 import sh.portus.domain.port.outbound.LocalFileGateway
 import sh.portus.domain.port.outbound.LocalSourceGateway
+import sh.portus.domain.port.outbound.OwnFile
 import sh.portus.domain.port.outbound.NetworkMonitor
 import sh.portus.domain.port.outbound.NetworkStatus
 import sh.portus.domain.port.outbound.PreferencesRepository
@@ -1044,6 +1046,22 @@ class FakeLocalSourceGateway : LocalSourceGateway {
         add(ref, name, text.toByteArray())
         return DomainResult.ok(describe(listOf(ref)).single())
     }
+
+    /** [add] with its reference stands for writing in it. */
+    override suspend fun newFile(
+        name: String,
+        writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
+    ): DomainResult<OwnFile, SftpError> {
+        val contents = ByteArrayOutputStream()
+        writer(contents).onFailure { return DomainResult.err(it) }
+        val ref = "own:${files.size}"
+        texts += ref
+        add(ref, name, contents.toByteArray())
+        return DomainResult.ok(OwnFile(ref, "/own/$name"))
+    }
+
+    /** What the file at [ref] holds; null once it is gone. */
+    fun contentsOf(ref: String): ByteArray? = files[ref]?.second
 
     /** A picked folder: [contents] maps each file's path inside it to its bytes; [emptyFolders] adds bare subfolders. */
     fun addFolder(ref: String, name: String, contents: Map<String, ByteArray>, emptyFolders: List<String> = emptyList()) {

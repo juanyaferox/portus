@@ -12,4 +12,7 @@
 
     <!-- «Auto»: whichever the phone is in when the app starts (dark in values-night). -->
     <style name="Theme.Portus.Auto" parent="Theme.Portus.Light" />
+
+    <!-- Nothing of its own to show: only the system's prompt is seen, over the app that asked. -->
+    <style name="Theme.Portus.Unlock" parent="android:Theme.Translucent.NoTitleBar" />
 </resources>

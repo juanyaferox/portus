@@ -4,6 +4,8 @@ import android.app.Application
 import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
@@ -23,6 +25,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ServiceController
+import org.robolectric.annotation.Config
+import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowPowerManager
 import org.robolectric.shadows.ShadowSystemClock
 import sh.portus.domain.model.HostId
@@ -291,6 +295,41 @@ class PortusTransferServiceTest {
 
         bridge.onActiveTransfersChanged(emptyList())
         assertNull(ongoing())
+    }
+
+    /** Another app saves a file on a server: without this Android freezes Portus a few seconds later. */
+    @Test
+    @Config(sdk = [34])
+    fun withTheServiceRefusedAJobKeepsTheAppRunningUntilTheLastTransferEnds() {
+        val refusing = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun startForegroundService(service: Intent): ComponentName? = throw ForegroundServiceStartNotAllowedException("background")
+        }
+        val bridge = AndroidTransferBackgroundBridge(refusing, openApp, failureReason = { "Error" })
+        val scheduler = app.getSystemService(JobScheduler::class.java)
+
+        bridge.onActiveTransfersChanged(listOf(task("a.txt")))
+        val info = scheduler.allPendingJobs.single()
+        assertEquals(ComponentName(app, BackgroundTransferJob::class.java), info.service)
+        assertTrue(info.isExpedited)
+
+        val job = Robolectric.buildService(BackgroundTransferJob::class.java).create().get()
+        val run = Shadow.newInstanceOf(JobParameters::class.java)
+        assertTrue("it goes on after onStartJob", job.onStartJob(run))
+        assertFalse(shadowOf(job).isJobFinished)
+        assertTrue("cut short by Android, it is run again", job.onStopJob(run))
+
+        assertTrue(job.onStartJob(run))
+        bridge.onActiveTransfersChanged(emptyList())
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(shadowOf(job).isJobFinished)
+        assertFalse("a run with nothing left to do ends by itself", job.onStartJob(run))
+    }
+
+    @Test
+    fun withTheServiceRunningNoJobIsNeeded() {
+        bridge.onActiveTransfersChanged(listOf(task("a.txt")))
+        assertEquals(emptyList<Any>(), app.getSystemService(JobScheduler::class.java).allPendingJobs)
     }
 
     @Test

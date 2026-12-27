@@ -1,6 +1,6 @@
 # Portus (`sh.portus`)
 
-Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Compose**, **arquitectura hexagonal estricta (11 módulos)**, **Koin** y explorador en **lista por defecto o cuadrícula de 2–6 columnas (con *pinch-to-zoom*)**.
+Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Compose**, **arquitectura hexagonal estricta (12 módulos)**, **Koin** y explorador en **lista por defecto o cuadrícula de 2–6 columnas (con *pinch-to-zoom*)**.
 
 ## Capturas
 
@@ -120,6 +120,12 @@ Gestor nativo de ficheros SFTP para Android construido con **Kotlin + Jetpack Co
   * Un **texto o enlace** compartido se sube como `.txt`, con el nombre de su asunto o de sus primeras palabras.
   * Puedes salir de Portus con una subida a medias: lo elegido con el selector se sigue pudiendo leer hasta que termina, y también al reintentar.
   * Si el móvil no deja leer algún archivo, un aviso dice cuántos. Portus solo lee lo que le ofrecen otras apps: nadie puede colar en un «Compartir» sus archivos internos.
+* **Tus servidores en el selector de archivos de Android**, a la izquierda, como Drive o OneDrive: una entrada «Portus» por cada servidor al que ya te hayas conectado. Al adjuntar algo desde otra app se elige directamente del servidor, sin descargarlo antes.
+  * Empieza en la carpeta inicial del servidor; «/ (todo el servidor)» lleva al resto. Con miniaturas, según el ajuste de siempre.
+  * También sirve para **guardar**: el archivo entra en la cola de Portus como una subida más, con su notificación. La otra app cree que ha terminado en cuanto se lo da a Portus: si falla, lo dice Portus.
+  * Mirar un servidor desde otra app no lo abre en Portus. Esa conexión se cierra sola a los 2 minutos sin uso.
+  * Con el bloqueo puesto, el selector pide desbloquear antes de enseñar las carpetas; los nombres de los servidores sí se ven.
+  * No sale al elegir una carpeta entera ni en el selector de fotos de Android, que solo admite las del móvil y la nube. Borrar y renombrar se hace en Portus.
 * **Subir carpeta** (en «Más» de la barra «+»): se elige una carpeta del móvil y se sube entera, con sus subcarpetas, aunque estén vacías.
   * Si en el servidor ya hay una con ese nombre, se sube al lado como `carpeta (1)`; nunca se mezcla con la existente.
   * Viaja como **una sola transferencia** (una fila en la cola y una sola notificación): empieza a subir mientras recorre la carpeta del móvil, crea cada subcarpeta al paso y abre cada archivo solo cuando le toca subir. Si se corta o falla algún archivo, reintentar solo envía lo que falta. Si otra persona borra la carpeta en el servidor a medias, la subida se para y dice que ya no existe.
@@ -163,7 +169,8 @@ portus/
 │   ├── prefs-datastore/         # DataStore: preferencias de cuadrícula, tema, visor, transferencias
 │   ├── crypto-keystore/         # Android Keystore AES-256-GCM
 │   ├── local-files/             # Descargas (MediaStore), orígenes SAF, miniaturas y ForegroundService
-│   └── network-android/         # ConnectivityManager → NetworkMonitor (online / medida)
+│   ├── network-android/         # ConnectivityManager → NetworkMonitor (online / medida)
+│   └── documents-provider/      # Los servidores en el selector de archivos de Android
 ├── ui/
 │   ├── designsystem-compose/    # Temas, tipografía, iconos vectoriales y componentes puros
 │   └── compose/                 # Pantallas Compose + shims ViewModel (no ve :core:domain)
@@ -175,12 +182,12 @@ portus/
 ```bash
 # Toda la suite de tests: dominio (motor de transferencias con fallos de red simulados),
 # presentación, TCK SFTP real con SSHD embebido, Room, DataStore, Keystore, orígenes de subida y
-# miniaturas, monitor de red, renderizado de pantallas, grafo Koin y límites hexagonales
+# miniaturas, monitor de red, selector de archivos, renderizado de pantallas, grafo Koin y límites hexagonales
 ./gradlew :core:domain:test :core:presentation:test :adapters:sftp-jsch:test \
   :adapters:database-room:testDebugUnitTest :adapters:prefs-datastore:testDebugUnitTest \
   :adapters:crypto-keystore:testDebugUnitTest :adapters:local-files:testDebugUnitTest \
-  :adapters:network-android:testDebugUnitTest :ui:compose:testDebugUnitTest \
-  :app:testDebugUnitTest
+  :adapters:network-android:testDebugUnitTest :adapters:documents-provider:testDebugUnitTest \
+  :ui:compose:testDebugUnitTest :app:testDebugUnitTest
 
 # GitHub lanza lo mismo, más lint y la compilación release, en cada PR (.github/workflows/tests.yml)
 

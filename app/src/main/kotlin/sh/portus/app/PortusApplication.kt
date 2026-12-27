@@ -10,11 +10,14 @@ import kotlinx.coroutines.launch
 import org.koin.android.ext.android.get
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
+import sh.portus.adapter.documents.PortusDocumentsProvider
 import sh.portus.adapter.local.files.AndroidTransferBackgroundBridge
 import sh.portus.app.di.APP_SCOPE
 import sh.portus.app.di.portusAppModules
 import sh.portus.domain.model.AccentColor
 import sh.portus.domain.port.inbound.ManagePreferencesUseCase
+import sh.portus.domain.port.outbound.DocumentsListener
+import sh.portus.domain.service.ServeDocumentsService
 import sh.portus.domain.service.ServerShortcutsService
 
 class PortusApplication : Application() {
@@ -36,7 +39,11 @@ class PortusApplication : Application() {
         val preferences: ManagePreferencesUseCase = get()
         val launcherIcons: LauncherIconSwitcher = get()
         val shortcuts: ServerShortcutsService = get()
+        val documents: ServeDocumentsService = get()
+        val documentsListener: DocumentsListener = get()
+        PortusDocumentsProvider.serve(get())
         appScope.launch { shortcuts.keepUpToDate() }
+        appScope.launch { documents.keepUpToDate() }
         appScope.launch {
             preferences.observePreferences()
                 .map { it.accentColor }
@@ -56,7 +63,12 @@ class PortusApplication : Application() {
                     bridge.setAppInForeground(startedActivities > 0)
                     if (startedActivities == 0 && !activity.isChangingConfigurations) {
                         val accent = chosenAccent ?: return
-                        appScope.launch { if (launcherIcons.show(accent)) shortcuts.publishAgain() }
+                        appScope.launch {
+                            if (launcherIcons.show(accent)) {
+                                shortcuts.publishAgain()
+                                documentsListener.serversChanged()
+                            }
+                        }
                     }
                 }
 

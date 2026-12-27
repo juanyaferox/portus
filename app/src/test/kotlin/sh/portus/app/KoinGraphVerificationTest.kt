@@ -1,6 +1,7 @@
 package sh.portus.app
 
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -37,10 +38,12 @@ import sh.portus.domain.port.inbound.ManagePreferencesUseCase
 import sh.portus.domain.port.inbound.ManageSessionsUseCase
 import sh.portus.domain.port.inbound.MutateRemoteNodeUseCase
 import sh.portus.domain.port.inbound.PreviewRemoteFileUseCase
+import sh.portus.domain.port.inbound.ServeDocumentsUseCase
 import sh.portus.domain.port.inbound.ThumbnailUseCase
 import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
 import sh.portus.domain.port.outbound.LocalSourceGateway
 import sh.portus.domain.port.outbound.NetworkMonitor
+import sh.portus.domain.service.ThumbnailService
 import sh.portus.ui.compose.viewmodel.BrowserViewModel
 import sh.portus.ui.compose.viewmodel.HostsViewModel
 import sh.portus.ui.compose.viewmodel.LockViewModel
@@ -72,6 +75,11 @@ class KoinGraphVerificationTest {
                 Intent::class,
                 // koinViewModel makes it from the activity it is called in.
                 SavedStateHandle::class,
+                // The servers in the picker have one of their own, made with their own connections.
+                ThumbnailService::class,
+                // And are given the icon and the way to unlock the app by hand.
+                Function0::class,
+                PendingIntent::class,
             ),
         )
     }
@@ -121,6 +129,7 @@ class KoinGraphVerificationTest {
         assertNotNull(koin.get<PreviewRemoteFileUseCase>())
         assertNotNull(koin.get<EditRemoteTextUseCase>())
         assertNotNull(koin.get<ThumbnailUseCase>())
+        assertNotNull(koin.get<ServeDocumentsUseCase>())
         assertNotNull(koin.get<NetworkMonitor>())
         assertNotNull(koin.get<LocalSourceGateway>())
         assertNotNull(koin.get<HostsViewModel>())

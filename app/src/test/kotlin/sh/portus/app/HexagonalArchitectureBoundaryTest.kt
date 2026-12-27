@@ -68,6 +68,7 @@ class HexagonalArchitectureBoundaryTest {
             ":app", ":core:domain", ":core:presentation",
             ":adapters:sftp-jsch", ":adapters:database-room", ":adapters:prefs-datastore",
             ":adapters:crypto-keystore", ":adapters:local-files", ":adapters:network-android",
+            ":adapters:documents-provider",
             ":ui:designsystem-compose", ":ui:compose",
         )
         assertTrue("Unknown module(s) not covered by architecture rules: ${included - known}", known.containsAll(included))
@@ -82,6 +83,7 @@ class HexagonalArchitectureBoundaryTest {
             "adapters/crypto-keystore/build.gradle.kts",
             "adapters/local-files/build.gradle.kts",
             "adapters/network-android/build.gradle.kts",
+            "adapters/documents-provider/build.gradle.kts",
         )
         adapters.forEach { scriptPath ->
             val content = readBuildScript(scriptPath)

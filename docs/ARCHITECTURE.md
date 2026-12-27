@@ -8,7 +8,7 @@ Para lograrlo, el núcleo de la aplicación (**`:domain`** + **`:presentation`**
 
 ---
 
-## Mapa de módulos (11 módulos + `build-logic`)
+## Mapa de módulos (12 módulos + `build-logic`)
 
 ```mermaid
 flowchart TD
@@ -17,6 +17,7 @@ flowchart TD
     subgraph DRIVING ["Driving Adapters (Entrada / UI)"]
         UI[":ui-compose<br/>(Pantallas Compose + shims ViewModel)"]
         DS[":designsystem-compose<br/>(Tokens · Temas · SVG · Componentes puros)"]
+        DOCS[":adapter-documents-provider<br/>(Los servidores en el selector de archivos de Android)"]
     end
 
     subgraph HEXAGON ["Núcleo Puro (100% Kotlin JVM — 0 Android · 0 DI)"]
@@ -36,6 +37,7 @@ flowchart TD
     UI --> PRES
     UI --> DS
     PRES --> DOM
+    DOCS --> DOM
 
     SFTP --> DOM
     DB --> DOM
@@ -54,6 +56,7 @@ flowchart TD
     APP --> CRYPTO
     APP --> FILES
     APP --> NET
+    APP --> DOCS
 ```
 
 ---
@@ -70,6 +73,7 @@ flowchart TD
 | **Cambiar cifrado en reposo** | Reemplazas `:adapter-crypto-keystore` + 1 línea en `:app` | Todos los demás |
 | **Cambiar el servicio en segundo plano** (ForegroundService → WorkManager u otro) | `PortusTransferService` en `:adapter-local-files` (puerto `TransferBackgroundBridge`) | `:domain` (la cola y los reintentos no cambian), `:presentation`, `:ui-*` |
 | **Cambiar la detección de red** | Reemplazas `:adapter-network-android` (puerto `NetworkMonitor`) | Todos los demás |
+| **Cambiar cómo ven los servidores las demás apps** | Reemplazas `:adapter-documents-provider` (usa `ServeDocumentsUseCase`, implementa `DocumentsListener`) | Todos los demás |
 | **Cambiar el método de desbloqueo** (biometría → otro) | `BiometricDeviceAuthenticator` en `:app` (interfaz `DeviceAuthenticator` de `:ui-compose`) | `:domain`, `:presentation` (`LockStore`), adaptadores |
 
 ---
@@ -116,10 +120,11 @@ Cada tecnología externa vive en su propio módulo implementando **solo sus puer
   * Lo que se escribe en un `PortusTextField` no pasa al estado que Android guarda de la app al pararla: contraseñas y claves solo salen de la memoria hacia el `SecretVault`.
 * `:adapter-local-files` → `LocalFileGateway`, `LocalSourceGateway` (SAF / compartir), `ThumbnailStore`, `TransferBackgroundBridge`
   * `LocalSourceGateway.describeFolder` recorre a lo ancho una carpeta elegida con `OpenDocumentTree` y devuelve sus subcarpetas y archivos con su ruta relativa. Pide las columnas con la forma `Bundle` de `query` y las lee por nombre: hay proveedores que ignoran la proyección.
-  * Solo se abre contenido `content://` de otras apps (`Uri.isContentOfAnotherApp`): se comprueba al recibir un «Compartir» y otra vez en el gateway. Un `file://` o un proveedor propio se abriría con los permisos de Portus.
+  * Solo se abre contenido `content://` de otras apps (`Uri.isContentOfAnotherApp`): se comprueba al recibir un «Compartir» y otra vez en el gateway. Un `file://` o un proveedor propio se abriría con los permisos de Portus. La única excepción es elegir, en el selector y al subir, un archivo de los servidores de Portus (`serversAuthority`): el usuario lo ha escogido, y copiarlo así de un servidor a otro es legítimo.
   * `keepAccess` persiste el permiso de lo elegido en el selector al encolarlo y `releaseAccess` lo suelta cuando ninguna subida lo necesita (al terminar o al quitar su fila). El sistema guarda 512 por app (128 antes de Android 11) y tira los más antiguos sin avisar, así que nunca se piden más. Lo que llega por «Compartir» no se puede persistir: se abre al encolar, hasta 256 archivos a la vez; el resto se abre cuando le toca.
   * `saveText` guarda un texto compartido en la caché y devuelve un identificador, nunca una ruta.
 * `:adapter-network-android` → `NetworkMonitor`
+* `:adapter-documents-provider` → `DocumentsListener`; de entrada, como la UI: el sistema lo llama a él y él a `ServeDocumentsUseCase` (ver «Los servidores en el selector de archivos»)
 
 Ningún adaptador conoce a otro adaptador. Gradle impide los imports cruzados en tiempo de compilación.
 
@@ -201,7 +206,7 @@ Con ellos el motor de transferencias se prueba sin Android ni red real.
 | Carpetas (`isArchive`) | Una carpeta pedida se descarga como `carpeta.zip`. `FolderArchiveScanner` la recorre con los listados (sin `stat` por archivo) en estado `Preparing(archivos, bytes)`. `ZipArchiveWriter` escribe el ZIP con escrituras posicionales: parchea cada cabecera local al terminar la entrada (sin *data descriptors*), guarda sin comprimir los formatos ya comprimidos y usa ZIP64 solo donde hace falta. Un reintento rebobina a la entrada en curso; si deja bytes tras el nuevo final, ceros delante del directorio central los tapan. Los archivos de hasta 128 KB se leen por adelantado en tandas de 64 o 1 MB (`readSmallFiles`), y los que falten en una tanda se bajan solos, que es donde se sabe por qué. Los elementos ilegibles se omiten y se cuentan en `SavedLocally.skippedEntries`. |
 | Subidas | Escritura en `.nombre.portus-part`, reanudación desde `stat` − 256 KB, fecha del original (`FSETSTAT`) y permisos del archivo que reemplaza puestos en el temporal, publicación con `posix-rename` (o borrar + renombrar, solo si el servidor contestó que no), nombres únicos `nombre (1).ext` y limpieza del temporal al cancelar. |
 | `SessionCoordinator` | Reconexión *single-flight* por servidor. `withConnectedSession` nunca reconecta (para miniaturas y limpieza). Un `disconnect` explícito cancela las transferencias de ese servidor. Si el servidor se edita o se borra mientras su enlace se está abriendo, ese enlace se cierra y se conecta con lo guardado ahora (o con nada, si ya no existe): nunca queda viva una sesión con la máquina antigua. Una sesión abierta que no se puede reconectar (o la que se recupera al entrar, si el servidor se había usado antes) queda `Lost`, no `Failed`, y `connectionLosses` lo anuncia una vez por corte. Es el único que escribe la *última sesión* (`LastSessionStore`): conectar la deja `OPEN` y la hace de ese servidor; `disconnect` (siempre a mano: tarjeta, pestaña, borrar el servidor o guardarlo con otra dirección o, si está conectado, con otro usuario o credenciales) la deja `CLOSED_BY_USER`, y quedar `Lost` la deja `DROPPED`, ambos solo si es la de ese servidor. `sessionToResume` dice qué servidor recupera la app al entrar (al abrirse y cada vez que vuelve): el de la última sesión si está `OPEN` o `DROPPED`, existe y no está ya conectado. `checkSessions` busca sesiones muertas: al volver la app con una petición de 10 s como máximo (en un *scope* aparte, porque JSch puede bloquear el hilo más de un minuto con el enlace muerto) y cada 15 s en pantalla mirando solo `isAlive`. |
-| `TransferBackgroundBridge` | `PortusTransferService` (`:adapter-local-files`) mantiene vivo el proceso con notificación de progreso, velocidad y estado de espera/reintento. El servicio se para solo; el puente nunca llama a `stopService`. Desde Android 15 un servicio `dataSync` tiene 6 h al día en segundo plano: en `onTimeout` se pausa todo, se para el servicio y se avisa. Las tareas de transferencia iniciadas por el usuario (`JobScheduler`, API 34) no tienen ese tope fijo. |
+| `TransferBackgroundBridge` | `PortusTransferService` (`:adapter-local-files`) mantiene vivo el proceso con notificación de progreso, velocidad y estado de espera/reintento. El servicio se para solo; el puente nunca llama a `stopService`. Desde Android 15 un servicio `dataSync` tiene 6 h al día en segundo plano: en `onTimeout` se pausa todo, se para el servicio y se avisa. Las tareas de transferencia iniciadas por el usuario (`JobScheduler`, API 34) no tienen ese tope fijo. Si Android no deja arrancar el servicio (12 o posterior, con la app en segundo plano: lo que guarda otra app), `BackgroundTransferJob` retiene el proceso hasta que acaba la última transferencia. |
 
 Los estados (`Queued`, `Preparing`, `Running`, `Retrying`, `Paused`, `Completed`, `Failed`, `Cancelled`) se proyectan en `TransfersStore`. La UI solo pinta textos ya calculados: «38 MB/s», «~18 s», «reintento 2/8».
 
@@ -223,6 +228,18 @@ Los estados (`Queued`, `Preparing`, `Running`, `Retrying`, `Paused`, `Completed`
   * Ignora la salida a otra actividad solo si la propia app llegó a abrirla (selector de archivos, abrir con, compartir). Al volver al frente deja de contar: la siguiente salida bloquea como siempre.
   * `PortusSheet`, `PortusDialog` y `PortusMenu` son ventanas propias y taparían la pantalla de bloqueo: mientras dura, `LocalPortusWindowsHidden` las retira y vuelven con lo escrito al desbloquear. Lo que queda detrás no es accesible con TalkBack ni con un teclado, y tampoco lo que tapa el visor, que es otra capa de la misma ventana (`behind`, en `PortusAppRoot`).
   * Solo se abre sin preguntar si el teléfono no tiene bloqueo de pantalla ni nada registrado; un fallo pasajero del sensor no cuenta (`BiometricDeviceAuthenticator`, en `:app`).
+
+## Los servidores en el selector de archivos
+
+`PortusDocumentsProvider` traduce las llamadas del selector del sistema a `ServeDocumentsService` (`:domain`), que decide todo lo demás:
+
+* **Conexiones aparte:** tiene su propio `SessionCoordinator`, sin *última sesión* (`NoLastSessionStore`). Mirar un servidor desde otra app no lo abre en Portus ni cambia el que se recupera al entrar. Cada conexión se cierra a los 2 minutos de su último uso.
+* **Nunca hace esperar:** el selector cierra la app que tarda 20 s. Una carpeta responde en 1 s con lo que tenga y `EXTRA_LOADING`; cuando llega el resto, `DocumentsListener.folderChanged` hace que se vuelva a pedir. Un fallo va en `EXTRA_ERROR`, con la frase de `ErrorWording.kt`.
+* **Identificadores:** `servidor:/ruta`, o `servidor:` para la carpeta inicial, que no se sabe hasta conectar. Otra app puede guardarlos y volver con ellos después.
+* **Leer:** `RemoteFileReader` pide bloques por delante de quien lee y admite saltos, así que un vídeo o un PDF se abren sin bajarlos enteros. Llega a la otra app por `openProxyFileDescriptor`, con un hilo por archivo abierto.
+* **Escribir:** lo que escribe la otra app va a un archivo propio y, al cerrarlo, a la cola de transferencias, que reemplaza el del servidor de una vez. Guardar otra vez antes de que termine cancela la subida anterior. La cola vive en memoria: si Android mata la app, lo pendiente se pierde.
+* **Bloqueo:** las carpetas y crear archivos lanzan `AuthenticationRequiredException`, con la que el selector ofrece abrir `UnlockDocumentsActivity` (`:app`). Abrir un documento no lo pide: el usuario ya se lo dio a esa app, que puede necesitarlo más tarde.
+* Solo el sistema puede llamar al proveedor (`MANAGE_DOCUMENTS`); las demás apps reciben permiso para el archivo elegido y nada más.
 
 ---
 
@@ -249,7 +266,8 @@ portus/
 │   ├── prefs-datastore/         # :adapters:prefs-datastore (DataStore: UserPreferences)
 │   ├── crypto-keystore/         # :adapters:crypto-keystore (Android Keystore AES-GCM)
 │   ├── local-files/             # :adapters:local-files (MediaStore, SAF, miniaturas, servicio)
-│   └── network-android/         # :adapters:network-android (NetworkMonitor)
+│   ├── network-android/         # :adapters:network-android (NetworkMonitor)
+│   └── documents-provider/      # :adapters:documents-provider (los servidores en el selector de Android)
 ├── ui/                          # Driving Adapters (stack visual reemplazable)
 │   ├── designsystem-compose/    # :ui:designsystem-compose (Tokens, Doto + Instrument Sans + JB Mono, SVG)
 │   └── compose/                 # :ui:compose (Pantallas + shims ViewModel · NO ve :core:domain)

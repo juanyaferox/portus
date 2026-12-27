@@ -50,6 +50,7 @@ dependencies {
     implementation(project(":adapters:crypto-keystore"))
     implementation(project(":adapters:local-files"))
     implementation(project(":adapters:network-android"))
+    implementation(project(":adapters:documents-provider"))
     implementation(project(":ui:designsystem-compose"))
     implementation(project(":ui:compose"))
 
