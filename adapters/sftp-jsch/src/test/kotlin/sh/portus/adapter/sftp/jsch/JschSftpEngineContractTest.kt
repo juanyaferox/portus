@@ -6,13 +6,19 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import org.apache.sshd.common.file.virtualfs.VirtualFileSystemFactory
+import org.apache.sshd.common.util.buffer.Buffer
+import org.apache.sshd.core.CoreModuleProperties
 import org.apache.sshd.server.SshServer
+import org.apache.sshd.server.auth.UserAuthNoneFactory
 import org.apache.sshd.server.keyprovider.SimpleGeneratorHostKeyProvider
+import org.apache.sshd.sftp.server.SftpFileSystemAccessor
 import org.apache.sshd.sftp.server.SftpSubsystemFactory
+import org.apache.sshd.sftp.server.SftpSubsystemProxy
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.io.TempDir
 import sh.portus.domain.contract.ByteArrayUploadSource
 import sh.portus.domain.contract.SftpEngineContractSuite
@@ -22,6 +28,7 @@ import sh.portus.domain.model.ConnectionTarget
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostId
+import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.ResolvedCredentials
 import sh.portus.domain.model.SftpError
@@ -39,10 +46,12 @@ import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
+/** Aborted from another thread: `runTest` alone waits for ever on a blocked thread. */
+@Timeout(value = 90, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class JschSftpEngineContractTest {
 
     @Test
-    fun `JschSftpEngine satisfies full SftpEngineContractSuite against real embedded SSHD SFTP server`(
+    fun `transfers, dotfiles and recursive delete work against the embedded SSHD SFTP server`(
         @TempDir tempDir: Path,
     ) = runTest {
         val sftpRoot = Files.createDirectory(tempDir.resolve("sftp-root"))
@@ -67,15 +76,7 @@ class JschSftpEngineContractTest {
                 address = HostAddress("127.0.0.1", sshd.port),
                 username = "ferox",
             )
-            SftpEngineContractSuite.verifyAll(
-                engine = engine,
-                target = target,
-                validCredentials = ResolvedCredentials.Password("vpn-secret-2026"),
-                invalidCredentials = ResolvedCredentials.Password("wrong-pass"),
-                writableRoot = RemotePath.ROOT,
-            )
-
-            // Additional real-protocol edge cases: dotfiles, nested recursive delete, file copy & Phase 3 transferOps
+            // Real-protocol edge cases: dotfiles, nested recursive delete, file copy & Phase 3 transferOps
             val session = (engine.connect(
                 target = target,
                 credentials = ResolvedCredentials.Password("vpn-secret-2026"),
@@ -220,6 +221,7 @@ class JschSftpEngineContractTest {
 
                 // Phase 3: upload / range-read / resume capabilities (shared TCK for any future engine)
                 SftpTransferOpsContractSuite.verifyAll(session, RemotePath.ROOT)
+                SftpTransferOpsContractSuite.verifySmallFiles(session, RemotePath.ROOT)
 
                 // Resume a 16 MB parallel download fetching only the missing gaps
                 val resumeFile = tempDir.resolve("resumed-16mb.bin").toFile()
@@ -310,18 +312,139 @@ class JschSftpEngineContractTest {
     }
 
     @Test
+    fun `JschSftpEngine satisfies full SftpEngineContractSuite against real embedded SSHD SFTP server`(
+        @TempDir tempDir: Path,
+    ) = runTest {
+        val sshd = server(tempDir, sftpRoot = Files.createDirectory(tempDir.resolve("sftp-root")))
+        sshd.start()
+        try {
+            SftpEngineContractSuite.verifyAll(
+                engine = JschSftpEngine(),
+                target = ConnectionTarget(HostId("contract"), HostAddress("127.0.0.1", sshd.port), "demo"),
+                validCredentials = ResolvedCredentials.Password("pw"),
+                invalidCredentials = ResolvedCredentials.Password("wrong-pass"),
+                writableRoot = RemotePath.ROOT,
+            )
+        } finally {
+            sshd.stop(true)
+        }
+    }
+
+    @Test
+    fun `a listing gives each path once and none outside the folder, whatever names the server sends`(
+        @TempDir tempDir: Path,
+    ) = runTest {
+        val sftpRoot = Files.createDirectory(tempDir.resolve("sftp-root"))
+        Files.write(sftpRoot.resolve("outside.txt"), byteArrayOf(1))
+        for (name in listOf("twins/latin-1", "twins/latin-2", "twins/b", "trap/escape")) {
+            Files.createDirectories(sftpRoot.resolve(name).parent)
+            Files.write(sftpRoot.resolve(name), byteArrayOf(1))
+        }
+        // «a» and a lone byte: two names that are no UTF-8 and read the same once decoded.
+        val sentNames = mapOf(
+            "latin-1" to byteArrayOf(0x61, 0xFE.toByte()),
+            "latin-2" to byteArrayOf(0x61, 0xFF.toByte()),
+            "escape" to "../outside.txt".toByteArray(),
+        )
+        val accessor = object : SftpFileSystemAccessor {
+            override fun putRemoteFileName(
+                subsystem: SftpSubsystemProxy,
+                path: Path,
+                buf: Buffer,
+                name: String,
+                shortName: Boolean,
+            ) = buf.putBytes(sentNames[name] ?: name.toByteArray())
+        }
+        val sshd = server(tempDir, sftpRoot, SftpSubsystemFactory.Builder().withFileSystemAccessor(accessor).build())
+        sshd.start()
+        try {
+            val session = (JschSftpEngine().connect(
+                target = ConnectionTarget(HostId("names"), HostAddress("127.0.0.1", sshd.port), "demo"),
+                credentials = ResolvedCredentials.Password("pw"),
+                hostKeyVerifier = HostKeyVerifier { _, _, _ -> HostKeyVerificationResult.Trusted },
+            ) as DomainResult.Success).value
+            try {
+                val twins = (session.listDirectory(RemotePath.of("/twins")) as DomainResult.Success).value
+                assertEquals(listOf("/twins/a\uFFFD", "/twins/b"), twins.map { it.path.value }.sorted())
+
+                val trap = RemotePath.of("/trap")
+                assertEquals(DomainResult.ok(emptyList<RemoteNode>()), session.listDirectory(trap))
+                assertTrue(session.delete(trap, recursive = true) is DomainResult.Failure, "the folder is not empty")
+                assertTrue(Files.exists(sftpRoot.resolve("outside.txt")), "deleting a folder reached a file next to it")
+            } finally {
+                session.close()
+            }
+        } finally {
+            sshd.stop(true)
+        }
+    }
+
+    @Test
+    fun `A server that knows its users by the network lets them in without a password`(@TempDir tempDir: Path) = runTest {
+        val sftpRoot = Files.createDirectory(tempDir.resolve("sftp-root"))
+        val photo = ByteArray(4 * 1024 * 1024) { (it % 251).toByte() }
+        Files.write(sftpRoot.resolve("photo.raw"), photo)
+        val sshd = SshServer.setUpDefaultServer().apply {
+            host = "127.0.0.1"
+            port = 0
+            keyPairProvider = SimpleGeneratorHostKeyProvider(tempDir.resolve("hostkey.ser"))
+            userAuthFactories = listOf(UserAuthNoneFactory.INSTANCE)
+            subsystemFactories = listOf(SftpSubsystemFactory.Builder().build())
+            fileSystemFactory = VirtualFileSystemFactory(sftpRoot)
+        }
+        sshd.start()
+        try {
+            val connected = JschSftpEngine().connect(
+                target = ConnectionTarget(HostId("tailnet"), HostAddress("127.0.0.1", sshd.port), "ferox"),
+                credentials = ResolvedCredentials.None,
+                hostKeyVerifier = HostKeyVerifier { _, _, _ -> HostKeyVerificationResult.Trusted },
+            )
+            assertTrue(connected is DomainResult.Success, "got $connected")
+            val session = (connected as DomainResult.Success).value
+            try {
+                // The transfer links log in on their own, the same way.
+                val out = ByteArrayOutputStream()
+                assertEquals(
+                    DomainResult.ok(photo.size.toLong()),
+                    session.transferOps!!.downloadTo(RemotePath.of("/photo.raw"), out),
+                )
+                assertArrayEquals(photo, out.toByteArray())
+            } finally {
+                session.close()
+            }
+        } finally {
+            sshd.stop(true)
+        }
+    }
+
+    @Test
     fun `JschSftpEngine maps closed local port to SftpError Unreachable`() = runTest {
         val engine = JschSftpEngine()
         val res = engine.connect(
             target = ConnectionTarget(
                 hostId = HostId("unreachable"),
                 address = HostAddress("127.0.0.1", 1),
-                username = "ferox",
+                username = "demo",
                 connectTimeoutMillis = 2000L,
             ),
             credentials = ResolvedCredentials.Password("pw"),
             hostKeyVerifier = HostKeyVerifier { _, _, _ -> HostKeyVerificationResult.Trusted },
         )
         assertTrue(res is DomainResult.Failure && res.error is SftpError.Unreachable)
+    }
+
+    private fun server(
+        tempDir: Path,
+        sftpRoot: Path,
+        sftp: SftpSubsystemFactory = SftpSubsystemFactory.Builder().build(),
+    ): SshServer = SshServer.setUpDefaultServer().apply {
+        host = "127.0.0.1"
+        port = 0
+        keyPairProvider = SimpleGeneratorHostKeyProvider(tempDir.resolve("hostkey.ser"))
+        setPasswordAuthenticator { _, password, _ -> password == "pw" }
+        subsystemFactories = listOf(sftp)
+        fileSystemFactory = VirtualFileSystemFactory(sftpRoot)
+        // As OpenSSH does: without it every small reply waits some 40 ms for an ACK.
+        CoreModuleProperties.TCP_NODELAY.set(this, true)
     }
 }

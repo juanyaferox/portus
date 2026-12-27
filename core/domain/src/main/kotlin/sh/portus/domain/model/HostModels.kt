@@ -32,6 +32,9 @@ sealed interface AuthMethod {
         val privateKeySecretId: String,
         val passphraseSecretId: String? = null,
     ) : AuthMethod
+
+    /** The network already tells the server who the user is (Tailscale SSH): SSH's «none» method. */
+    data object None : AuthMethod
 }
 
 sealed interface ResolvedCredentials {
@@ -41,6 +44,8 @@ sealed interface ResolvedCredentials {
         val privateKeyPem: String,
         val passphrase: String? = null,
     ) : ResolvedCredentials
+
+    data object None : ResolvedCredentials
 }
 
 data class HostKeyFingerprint(
@@ -76,11 +81,20 @@ data class HostProfile(
     val initialPath: RemotePath? = null,
     val accentColorKey: String = "emerald",
     val lastConnectedAtEpochMillis: Long? = null,
+    /**
+     * Copies within this server are made by the server itself (`cp` over SSH) instead of passing
+     * through the phone. Off by default; only turned on once the server has shown it allows `cp`.
+     */
+    val copyOnServer: Boolean = false,
 ) {
     init {
         require(name.isNotBlank()) { "Host name must not be blank" }
         require(username.isNotBlank()) { "Username must not be blank" }
     }
+
+    /** Whether connecting with [other] reaches the same machine as the same user, with the same secrets. */
+    fun logsInLike(other: HostProfile): Boolean =
+        address == other.address && username == other.username && authMethod == other.authMethod
 }
 
 data class HostWithBookmarks(

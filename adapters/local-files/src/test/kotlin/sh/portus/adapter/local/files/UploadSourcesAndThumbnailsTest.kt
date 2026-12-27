@@ -3,11 +3,11 @@ package sh.portus.adapter.local.files
 import android.app.NotificationManager
 import android.app.Notification
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
-import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
@@ -23,6 +23,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.GraphicsMode
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FolderFiles
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SftpError
@@ -34,6 +35,7 @@ import sh.portus.domain.model.TransferState
 import sh.portus.domain.model.TransferTask
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 
 @RunWith(RobolectricTestRunner::class)
@@ -42,21 +44,10 @@ class UploadSourcesAndThumbnailsTest {
     private val context: Context get() = ApplicationProvider.getApplicationContext()
 
     @Test
-    fun fileSourcesAreDescribedAndReadPositionallyForResumableUploads() = runTest {
+    fun seekableSourcesAreReadPositionallyForResumableUploads() {
         val payload = ByteArray(300_000) { (it % 251).toByte() }
-        val file = File(context.cacheDir, "upload-src.bin").apply { writeBytes(payload) }
-        val gateway = AndroidLocalSourceGateway(context)
-        val ref = Uri.fromFile(file).toString()
-
-        val described = gateway.describe(listOf(ref, Uri.fromFile(File(context.cacheDir, "missing.bin")).toString()))
-        assertEquals(1, described.size)
-        assertEquals("upload-src.bin", described.single().displayName)
-        assertEquals(payload.size.toLong(), described.single().sizeBytes)
-
-        val opened = gateway.open(ref)
-        assertTrue(opened is DomainResult.Success)
-        val source = (opened as DomainResult.Success).value
-        assertEquals(payload.size.toLong(), source.sizeBytes)
+        val channel = FileInputStream(File(context.cacheDir, "upload-src.bin").apply { writeBytes(payload) }).channel
+        val source = ChannelUploadSource(channel, payload.size.toLong(), closeable = channel)
         assertTrue(source.isSeekable)
 
         // Read the tail first, then the head: positional reads are order independent (resume support).
@@ -301,7 +292,7 @@ class UploadSourcesAndThumbnailsTest {
         )
         assertEquals(R.drawable.ic_portus_notif_retry, waiting.smallIcon.resId)
 
-        val bridge = AndroidTransferBackgroundBridge(context, failureReason = { "" })
+        val bridge = AndroidTransferBackgroundBridge(context, openApp = Intent(), failureReason = { "" })
         val task = TransferTask(
             id = TransferId("up-1"),
             hostId = HostId("h1"),
@@ -327,7 +318,7 @@ class UploadSourcesAndThumbnailsTest {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancelAll()
         val raw = "java.io.IOException: write failed: ENOSPC (No space left on device)"
-        val bridge = AndroidTransferBackgroundBridge(context, failureReason = { "No queda espacio en el móvil." })
+        val bridge = AndroidTransferBackgroundBridge(context, openApp = Intent(), failureReason = { "No queda espacio en el móvil." })
         val task = TransferTask(
             id = TransferId("down-1"),
             hostId = HostId("h1"),
@@ -344,5 +335,48 @@ class UploadSourcesAndThumbnailsTest {
         val shown = shadowOf(nm).allNotifications.single()
         assertEquals("No se pudo descargar video.mp4", shown.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
         assertEquals("No queda espacio en el móvil.", shown.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+    }
+
+    @Test
+    fun aFolderUploadPublishesOneProgressAndOneCompletionNotification() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancelAll()
+        val bridge = AndroidTransferBackgroundBridge(context, openApp = Intent(), failureReason = { "Error" })
+        bridge.setAppInForeground(false)
+
+        val walking = TransferTask(
+            id = TransferId("up-dir"),
+            hostId = HostId("h1"),
+            hostName = "nas",
+            remotePath = RemotePath.of("/srv/fotos"),
+            fileName = "fotos",
+            purpose = TransferPurpose.UPLOAD,
+            state = TransferState.Running(bytesTransferred = 512L * 1024, totalBytes = 1024L * 1024, bytesPerSecond = 0L),
+            createdAtEpochMillis = 1L,
+            folderFiles = FolderFiles(found = 3, done = 1, failed = 0, listed = false),
+        )
+        bridge.onActiveTransfersChanged(listOf(walking))
+        val walkingSummary = PortusTransferService.currentSummary.get()
+        assertEquals("Subiendo fotos/", walkingSummary.title)
+        assertTrue(walkingSummary.indeterminate)
+        assertTrue(walkingSummary.content, walkingSummary.content.contains("1 de 3+ archivos"))
+
+        val listed = walking.copy(folderFiles = FolderFiles(found = 3, done = 2, failed = 0, listed = true))
+        bridge.onActiveTransfersChanged(listOf(listed))
+        val listedSummary = PortusTransferService.currentSummary.get()
+        assertFalse(listedSummary.indeterminate)
+        assertEquals(50, listedSummary.progressPercent)
+        assertTrue(listedSummary.content, listedSummary.content.contains("2 de 3 archivos"))
+
+        bridge.onActiveTransfersChanged(emptyList())
+        val completed = listed.copy(
+            state = TransferState.Completed(TransferOutcome.Uploaded(RemotePath.of("/srv/fotos"), 1024L * 1024)),
+            folderFiles = FolderFiles(found = 3, done = 3, failed = 0, listed = true),
+        )
+        bridge.onUploadCompleted(completed, RemotePath.of("/srv/fotos"))
+        val doneNotif = shadowOf(nm).allNotifications.single()
+        assertEquals("Carpeta subida", doneNotif.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("fotos/ (3 archivos) → nas:/srv", doneNotif.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
     }
 }

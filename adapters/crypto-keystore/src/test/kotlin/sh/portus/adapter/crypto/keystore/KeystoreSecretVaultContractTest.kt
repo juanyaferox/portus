@@ -26,7 +26,7 @@ class KeystoreSecretVaultContractTest {
             }
         }
 
-        val vault = KeystoreSecretVault(blobStore, AesGcmCipher { key })
+        val vault = KeystoreSecretVault(blobStore, AesGcmCipher({ key }, { error("a working key is never replaced") }))
         SecretVaultContractSuite.verifyAll(vault)
 
         // Verify stored blob is actually encrypted and not plaintext

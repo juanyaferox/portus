@@ -5,13 +5,16 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flow
 import sh.portus.domain.model.Bookmark
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.HostProfile
 import sh.portus.domain.model.HostWithBookmarks
 import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.LastSession
 import sh.portus.domain.model.LocalFileRef
+import sh.portus.domain.model.LocalFolderEntry
 import sh.portus.domain.model.LocalSourceInfo
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.FailureReason
@@ -42,13 +45,29 @@ interface KnownHostRepository {
     suspend fun revoke(host: String, port: Int)
 }
 
+/** Keeps the [LastSession] between launches, absent until a first connection, and the last folder open on each server. */
+interface LastSessionStore {
+    fun observe(): Flow<LastSession?>
+
+    /** Replaces the record with what [transform] makes of it, in one step. */
+    suspend fun update(transform: (LastSession?) -> LastSession?)
+
+    suspend fun lastPathOf(hostId: HostId): RemotePath?
+
+    suspend fun recordPath(hostId: HostId, path: RemotePath)
+
+    /** Forgets the folders of every server that is not in [saved]. */
+    suspend fun keepPathsOf(saved: Set<HostId>)
+}
+
 interface PreferencesRepository {
     fun observePreferences(): Flow<UserPreferences>
     suspend fun update(transform: (UserPreferences) -> UserPreferences)
 }
 
 interface SecretVault {
-    suspend fun store(secretId: String, secretValue: String)
+    /** Fails with [FailureReason.SECRET_NOT_STORED] when the phone can not encrypt it; never throws. */
+    suspend fun store(secretId: String, secretValue: String): DomainResult<Unit, SftpError>
     suspend fun retrieve(secretId: String): String?
     suspend fun delete(secretId: String)
 }
@@ -75,9 +94,11 @@ interface LocalFileGateway {
         writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
     ): DomainResult<LocalFileRef, SftpError>
 
+    /** The file is saved with the date [modifiedAtEpochMillis], unless there is none (zero or less) or the phone refuses. */
     suspend fun writeStreamToDownloads(
         fileName: String,
         mimeType: String,
+        modifiedAtEpochMillis: Long = 0L,
         writer: suspend (OutputStream) -> DomainResult<Long, SftpError>,
     ): DomainResult<LocalFileRef, SftpError>
 
@@ -88,9 +109,11 @@ interface LocalFileGateway {
     ): DomainResult<LocalFileRef, SftpError> =
         DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
 
+    /** As [writeStreamToDownloads], written in any order. */
     suspend fun writeRandomAccessToDownloads(
         fileName: String,
         mimeType: String,
+        modifiedAtEpochMillis: Long = 0L,
         writer: suspend (RandomAccessSink) -> DomainResult<Long, SftpError>,
     ): DomainResult<LocalFileRef, SftpError> =
         DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
@@ -109,12 +132,40 @@ interface LocalSourceGateway {
      * after the granting Activity is gone (URI grants are checked only when opening).
      */
     suspend fun open(ref: String): DomainResult<UploadSource, SftpError>
+
+    /**
+     * Keeps [ref], a picked file or folder, readable after the app is left, until [releaseAccess].
+     * False when it can not be: a shared file, or the phone already keeps as many as it can.
+     */
+    suspend fun keepAccess(ref: String): Boolean
+
+    /** Lets go of [ref]: no upload needs it any more. */
+    suspend fun releaseAccess(ref: String)
+
+    /** Writes [text] to a file of Portus's own called [name], to upload it like any other until [releaseAccess]. */
+    suspend fun saveText(name: String, text: String): DomainResult<LocalSourceInfo, SftpError>
+
+    /** The picked folder [folderRef]'s own name; null when it can not be read. */
+    suspend fun folderName(folderRef: String): String?
+
+    /**
+     * Walks the picked folder [folderRef] breadth first and hands out each subfolder and file as
+     * soon as it is found, so a big folder can start going up before the walk ends. Fails with an
+     * [java.io.IOException] when the folder, or one inside it, can no longer be read.
+     */
+    fun walkFolder(folderRef: String): Flow<LocalFolderEntry>
 }
 
 object NoLocalSourceGateway : LocalSourceGateway {
     override suspend fun describe(refs: List<String>): List<LocalSourceInfo> = emptyList()
     override suspend fun open(ref: String): DomainResult<UploadSource, SftpError> =
         DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
+    override suspend fun keepAccess(ref: String): Boolean = false
+    override suspend fun releaseAccess(ref: String) = Unit
+    override suspend fun saveText(name: String, text: String): DomainResult<LocalSourceInfo, SftpError> =
+        DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
+    override suspend fun folderName(folderRef: String): String? = null
+    override fun walkFolder(folderRef: String): Flow<LocalFolderEntry> = flow { throw java.io.IOException("No folders here") }
 }
 
 data class NetworkStatus(
@@ -157,7 +208,8 @@ interface ThumbnailStore {
  * and notifications (e.g. Android ForegroundService + NotificationManager).
  */
 interface TransferBackgroundBridge {
-    fun onActiveTransfersChanged(activeTasks: List<TransferTask>)
+    /** Never called twice at once. How a transfer ended is told before the list without it. */
+    fun onActiveTransfersChanged(activeTasks: List<TransferTask>, pausedTasks: List<TransferTask> = emptyList())
     fun onTransferCompleted(task: TransferTask, localFile: LocalFileRef)
     fun onTransferFailed(task: TransferTask, error: SftpError)
     fun onLocalFileOpened(localFilePath: String) = Unit
@@ -165,7 +217,7 @@ interface TransferBackgroundBridge {
 }
 
 object NoOpTransferBackgroundBridge : TransferBackgroundBridge {
-    override fun onActiveTransfersChanged(activeTasks: List<TransferTask>) = Unit
+    override fun onActiveTransfersChanged(activeTasks: List<TransferTask>, pausedTasks: List<TransferTask>) = Unit
     override fun onTransferCompleted(task: TransferTask, localFile: LocalFileRef) = Unit
     override fun onTransferFailed(task: TransferTask, error: SftpError) = Unit
 }

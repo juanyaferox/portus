@@ -1,10 +1,19 @@
 package sh.portus.designsystem.compose.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -14,9 +23,37 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import sh.portus.designsystem.compose.theme.PortusThemeTokens
+
+private const val SPINNER_LEDS = 8
+
+/** Waiting with no known end: a ring of LEDs lit one after another, each trailing off behind. */
+@Composable
+fun PortusSpinner(
+    modifier: Modifier = Modifier,
+    color: Color = PortusThemeTokens.colors.accent,
+    size: Dp = 28.dp,
+) {
+    val turn by rememberInfiniteTransition(label = "spinner").animateFloat(
+        initialValue = 0f,
+        targetValue = SPINNER_LEDS.toFloat(),
+        animationSpec = infiniteRepeatable(tween(durationMillis = 880, easing = LinearEasing)),
+        label = "spinner-turn",
+    )
+    Canvas(modifier.size(size).progressSemantics()) {
+        val led = this.size.minDimension * 0.1f
+        repeat(SPINNER_LEDS) { i ->
+            val behind = (turn.toInt() - i).mod(SPINNER_LEDS)
+            rotate(degrees = i * 360f / SPINNER_LEDS) {
+                drawCircle(color, radius = led, center = Offset(center.x, led), alpha = 1f - behind * 0.12f)
+            }
+        }
+    }
+}
 
 /**
  * Flat progress bar used for transfers: one continuous track, no Material 3 gap or end dot, which

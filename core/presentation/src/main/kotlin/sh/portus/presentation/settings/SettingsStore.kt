@@ -39,6 +39,7 @@ class SettingsStore(
                 managePreferences.observeKnownHosts(),
             ) { prefs, known ->
                 SettingsState(
+                    preferencesLoaded = true,
                     gridColumns = prefs.columns.value,
                     showDotfiles = prefs.showDotfiles,
                     showSize = prefs.showSize,

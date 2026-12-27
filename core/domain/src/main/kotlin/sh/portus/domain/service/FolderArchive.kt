@@ -7,6 +7,7 @@ import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.outbound.RandomAccessSink
 import sh.portus.domain.port.outbound.SftpSession
+import sh.portus.domain.port.outbound.SmallFile
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.OutputStream
@@ -143,6 +144,47 @@ internal class FolderArchiveScanner(
         items += file
         files++
         bytes += file.plannedBytes
+    }
+}
+
+/**
+ * Fetches the small files of an archive together, a little before their turn to be packed: one by one,
+ * each costs the round trips of a big one. What it holds in memory is one [SmallFiles] batch.
+ */
+internal class ArchiveReadAhead(
+    private val items: List<ArchiveItem>,
+    private val isInterrupted: () -> Boolean,
+) {
+    private var contents: Map<RemotePath, ByteArray> = emptyMap()
+    private var askedUntil = 0
+
+    /**
+     * What the file at [index] holds, with [fetch] bringing it and the ones after it when it is not here
+     * yet. Null for one that has to be downloaded by itself.
+     */
+    suspend fun contentsAt(index: Int, fetch: suspend (List<SmallFile>) -> Map<RemotePath, ByteArray>): ByteArray? {
+        if (index >= askedUntil) {
+            contents = emptyMap()
+            val batch = SmallFiles()
+            val end = (index until items.size).firstOrNull { !batch.takes(items[it]) } ?: items.size
+            if (batch.files.size > 1) contents = fetch(batch.files)
+            if (isInterrupted()) return null
+            askedUntil = maxOf(end, index + 1)
+        }
+        return contents[(items[index] as ArchiveItem.File).remotePath]
+    }
+
+    private class SmallFiles {
+        val files = ArrayList<SmallFile>()
+        private val room = SmallFilesRoom()
+
+        /** Folders need nothing from the server: the files of the next one can come along. */
+        fun takes(item: ArchiveItem): Boolean {
+            if (item is ArchiveItem.Folder) return true
+            val file = item as ArchiveItem.File
+            if (!room.takes(file.sizeBytes)) return false
+            return files.add(SmallFile(file.remotePath, file.sizeBytes.toInt()))
+        }
     }
 }
 

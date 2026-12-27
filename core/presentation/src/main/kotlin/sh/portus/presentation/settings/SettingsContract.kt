@@ -15,6 +15,8 @@ data class KnownHostItemUi(
 )
 
 data class SettingsState(
+    /** False until the saved ones are read: what follows is only the defaults. */
+    val preferencesLoaded: Boolean = false,
     // Grid & cells
     val gridColumns: Int = 1,
     val showDotfiles: Boolean = true,

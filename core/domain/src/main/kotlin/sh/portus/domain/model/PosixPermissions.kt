@@ -34,6 +34,17 @@ value class PosixPermissions(val mode: Int) {
         return PosixPermissions(mode xor bitMask)
     }
 
+    /** Adds execute where read is set: keeps folders enterable when one mode is applied to files and folders. */
+    fun withExecuteWhereRead(): PosixPermissions {
+        var updated = this
+        for (scope in PermissionScope.entries) {
+            if (updated.has(scope, PermissionBit.READ)) {
+                updated = updated.withBit(scope, PermissionBit.EXECUTE, true)
+            }
+        }
+        return updated
+    }
+
     fun toCompactOctal(): String = mode.toString(8).padStart(3, '0')
 
     fun toOctalString(): String = "0${toCompactOctal()}"

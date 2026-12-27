@@ -7,6 +7,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Relation
 import androidx.room.Transaction
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 data class HostWithBookmarksRelation(
@@ -24,7 +25,8 @@ interface HostDao {
     @Query("SELECT * FROM hosts WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): HostEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    /** Not an insert with REPLACE: that deletes the old row first, and its bookmarks go with it. */
+    @Upsert
     suspend fun upsert(entity: HostEntity)
 
     @Query("UPDATE hosts SET last_connected_at = :epochMillis WHERE id = :id")

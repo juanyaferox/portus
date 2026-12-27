@@ -16,7 +16,6 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
-    implementation(libs.androidx.navigation.compose)
     implementation(libs.koin.androidx.compose)
 
     // Headless render tests (Robolectric native graphics) for every screen + PNG captures

@@ -16,6 +16,7 @@ import sh.portus.domain.contract.FakeBookmarkRepository
 import sh.portus.domain.contract.FakeClock
 import sh.portus.domain.contract.FakeHostRepository
 import sh.portus.domain.contract.FakeKnownHostRepository
+import sh.portus.domain.contract.FakeLastSessionStore
 import sh.portus.domain.contract.FakeNetworkMonitor
 import sh.portus.domain.contract.FakePreferencesRepository
 import sh.portus.domain.contract.FakeRemoteFileSystem
@@ -113,7 +114,7 @@ class PreviewAndSupportTest {
         assertEquals(PreviewKind.EXTERNAL, PreviewClassifier.previewKindOf(file("movie.mkv")))
         assertEquals(PreviewKind.PDF, PreviewClassifier.previewKindOf(file("report.pdf")))
         assertEquals(PreviewKind.PDF, PreviewClassifier.previewKindOf(file("Factura.PDF")))
-        assertEquals(PreviewKind.EXTERNAL, PreviewClassifier.previewKindOf(file("blob", 50L * 1024 * 1024)))
+        assertEquals(PreviewKind.TEXT, PreviewClassifier.previewKindOf(file("blob", 50L * 1024 * 1024)))
 
         assertEquals(PreviewWindow.TAIL, PreviewClassifier.defaultWindowFor("access.log"))
         assertEquals(PreviewWindow.TAIL, PreviewClassifier.defaultWindowFor("syslog.log.2"))
@@ -143,7 +144,37 @@ class PreviewAndSupportTest {
     }
 
     @Test
-    fun `decoder drops split utf8 sequences and partial first lines and falls back to latin1`() {
+    fun `the files a sysadmin opens every day are text, whatever their size`() {
+        fun kindOf(name: String) =
+            PreviewClassifier.previewKindOf(FakeSftpSession.fileNode(RemotePath.of("/x/$name"), sizeBytes = 50L * 1024 * 1024))
+
+        val text = listOf(
+            "syslog", "messages", "auth.log.1", "kern.log.2", "syslog.1", "messages-20261220",
+            "nginx.conf.bak", "nginx.conf.old", "nginx.conf.save", "nginx.conf.orig", "nginx.conf.dist", "nginx.conf~",
+            ".env.example", "php.ini.sample", "sshd_config.dpkg-old", "app.yml.bak.1", "multi-user.target",
+            "Caddyfile", "Jenkinsfile", "Gemfile", "Vagrantfile", "known_hosts", "authorized_keys", "sshd_config",
+        )
+        assertEquals(emptyList<String>(), text.filter { kindOf(it) != PreviewKind.TEXT })
+        val external = listOf("syslog.2.gz", "auth.log.1.xz", "backup.tar.gz", "backup.tar.gz.old", "libssl.so.3", "movie.mkv.bak")
+        assertEquals(emptyList<String>(), external.filter { kindOf(it) != PreviewKind.EXTERNAL })
+
+        // Logs open at the end, their rotations too.
+        val logs = listOf("syslog", "messages", "syslog.1", "messages-20261220", "auth.log.1", "access.log.old")
+        assertEquals(emptyList<String>(), logs.filter { PreviewClassifier.defaultWindowFor(it) != PreviewWindow.TAIL })
+        assertEquals(emptyList<String>(), logs.filter { PreviewClassifier.languageOf(it) != TextLanguage.LOG })
+        assertEquals(PreviewWindow.HEAD, PreviewClassifier.defaultWindowFor("nginx.conf.bak"))
+
+        // A copy is coloured like its original.
+        assertEquals(TextLanguage.NGINX, PreviewClassifier.languageOf("nginx.conf.bak"))
+        assertEquals(TextLanguage.YAML, PreviewClassifier.languageOf("compose.yml.example"))
+        assertEquals(TextLanguage.INI, PreviewClassifier.languageOf(".env.sample"))
+        assertEquals(TextLanguage.INI, PreviewClassifier.languageOf("multi-user.target"))
+        assertEquals(TextLanguage.SHELL, PreviewClassifier.languageOf("sshd_config"))
+        assertEquals(TextLanguage.PYTHON, PreviewClassifier.languageOf("Vagrantfile"))
+    }
+
+    @Test
+    fun `decoder drops split utf8 sequences and partial first lines and falls back to windows-1252`() {
         val text = "línea uno\nlínea dos ñ\nfin €"
         val bytes = text.toByteArray(Charsets.UTF_8)
 
@@ -156,15 +187,59 @@ class PreviewAndSupportTest {
         val tail = TextPreviewDecoder.decode(bytes.copyOfRange(2, bytes.size), startsMidFile = true, endsMidFile = false)
         assertEquals("línea dos ñ\nfin €", tail.text)
 
-        val latin1 = TextPreviewDecoder.decode("café\r\nok".toByteArray(Charsets.ISO_8859_1), false, false)
-        assertEquals("café\nok", latin1.text)
-        assertEquals("ISO-8859-1", latin1.charsetName)
+        val windows = TextPreviewDecoder.decode("café\r\n5 € “ok”".toByteArray(charset("windows-1252")), false, false)
+        assertEquals("café\n5 € “ok”", windows.text)
+        assertEquals("windows-1252", windows.charsetName)
 
         val bom = TextPreviewDecoder.decode(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte(), 'a'.code.toByte()), false, false)
         assertEquals("a", bom.text)
 
         assertTrue(TextPreviewDecoder.looksBinary(byteArrayOf(0x7F, 0x45, 0x4C, 0x46, 0x00, 0x01)))
         assertFalse(TextPreviewDecoder.looksBinary("\u001b[31mERROR\u001b[0m boom\n".toByteArray()))
+    }
+
+    @Test
+    fun `a few bad bytes do not change the charset of a utf8 file`() {
+        val broken = "línea ñ\n".toByteArray() + byteArrayOf(0xFF.toByte()) + "\nfin €".toByteArray()
+        val decoded = TextPreviewDecoder.decode(broken, startsMidFile = false, endsMidFile = false)
+        assertEquals("línea ñ\n\uFFFD\nfin €", decoded.text)
+        assertEquals("UTF-8", decoded.charsetName)
+    }
+
+    @Test
+    fun `utf16 files with a byte order mark are text, also by the tail`() = runTest {
+        val h = RemoteHarness(this)
+        try {
+            h.connect()
+            val preview = PreviewRemoteFileService(h.coordinator)
+            suspend fun load(name: String, window: PreviewWindow, maxBytes: Int = 4096) =
+                (preview.loadText(h.hostId, RemotePath.of("/srv/$name"), window, maxBytes) as DomainResult.Success).value
+
+            val little = byteArrayOf(0xFF.toByte(), 0xFE.toByte())
+            val big = byteArrayOf(0xFE.toByte(), 0xFF.toByte())
+            h.fs.putFile(RemotePath.of("/srv/small.txt"), little + "año €\r\nfin".toByteArray(Charsets.UTF_16LE))
+            h.fs.putFile(RemotePath.of("/srv/big-endian.txt"), big + "año €\r\nfin".toByteArray(Charsets.UTF_16BE))
+            val log = (1..500).joinToString("\r\n", postfix = "\r\n") { "INFO petición $it" }
+            h.fs.putFile(RemotePath.of("/srv/windows.log"), little + log.toByteArray(Charsets.UTF_16LE))
+
+            for (name in listOf("small.txt", "big-endian.txt")) {
+                val whole = load(name, PreviewWindow.HEAD)
+                assertFalse(whole.isBinary, name)
+                assertEquals("año €\nfin", whole.text)
+                assertEquals("UTF-16", whole.charsetName)
+            }
+            // An odd budget must not cut a character in two, at either end.
+            val head = load("windows.log", PreviewWindow.HEAD, maxBytes = 1001)
+            assertTrue(head.text.startsWith("INFO petición 1\nINFO petición 2\n"), head.text.take(40))
+            assertFalse('\uFFFD' in head.text)
+            val tail = load("windows.log", PreviewWindow.TAIL, maxBytes = 1001)
+            assertFalse(tail.isBinary)
+            assertEquals("UTF-16", tail.charsetName)
+            assertTrue(tail.text.startsWith("INFO petición "), "whole lines only: ${tail.text.take(40)}")
+            assertTrue(tail.text.endsWith("INFO petición 500\n"))
+        } finally {
+            h.scope.cancel()
+        }
     }
 
     private class RemoteHarness(testScope: TestScope) {
@@ -178,7 +253,7 @@ class PreviewAndSupportTest {
             expectedPassword = "pw",
             sessionFactory = { FakeSftpSession(homePath = RemotePath.of("/srv"), fs = fs) },
         )
-        val coordinator = SessionCoordinator(engine, hosts, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher))
+        val coordinator = SessionCoordinator(engine, hosts, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher), FakeLastSessionStore())
         var hostId: HostId = HostId("unset")
 
         suspend fun connect() {
@@ -322,6 +397,54 @@ class PreviewAndSupportTest {
             thumbs.request(h.hostId, nodes)
             h.scope.advanceUntilIdle()
             assertEquals(3, store.storeCalls, "turned back on, both are downloaded")
+        } finally {
+            h.scope.cancel()
+        }
+    }
+
+    @Test
+    fun `thumbnails stop at the size limit even if the server keeps sending bytes`() = runTest {
+        val h = RemoteHarness(this)
+        try {
+            h.connect()
+            val store = FakeThumbnailStore()
+            val maxBytes = 8L * 1024
+            val thumbs = ThumbnailService(
+                coordinator = h.coordinator,
+                store = store,
+                networkMonitor = FakeNetworkMonitor(online = true, metered = false),
+                preferences = FakePreferencesRepository(),
+                dispatchers = TestDispatcherProvider(h.dispatcher),
+                scope = h.scope,
+                maxSourceBytes = maxBytes,
+            )
+            // Like a symlink to /dev/zero: lstat reports the link path length (9 B), while reading streams far past maxBytes.
+            val path = RemotePath.of("/srv/zero.png")
+            h.fs.putFile(path, ByteArray(256 * 1024))
+            val linkToZero = RemoteNode.Symlink(
+                name = "zero.png",
+                path = path,
+                targetPath = "/dev/zero",
+                isDirectoryTarget = false,
+                sizeBytes = "/dev/zero".length.toLong(),
+                permissions = PosixPermissions.DEFAULT_FILE,
+                owner = "demo",
+                group = "demo",
+                modifiedAtEpochMillis = 1_700_000_000_000L,
+            )
+            h.fs.nodes[path] = linkToZero
+
+            thumbs.request(h.hostId, listOf(linkToZero))
+            h.scope.advanceUntilIdle()
+
+            assertTrue(thumbs.thumbnails.value.isEmpty(), "oversized stream must not produce a thumbnail")
+            assertTrue(h.fs.bytesDownloaded <= maxBytes, "downloaded ${h.fs.bytesDownloaded} B, limit was $maxBytes B")
+            assertEquals(1, store.storeCalls)
+
+            // Remembering the failure stops it from retrying /dev/zero on the next refresh.
+            thumbs.request(h.hostId, listOf(linkToZero))
+            h.scope.advanceUntilIdle()
+            assertEquals(1, store.storeCalls, "oversized source should not be retried")
         } finally {
             h.scope.cancel()
         }

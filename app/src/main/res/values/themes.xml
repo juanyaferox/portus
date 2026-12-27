@@ -1,6 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- The window until the app draws, in the canvas tone of the palette it will draw (MainActivity picks). -->
     <style name="Theme.Portus" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#0B0B0A</item>
     </style>
+
+    <style name="Theme.Portus.Light" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F2F1EC</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+
+    <!-- «Auto»: whichever the phone is in when the app starts (dark in values-night). -->
+    <style name="Theme.Portus.Auto" parent="Theme.Portus.Light" />
 </resources>

@@ -2,6 +2,7 @@ package sh.portus.adapter.local.files
 
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -185,7 +186,7 @@ class AndroidLocalFileGatewayTest {
         val shadowNm = shadowOf(nm)
         nm.cancelAll()
 
-        val bridge = AndroidTransferBackgroundBridge(context, failureReason = { "" })
+        val bridge = AndroidTransferBackgroundBridge(context, openApp = Intent(), failureReason = { "" })
         val localFile = LocalFileRef(
             absolutePath = File(context.cacheDir, "sftp_preview/doc.pdf").absolutePath,
             fileName = "doc.pdf",

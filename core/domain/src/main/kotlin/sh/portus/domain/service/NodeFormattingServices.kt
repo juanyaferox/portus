@@ -6,42 +6,82 @@ import sh.portus.domain.model.UserPreferences
 import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.SortDirection
 import sh.portus.domain.model.SortField
+import java.text.Normalizer
+
+/** Names as a person reads them: without case or accents, and with their numbers counted. */
+internal object ReadableName {
+    private val accents = Regex("\\p{Mn}+")
+
+    fun fold(name: String): String {
+        val plain = if (name.all { it.code < 128 }) name else accents.replace(Normalizer.normalize(name, Normalizer.Form.NFD), "")
+        return plain.lowercase()
+    }
+
+    /** Compares folded names: "foto2" goes before "foto10". */
+    fun compare(a: String, b: String): Int {
+        var i = 0
+        var j = 0
+        while (i < a.length && j < b.length) {
+            if (a[i] in '0'..'9' && b[j] in '0'..'9') {
+                val endA = a.endOfNumber(i)
+                val endB = b.endOfNumber(j)
+                // By digits instead of by value: a name can hold a number longer than any integer.
+                val numberA = a.substring(i, endA).trimStart('0')
+                val numberB = b.substring(j, endB).trimStart('0')
+                val byNumber = compareValuesBy(numberA, numberB, { it.length }, { it })
+                if (byNumber != 0) return byNumber
+                i = endA
+                j = endB
+            } else {
+                if (a[i] != b[j]) return a[i].compareTo(b[j])
+                i++
+                j++
+            }
+        }
+        val byLength = (a.length - i).compareTo(b.length - j)
+        return if (byLength != 0) byLength else a.length.compareTo(b.length)
+    }
+
+    private fun String.endOfNumber(from: Int): Int {
+        var end = from
+        while (end < length && this[end] in '0'..'9') end++
+        return end
+    }
+}
 
 object NodeSorter {
+    /** What a node is compared by, worked out once: sorting compares each of them many times. */
+    private class Row(val node: RemoteNode) {
+        val isFolder = node.isNavigableDirectory
+        val name = ReadableName.fold(node.name)
+
+        // The size of a folder is that of its table, and a dot in its name is not an extension.
+        val size = if (isFolder) 0L else node.sizeBytes
+        val extension = if (isFolder) "" else FileKindClassifier.extensionOf(node.name)
+    }
+
     fun filterAndSort(
         nodes: List<RemoteNode>,
         preferences: UserPreferences,
         query: String = "",
     ): List<RemoteNode> {
-        val q = query.trim().lowercase()
-        val filtered = nodes.filter { node ->
-            val hiddenAllowed = preferences.showDotfiles || !node.isHidden
-            val queryMatch = q.isEmpty() || node.name.lowercase().contains(q)
-            hiddenAllowed && queryMatch
+        val wanted = ReadableName.fold(query.trim())
+        val rows = nodes.asSequence()
+            .filter { preferences.showDotfiles || !it.isHidden }
+            .map(::Row)
+            .filter { wanted.isEmpty() || wanted in it.name }
+
+        val byName = Comparator<Row> { a, b -> ReadableName.compare(a.name, b.name) }.thenBy { it.node.name }
+        val byField = when (preferences.sortField) {
+            SortField.NAME -> byName
+            SortField.SIZE -> compareBy { it.size }
+            SortField.MODIFIED -> compareBy { it.node.modifiedAtEpochMillis }
+            SortField.TYPE -> compareBy { it.extension }
         }
-
-        val comparator = Comparator<RemoteNode> { a, b ->
-            if (preferences.foldersFirst && a.isNavigableDirectory != b.isNavigableDirectory) {
-                return@Comparator if (a.isNavigableDirectory) -1 else 1
-            }
-
-            val base = when (preferences.sortField) {
-                SortField.NAME -> a.name.compareTo(b.name, ignoreCase = true)
-                SortField.SIZE -> a.sizeBytes.compareTo(b.sizeBytes)
-                SortField.MODIFIED -> a.modifiedAtEpochMillis.compareTo(b.modifiedAtEpochMillis)
-                SortField.TYPE -> {
-                    val extA = FileKindClassifier.extensionOf(a.name)
-                    val extB = FileKindClassifier.extensionOf(b.name)
-                    val byExt = extA.compareTo(extB, ignoreCase = true)
-                    if (byExt != 0) byExt else a.name.compareTo(b.name, ignoreCase = true)
-                }
-            }
-
-            val directed = if (preferences.sortDirection == SortDirection.ASCENDING) base else -base
-            if (directed != 0) directed else a.name.compareTo(b.name, ignoreCase = true)
-        }
-
-        return filtered.sortedWith(comparator)
+        val directed = if (preferences.sortDirection == SortDirection.ASCENDING) byField else byField.reversed()
+        val sorted = directed.then(byName)
+        val order = if (preferences.foldersFirst) compareByDescending<Row> { it.isFolder }.then(sorted) else sorted
+        return rows.sortedWith(order).map { it.node }.toList()
     }
 }
 

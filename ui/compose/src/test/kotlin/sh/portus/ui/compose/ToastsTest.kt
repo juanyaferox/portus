@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -148,5 +149,20 @@ class ToastsTest {
         compose.runOnUiThread { toasts.dismiss(older) }
         settle()
         assertTrue(shown(renamed))
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun fromAndroid13OnWhatWasCopiedIsLeftToTheSystem() {
+        toasts.show(UiMessage.PathCopied)
+        toasts.show(UiMessage.CopiedToClipboard("notas.txt"))
+        assertNull(toasts.current)
+    }
+
+    @Test
+    @Config(sdk = [29])
+    fun beforeAndroid13ItIsSaidHere() {
+        toasts.show(UiMessage.PathCopied)
+        assertEquals("Ruta copiada", toasts.current!!.message.toSpanishText())
     }
 }

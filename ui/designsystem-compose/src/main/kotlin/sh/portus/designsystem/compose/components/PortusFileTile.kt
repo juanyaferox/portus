@@ -30,6 +30,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -87,6 +88,7 @@ private fun cellScaleFor(columns: Int): CellScale = when {
  * Each slot holds one thing, whatever the settings, the column count or the font size:
  * - The check takes the number's place; without a number (a [CellHeader.DETAIL] line, or 5-6
  *   columns) it sits in the glyph's or the photo's corner, and the type label or tag gives way.
+ *   So do the running pixels of a folder that [isOpening].
  * - [meta] and [detail] list a line's forms, most complete first; the first that fits is shown
  *   whole (the date goes before the size is cut). Only a link's target, which has no bound, is
  *   shortened, with [metaOverflow].
@@ -114,6 +116,7 @@ fun PortusFileTile(
     /** The top line of a [CellHeader.DETAIL] cell, most complete first. */
     detail: List<String> = emptyList(),
     metaOverflow: TextOverflow = TextOverflow.Ellipsis,
+    isOpening: Boolean = false,
 ) {
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
@@ -161,9 +164,13 @@ fun PortusFileTile(
                     style = mono.index,
                     color = mutedInk,
                     maxLines = 1,
-                    modifier = if (isSelected) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier,
+                    modifier = if (isSelected || isOpening) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier,
                 )
-                if (isSelected) SelectedCheck(Modifier.matchParentSize())
+                if (isSelected) {
+                    SelectedCheck(Modifier.matchParentSize())
+                } else if (isOpening) {
+                    OpeningPixels(Modifier.align(Alignment.CenterStart))
+                }
             }
         }
     }
@@ -219,6 +226,7 @@ fun PortusFileTile(
                 slashColor = slashColor,
                 patchColor = mutedInk.copy(alpha = 0.55f),
                 cornerCheck = cornerCheck,
+                cornerPixels = isOpening && !isSelected && !numbered,
             )
             Spacer(Modifier.height(GlyphToName))
             nameBlock(true)
@@ -346,6 +354,11 @@ private fun SelectedCheck(modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun OpeningPixels(modifier: Modifier) {
+    PortusRunningPixels(modifier.semantics { contentDescription = "Abriendo" })
+}
+
+@Composable
 private fun CellGlyph(
     isDirectory: Boolean,
     typeLabel: String?,
@@ -354,6 +367,7 @@ private fun CellGlyph(
     slashColor: Color,
     patchColor: Color,
     cornerCheck: Boolean,
+    cornerPixels: Boolean,
 ) {
     val dot = PortusThemeTokens.dot
     // A picture in a box of fixed size: it keeps its size whatever the font size.
@@ -391,6 +405,8 @@ private fun CellGlyph(
         }
         if (cornerCheck) {
             SelectedCheck(Modifier.align(Alignment.TopEnd).size(14.dp))
+        } else if (cornerPixels) {
+            OpeningPixels(Modifier.align(Alignment.TopEnd))
         }
     }
 }

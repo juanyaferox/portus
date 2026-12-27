@@ -1,5 +1,6 @@
 package sh.portus.app.di
 
+import android.content.Intent
 import android.util.Log
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -14,43 +15,51 @@ import sh.portus.adapter.crypto.keystore.KeystoreSecretVault
 import sh.portus.adapter.database.room.RoomStorageAdapter
 import sh.portus.adapter.local.files.AndroidLocalFileGateway
 import sh.portus.adapter.local.files.AndroidLocalSourceGateway
+import sh.portus.adapter.local.files.AndroidServerShortcuts
 import sh.portus.adapter.local.files.AndroidThumbnailStore
 import sh.portus.adapter.local.files.AndroidTransferBackgroundBridge
 import sh.portus.adapter.network.android.AndroidNetworkMonitor
 import sh.portus.adapter.prefs.datastore.PortusDataStoreFactory
 import sh.portus.adapter.sftp.jsch.JschSftpEngine
-import sh.portus.adapter.sftp.jsch.TcpHostReachabilityProbe
+import sh.portus.app.LauncherIconSwitcher
+import sh.portus.app.MainActivity
 import sh.portus.domain.port.inbound.BrowseRemoteUseCase
+import sh.portus.domain.port.inbound.EditRemoteTextUseCase
 import sh.portus.domain.port.inbound.ManageHostsUseCase
 import sh.portus.domain.port.inbound.ManagePreferencesUseCase
 import sh.portus.domain.port.inbound.ManageSessionsUseCase
 import sh.portus.domain.port.inbound.MutateRemoteNodeUseCase
 import sh.portus.domain.port.inbound.PreviewRemoteFileUseCase
+import sh.portus.domain.port.inbound.ReadKeyFileUseCase
 import sh.portus.domain.port.inbound.ThumbnailUseCase
 import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
 import sh.portus.domain.port.outbound.BookmarkRepository
 import sh.portus.domain.port.outbound.ClockPort
 import sh.portus.domain.port.outbound.DispatcherProvider
-import sh.portus.domain.port.outbound.HostReachabilityProbe
 import sh.portus.domain.port.outbound.HostRepository
 import sh.portus.domain.port.outbound.IdGenerator
 import sh.portus.domain.port.outbound.KnownHostRepository
 import sh.portus.domain.port.outbound.LocalFileGateway
 import sh.portus.domain.port.outbound.LocalSourceGateway
 import sh.portus.domain.port.outbound.NetworkMonitor
+import sh.portus.domain.port.outbound.LastSessionStore
 import sh.portus.domain.port.outbound.PreferencesRepository
 import sh.portus.domain.port.outbound.SecretVault
+import sh.portus.domain.port.outbound.ServerShortcuts
 import sh.portus.domain.port.outbound.SftpEngine
 import sh.portus.domain.port.outbound.ThumbnailStore
 import sh.portus.domain.port.outbound.TransferBackgroundBridge
 import sh.portus.domain.model.SftpError
 import sh.portus.presentation.common.failureSentence
 import sh.portus.domain.service.BrowseRemoteService
+import sh.portus.domain.service.EditRemoteTextService
 import sh.portus.domain.service.ManageHostsService
 import sh.portus.domain.service.ManagePreferencesService
 import sh.portus.domain.service.ManageSessionsService
 import sh.portus.domain.service.MutateRemoteNodeService
 import sh.portus.domain.service.PreviewRemoteFileService
+import sh.portus.domain.service.ReadKeyFileService
+import sh.portus.domain.service.ServerShortcutsService
 import sh.portus.domain.service.SessionCoordinator
 import sh.portus.domain.service.ThumbnailService
 import sh.portus.domain.service.TransferRemoteFileService
@@ -87,7 +96,6 @@ val sftpJschModule: Module = module {
             telemetry = { msg -> runCatching { Log.i("PortusPerf", msg) } },
         )
     }
-    single<HostReachabilityProbe> { TcpHostReachabilityProbe() }
 }
 
 val databaseRoomModule: Module = module {
@@ -99,6 +107,7 @@ val databaseRoomModule: Module = module {
 
 val prefsDataStoreModule: Module = module {
     single<PreferencesRepository> { PortusDataStoreFactory.createRepository(androidContext()) }
+    single<LastSessionStore> { PortusDataStoreFactory.createLastSessionStore(androidContext()) }
 }
 
 val cryptoKeystoreModule: Module = module {
@@ -109,8 +118,23 @@ val localFilesModule: Module = module {
     single<LocalFileGateway> { AndroidLocalFileGateway(androidContext()) }
     single<LocalSourceGateway> { AndroidLocalSourceGateway(androidContext()) }
     single<ThumbnailStore> { AndroidThumbnailStore(androidContext()) }
-    single { AndroidTransferBackgroundBridge(androidContext(), failureReason = SftpError::failureSentence) }
+    single {
+        AndroidTransferBackgroundBridge(
+            context = androidContext(),
+            openApp = Intent(androidContext(), MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            failureReason = SftpError::failureSentence,
+        )
+    }
     single<TransferBackgroundBridge> { get<AndroidTransferBackgroundBridge>() }
+    single { LauncherIconSwitcher(androidContext()) }
+    single<ServerShortcuts> {
+        val switcher: LauncherIconSwitcher = get()
+        AndroidServerShortcuts(
+            context = androidContext(),
+            launcherActivity = { switcher.enabledAlias() },
+            launchIntent = { hostId -> MainActivity.openHostIntent(androidContext(), hostId) },
+        )
+    }
 }
 
 val networkAndroidModule: Module = module {
@@ -144,9 +168,10 @@ val domainModule: Module = module {
             secretVault = get(),
             clock = get(),
             dispatchers = get(),
-            reachabilityProbe = get(),
+            lastSessionStore = get(),
         )
     }
+    single { ServerShortcutsService(get(), get(), get(), get()) }
 
     single<ManageHostsUseCase> {
         ManageHostsService(
@@ -159,7 +184,7 @@ val domainModule: Module = module {
     }
     single<ManageSessionsUseCase> { ManageSessionsService(get()) }
     single<BrowseRemoteUseCase> { BrowseRemoteService(get()) }
-    single<MutateRemoteNodeUseCase> { MutateRemoteNodeService(get()) }
+    single<MutateRemoteNodeUseCase> { MutateRemoteNodeService(get(), get(), get<TransferRemoteFileUseCase>().tasks) }
     single<TransferRemoteFileUseCase> {
         val bridge: AndroidTransferBackgroundBridge = get()
         TransferRemoteFileService(
@@ -174,10 +199,16 @@ val domainModule: Module = module {
             networkMonitor = get(),
             preferences = get(),
         ).also { service ->
-            bridge.bindCancelAllHandler { service.cancelAllActive() }
+            bridge.bindActions(
+                pause = service::pauseTransfer,
+                resume = service::resumeTransfer,
+                cancel = service::cancelTransfer,
+            )
         }
     }
+    single<ReadKeyFileUseCase> { ReadKeyFileService(get(), get()) }
     single<PreviewRemoteFileUseCase> { PreviewRemoteFileService(get()) }
+    single<EditRemoteTextUseCase> { EditRemoteTextService(get()) }
     single<ThumbnailUseCase> {
         ThumbnailService(
             coordinator = get(),
@@ -196,7 +227,8 @@ val uiComposeModule: Module = module {
         val manageHosts: ManageHostsUseCase = get()
         val manageSessions: ManageSessionsUseCase = get()
         val transfers: TransferRemoteFileUseCase = get()
-        HostsStoreFactory { scope -> HostsStore(manageHosts, manageSessions, scope, transfers) }
+        val keyFiles: ReadKeyFileUseCase = get()
+        HostsStoreFactory { scope -> HostsStore(manageHosts, manageSessions, scope, transfers, keyFiles) }
     }
     single<BrowserStoreFactory> {
         val manageSessions: ManageSessionsUseCase = get()
@@ -230,8 +262,11 @@ val uiComposeModule: Module = module {
     }
     single<ViewerStoreFactory> {
         val preview: PreviewRemoteFileUseCase = get()
+        val editText: EditRemoteTextUseCase = get()
         val transfers: TransferRemoteFileUseCase = get()
-        ViewerStoreFactory { scope -> ViewerStore(preview, transfers, scope) }
+        val dispatchers: DispatcherProvider = get()
+        val networkMonitor: NetworkMonitor = get()
+        ViewerStoreFactory { scope -> ViewerStore(preview, editText, transfers, dispatchers, scope, networkMonitor) }
     }
     single<LockStoreFactory> {
         val managePrefs: ManagePreferencesUseCase = get()
@@ -242,7 +277,7 @@ val uiComposeModule: Module = module {
     viewModel { HostsViewModel(get()) }
     viewModel { BrowserViewModel(get()) }
     viewModel { SettingsViewModel(get()) }
-    viewModel { TransfersViewModel(get()) }
+    viewModel { TransfersViewModel(get(), get()) }
     viewModel { ViewerViewModel(get()) }
     viewModel { LockViewModel(get()) }
 }

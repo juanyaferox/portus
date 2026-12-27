@@ -1,9 +1,14 @@
 package sh.portus.presentation.browser
 
+import sh.portus.presentation.common.countLabel
+import sh.portus.domain.service.ByteSizeFormatter
 import sh.portus.presentation.common.DensityVariant
 import sh.portus.presentation.common.FileVisualKind
 import sh.portus.presentation.common.SortLabel
 import sh.portus.presentation.common.UiMessage
+import sh.portus.presentation.transfers.ConflictChoice
+import sh.portus.presentation.transfers.NameConflictUi
+import sh.portus.presentation.viewer.ViewerPhoto
 
 data class SessionTabUi(
     val hostId: String,
@@ -57,6 +62,8 @@ data class FileItemUi(
     val isSelected: Boolean,
     /** Local path of a cached thumbnail (images and PDFs), when thumbnails are enabled. */
     val thumbnailPath: String? = null,
+    /** Only for what a search found in a subfolder: which one, from the open folder («2024/enero»). */
+    val subfolder: String? = null,
 )
 
 data class ChmodEditorUi(
@@ -72,6 +79,14 @@ data class ChmodEditorUi(
     val isSingleItem: Boolean,
     val isApplying: Boolean = false,
     val symlinkTarget: String? = null,
+    /** Folders among [targetPaths] when the batch mixes files and folders; empty otherwise. */
+    val directoryPaths: Set<String> = emptySet(),
+    /** Mode applied to folders when [directoryPaths] is non-empty and differs from [octalDisplay]. */
+    val directoryOctalDisplay: String? = null,
+    /** There are folders among [targetPaths]: what they take has to be counted, on request. */
+    val hasFolders: Boolean = false,
+    /** That count, once asked for. */
+    val folderSize: FolderSizeUi? = null,
 ) {
     fun hasBit(scopeRow: Int, permCol: Int): Boolean {
         val shift = when (scopeRow) {
@@ -88,16 +103,95 @@ data class ChmodEditorUi(
     }
 }
 
+/** A search in the open folder and all inside it. */
+data class SubfolderSearchUi(
+    val isRunning: Boolean,
+    /** Folders that could not be opened to look into. */
+    val unreadableFolders: Int = 0,
+    /** There are more than the ones listed. */
+    val isCut: Boolean = false,
+)
+
+/** What the inspected items take, folders with all there is inside them. */
+data class FolderSizeUi(
+    val size: String,
+    val files: Int,
+    /** Folders that could not be opened: what they hold is not in [size]. */
+    val unreadableFolders: Int,
+    /** It is still going up. */
+    val isCounting: Boolean,
+)
+
 enum class ClipboardMode {
     COPY,
     MOVE,
 }
 
+/** One item on the clipboard, as the listing showed it when it was copied or cut. */
+data class ClipItemUi(val name: String, val sizeBytes: Long, val isDirectory: Boolean)
+
 data class ClipboardUi(
     val sourceHostId: String,
     val paths: List<String>,
     val mode: ClipboardMode,
+    val items: List<ClipItemUi> = paths.map { ClipItemUi(it.substringAfterLast('/'), -1L, isDirectory = false) },
+    val sourceHostName: String = sourceHostId,
+) {
+    /** What is left on the clipboard without [gone]; null when nothing is. */
+    fun without(gone: Set<String>): ClipboardUi? {
+        val left = paths.zip(items).filterNot { (path, _) -> path in gone }
+        return if (left.isEmpty()) null else copy(paths = left.map { it.first }, items = left.map { it.second })
+    }
+}
+
+/**
+ * What «Pegar» shows before anything is pasted (the CE1 sheet): copy or move, how many, where to
+ * («host:/ruta»), their names on one line and the total (files by size, folders counted apart).
+ * [throughPhoneFrom]: the other server they come from, by way of the phone; what was cut there
+ * is copied, and [originalStays].
+ */
+data class PasteSheetUi(
+    val isMove: Boolean,
+    val count: Int,
+    val destination: String,
+    val names: String,
+    val total: String,
+    val throughPhoneFrom: String? = null,
+    val originalStays: Boolean = false,
+    /** What is left on the server's disk, when the files alone do not fit in it. */
+    val shortOfSpace: String? = null,
 )
+
+fun pasteSheetOf(
+    clipboard: ClipboardUi,
+    hostName: String,
+    folder: String,
+    freeBytes: Long? = null,
+    hostId: String = clipboard.sourceHostId,
+): PasteSheetUi {
+    val otherServer = clipboard.sourceHostId != hostId
+    val isCut = clipboard.mode == ClipboardMode.MOVE
+    val isMove = isCut && !otherServer
+    val files = clipboard.items.filterNot { it.isDirectory }
+    val folders = clipboard.items.count { it.isDirectory }
+    val fileBytes = files.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+    val bytes = ByteSizeFormatter.format(fileBytes)
+    val total = when {
+        folders == 0 -> bytes
+        files.isEmpty() -> countLabel(folders, "carpeta", "carpetas")
+        else -> "$bytes + ${countLabel(folders, "carpeta", "carpetas")}"
+    }
+    return PasteSheetUi(
+        isMove = isMove,
+        count = clipboard.items.size,
+        destination = "$hostName:$folder",
+        names = clipboard.items.joinToString(" · ") { it.name },
+        total = total,
+        throughPhoneFrom = clipboard.sourceHostName.takeIf { otherServer },
+        originalStays = isCut && otherServer,
+        shortOfSpace = freeBytes?.takeIf { !isMove && fileBytes > it }?.let(ByteSizeFormatter::format),
+    )
+}
 
 /** A saved host offered by the "+" chip to open another simultaneous session. */
 data class HostPickUi(
@@ -123,9 +217,46 @@ data class BookmarksSheetUi(
 )
 
 sealed interface BrowserDialogUi {
-    data class CreateFolder(val name: String = "") : BrowserDialogUi
-    data class Rename(val targetPath: String, val currentName: String, val newName: String) : BrowserDialogUi
-    data class DeleteConfirm(val paths: List<String>, val displayNames: List<String>) : BrowserDialogUi
+    /** Asks for a name on the server and stays open until it takes it: [error] is why it did not. */
+    sealed interface Naming : BrowserDialogUi {
+        val isSending: Boolean
+        val error: UiMessage?
+        fun with(isSending: Boolean, error: UiMessage?): Naming
+    }
+
+    data class CreateFolder(
+        val name: String = "",
+        override val isSending: Boolean = false,
+        override val error: UiMessage? = null,
+    ) : Naming {
+        override fun with(isSending: Boolean, error: UiMessage?) = copy(isSending = isSending, error = error)
+    }
+
+    /** «Archivo vacío»: the name of a new empty file in this folder. */
+    data class CreateFile(
+        val name: String = "",
+        override val isSending: Boolean = false,
+        override val error: UiMessage? = null,
+    ) : Naming {
+        override fun with(isSending: Boolean, error: UiMessage?) = copy(isSending = isSending, error = error)
+    }
+
+    data class Rename(
+        val targetPath: String,
+        val currentName: String,
+        val newName: String,
+        override val isSending: Boolean = false,
+        override val error: UiMessage? = null,
+        val isDirectory: Boolean = false,
+    ) : Naming {
+        override fun with(isSending: Boolean, error: UiMessage?) = copy(isSending = isSending, error = error)
+    }
+    data class DeleteConfirm(
+        val paths: List<String>,
+        val displayNames: List<String>,
+        /** Some of them are folders, which go with everything inside. */
+        val hasFolders: Boolean = false,
+    ) : BrowserDialogUi
     data class EditPath(val rawPath: String) : BrowserDialogUi
     data class AddBookmark(val path: String, val label: String) : BrowserDialogUi
 
@@ -157,9 +288,17 @@ data class BrowserState(
     val sortLabel: SortLabel = SortLabel.NAME_ASC,
     val searchOpen: Boolean = false,
     val searchQuery: String = "",
+    /** [searchQuery] is being looked for (or was) in the subfolders too, and [items] is what there is of it. */
+    val subfolderSearch: SubfolderSearchUi? = null,
     val selectionMode: Boolean = false,
+    /** The «+» bar holds the dock (Subir · Carpeta · Pegar · Más); never together with selection. */
+    val addBarOpen: Boolean = false,
+    /** «Pegar» was pressed: the sheet with what will be pasted is up. */
+    val pasteSheetOpen: Boolean = false,
     val selectedPaths: Set<String> = emptySet(),
     val clipboard: ClipboardUi? = null,
+    /** Some of what was going to be pasted is already in the folder: what to do with it is being asked. */
+    val pasteConflict: NameConflictUi? = null,
     val inspector: ChmodEditorUi? = null,
     val dialog: BrowserDialogUi? = null,
     val hostPicker: List<HostPickUi>? = null,
@@ -167,15 +306,27 @@ data class BrowserState(
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
     val isMutating: Boolean = false,
+    /** Folder currently being opened (navigation or tab load); null when settled or only refreshing. */
+    val openingPath: String? = null,
+    /** Discreet explorer strip label while a remote mutation runs («Borrando 3…», «Copiando 2…»). */
+    val activeOperation: String? = null,
     val errorMessage: UiMessage? = null,
     val link: SessionLinkUi = SessionLinkUi.Connected,
+    /** What is left on the disk of the open folder; null while unknown or if the server does not say. */
+    val freeBytes: Long? = null,
 ) {
+    val freeSpace: String? get() = freeBytes?.let(ByteSizeFormatter::format)
     val hasActiveSession: Boolean get() = activeHostId != null
 
     /** There is a tab and its server is connected: its folder can be shown and acted on. */
     val canBrowse: Boolean get() = hasActiveSession && link == SessionLinkUi.Connected
     val selectedCount: Int get() = selectedPaths.size
-    val canPasteHere: Boolean get() = clipboard != null && clipboard.sourceHostId == activeHostId
+    val canPasteHere: Boolean get() = clipboard != null && activeHostId != null
+
+    /** The paste sheet, while it is open and there is something to paste here. */
+    val pasteSheet: PasteSheetUi?
+        get() = clipboard?.takeIf { pasteSheetOpen && canPasteHere }
+            ?.let { pasteSheetOf(it, activeHostName ?: "", currentPath, freeBytes, activeHostId!!) }
     val isAtDefaultPath: Boolean get() = currentPath == defaultPath
 
     /** The folder above exists: false only at the root. */
@@ -202,6 +353,8 @@ sealed interface ViewerRequest {
         override val remotePath: String,
         override val fileName: String,
         override val sizeBytes: Long,
+        /** The images of the folder as it is sorted and filtered, this one included. */
+        val photos: List<ViewerPhoto>,
     ) : ViewerRequest
 
     data class Pdf(
@@ -236,6 +389,12 @@ sealed interface BrowserIntent {
     data class UpdateSearchQuery(val query: String) : BrowserIntent
     data object ClearSearch : BrowserIntent
 
+    /** Looks for the query in all the folders inside the open one too. */
+    data object SearchSubfolders : BrowserIntent
+
+    /** Leaves that search at what it has found. */
+    data object StopSubfolderSearch : BrowserIntent
+
     data object ToggleDotfiles : BrowserIntent
     data object CycleSort : BrowserIntent
     data class SelectSort(val sort: SortLabel) : BrowserIntent
@@ -252,6 +411,17 @@ sealed interface BrowserIntent {
     data object ClearSelection : BrowserIntent
 
     data object OpenCreateFolder : BrowserIntent
+    data object OpenCreateFile : BrowserIntent
+
+    /** The «+»: the dock turns into the bar of things to add here. */
+    data object OpenAddBar : BrowserIntent
+    data object CloseAddBar : BrowserIntent
+
+    /** «Pegar»: shows what will be pasted here first; the sheet's «Pegar aquí» is PasteClipboard. */
+    data object OpenPasteSheet : BrowserIntent
+
+    /** The sheet's ×: closes it and keeps the clipboard for another folder. */
+    data object DismissPasteSheet : BrowserIntent
     data object OpenEditPath : BrowserIntent
     data object OpenAddBookmark : BrowserIntent
     data class OpenRename(val path: String) : BrowserIntent
@@ -264,10 +434,17 @@ sealed interface BrowserIntent {
     data class ToggleChmodBit(val scopeRow: Int, val permCol: Int) : BrowserIntent
     data object ApplyChmod : BrowserIntent
     data object DismissInspector : BrowserIntent
+
+    /** «Calcular»: counts what the inspected folders take until it ends or the sheet closes. */
+    data object MeasureInspected : BrowserIntent
     data class CopyPath(val path: String) : BrowserIntent
 
     data class StageClipboard(val paths: List<String>, val mode: ClipboardMode) : BrowserIntent
     data object PasteClipboard : BrowserIntent
+    data class ResolvePasteConflict(val choice: ConflictChoice) : BrowserIntent
+
+    /** Pastes nothing and keeps the clipboard. */
+    data object DismissPasteConflict : BrowserIntent
     data object CancelClipboard : BrowserIntent
 
     data object OpenHostPicker : BrowserIntent

@@ -18,9 +18,9 @@ import sh.portus.domain.port.outbound.HostRepository
 import sh.portus.domain.port.outbound.KnownHostRepository
 
 object PortusDatabaseFactory {
-    fun create(context: Context): PortusDatabase =
-        Room.databaseBuilder(context.applicationContext, PortusDatabase::class.java, "portus.db")
-            .fallbackToDestructiveMigration(dropAllTables = false)
+    fun create(context: Context, name: String = "portus.db"): PortusDatabase =
+        Room.databaseBuilder(context.applicationContext, PortusDatabase::class.java, name)
+            .addMigrations(*PortusDatabase.MIGRATIONS)
             .build()
 }
 
@@ -38,6 +38,7 @@ class RoomStorageAdapter(context: Context) {
 
 private const val AUTH_PASSWORD = "PASSWORD"
 private const val AUTH_SSH_KEY = "SSH_KEY"
+private const val AUTH_NONE = "NONE"
 
 private fun HostEntity.toDomain(): HostProfile = HostProfile(
     id = HostId(id),
@@ -46,17 +47,21 @@ private fun HostEntity.toDomain(): HostProfile = HostProfile(
     username = username,
     authMethod = when (authType) {
         AUTH_SSH_KEY -> AuthMethod.SshKey(primarySecretId, secondarySecretId)
+        AUTH_NONE -> AuthMethod.None
         else -> AuthMethod.Password(primarySecretId)
     },
     initialPath = initialPath?.let { RemotePath.of(it) },
     accentColorKey = accentColorKey,
     lastConnectedAtEpochMillis = lastConnectedAtEpochMillis,
+    copyOnServer = copyOnServer,
 )
 
 private fun HostProfile.toEntity(): HostEntity {
     val (type, primary, secondary) = when (val auth = authMethod) {
         is AuthMethod.Password -> Triple(AUTH_PASSWORD, auth.secretId, null)
         is AuthMethod.SshKey -> Triple(AUTH_SSH_KEY, auth.privateKeySecretId, auth.passphraseSecretId)
+        // It points to no secret, and the column takes no null.
+        AuthMethod.None -> Triple(AUTH_NONE, "", null)
     }
     return HostEntity(
         id = id.value,
@@ -70,6 +75,7 @@ private fun HostProfile.toEntity(): HostEntity {
         initialPath = initialPath?.value,
         accentColorKey = accentColorKey,
         lastConnectedAtEpochMillis = lastConnectedAtEpochMillis,
+        copyOnServer = copyOnServer,
     )
 }
 

@@ -1,5 +1,7 @@
 package sh.portus.designsystem.compose.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -32,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import sh.portus.designsystem.compose.icons.PortusIcons
@@ -60,9 +65,9 @@ fun PortusSessionChip(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .heightIn(min = 40.dp)
+            .portusPressable(CircleShape, onClick = onClick, role = Role.Tab)
             .clip(CircleShape)
             .background(bg)
-            .clickable(role = Role.Tab, onClick = onClick)
             .padding(start = 10.dp, end = if (onClose != null && isActive) 6.dp else 12.dp),
     ) {
         PortusSignalDot(active = isConnected, activeColor = dotColor, size = 8.dp)
@@ -82,9 +87,9 @@ fun PortusSessionChip(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(28.dp)
+                    .portusPressable(CircleShape, onClick = onClose)
                     .clip(CircleShape)
-                    .background(colors.surfaceElevated)
-                    .clickable(role = Role.Button, onClick = onClose),
+                    .background(colors.surfaceElevated),
             ) {
                 Icon(
                     imageVector = PortusIcons.Close,
@@ -213,8 +218,8 @@ fun PortusChmodMatrix(
     val colors = PortusThemeTokens.colors
     val mono = PortusThemeTokens.mono
     val shape = RoundedCornerShape(24.dp)
-    val rows = listOf("Owner", "Group", "Others")
-    val cols = listOf("READ" to "R", "WRITE" to "W", "EXEC" to "X")
+    val rows = listOf("Dueño", "Grupo", "Otros")
+    val cols = listOf("LEER" to "R", "ESCRIBIR" to "W", "EJECUTAR" to "X")
 
     Column(
         modifier = modifier
@@ -285,9 +290,9 @@ fun PortusChmodMatrix(
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
+                            .portusPressable(bitShape, onClick = { onToggleBit(rowIdx, colIdx) }, role = Role.Checkbox)
                             .clip(bitShape)
-                            .background(if (enabled) colors.accent else colors.surfaceElevated)
-                            .clickable(role = Role.Checkbox) { onToggleBit(rowIdx, colIdx) },
+                            .background(if (enabled) colors.accent else colors.surfaceElevated),
                     ) {
                         Text(
                             text = symbol,
@@ -322,11 +327,12 @@ fun <T> PortusSegmentedSelector(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .weight(1f)
+                    // Room by letters (mono, all as wide), softened so a lone digit keeps a good key.
+                    .weight(label.length + 4f)
                     .heightIn(min = 42.dp)
+                    .portusPressable(CircleShape, onClick = { onSelect(value) }, role = Role.RadioButton)
                     .clip(CircleShape)
                     .background(if (isSelected) colors.textPrimary else Color.Transparent)
-                    .clickable(role = Role.RadioButton) { onSelect(value) }
                     .padding(horizontal = 6.dp, vertical = 8.dp),
             ) {
                 Text(
@@ -338,6 +344,30 @@ fun <T> PortusSegmentedSelector(
                 )
             }
         }
+    }
+}
+
+/** The drawing of a switch: the row that holds it is the control, and says whether it is on. */
+@Composable
+fun PortusSwitch(checked: Boolean, enabled: Boolean = true) {
+    val colors = PortusThemeTokens.colors
+    val track by animateColorAsState(if (checked) colors.accent else colors.canvas, PortusMotion.arrive(), label = "switch-track")
+    val knob by animateColorAsState(if (checked) colors.onAccent else colors.textMuted, PortusMotion.arrive(), label = "switch-knob")
+    val travel by animateDpAsState(if (checked) 20.dp else 0.dp, PortusMotion.arrive(), label = "switch-travel")
+    Box(
+        contentAlignment = Alignment.CenterStart,
+        modifier = Modifier
+            .size(width = 48.dp, height = 28.dp)
+            .alpha(if (enabled) 1f else 0.38f)
+            .background(track, CircleShape)
+            .padding(4.dp),
+    ) {
+        Box(
+            Modifier
+                .offset { IntOffset(travel.roundToPx(), 0) }
+                .size(20.dp)
+                .background(knob, CircleShape),
+        )
     }
 }
 
@@ -354,9 +384,9 @@ fun PortusMiniPill(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .heightIn(min = 36.dp)
+            .portusPressable(CircleShape, onClick = onClick)
             .clip(CircleShape)
             .background(if (active) colors.accent else colors.surfaceElevated)
-            .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 6.dp),
     ) {
         Text(
@@ -408,9 +438,9 @@ fun PortusIconButton(
         modifier = modifier
             .size(size)
             .alpha(if (enabled) 1f else 0.38f)
+            .portusPressable(CircleShape, onClick = onClick, enabled = enabled)
             .clip(CircleShape)
-            .background(if (active) colors.accent else Color.Transparent)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .background(if (active) colors.accent else Color.Transparent),
     ) {
         Icon(
             imageVector = icon,
@@ -418,47 +448,5 @@ fun PortusIconButton(
             tint = tint ?: if (active) colors.onAccent else colors.textMuted,
             modifier = Modifier.size(iconSize),
         )
-    }
-}
-
-/** Tonal Instrument banner for contextual actions (paste here, upload shared files here...). */
-@Composable
-fun PortusActionBanner(
-    text: String,
-    modifier: Modifier = Modifier,
-    leading: ImageVector? = null,
-    content: @Composable () -> Unit,
-) {
-    val colors = PortusThemeTokens.colors
-    val mono = PortusThemeTokens.mono
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(colors.surfaceElevated)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-    ) {
-        if (leading != null) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(32.dp)
-                    .background(colors.accentSoft, CircleShape),
-            ) {
-                Icon(leading, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp))
-            }
-        }
-        Text(
-            text = text,
-            style = mono.meta,
-            color = colors.textPrimary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        content()
     }
 }
