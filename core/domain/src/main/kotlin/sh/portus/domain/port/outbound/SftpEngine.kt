@@ -93,6 +93,12 @@ interface UploadSource {
     fun close() = Unit
 }
 
+/** A file that is [sizeBytes] long, as far as its listing says. */
+class SmallFile(val path: RemotePath, val sizeBytes: Int)
+
+/** A file to create at [destination] with [contents], written to [temporary] first. */
+class SmallUpload(val destination: RemotePath, val temporary: RemotePath, val contents: ByteArray)
+
 /**
  * Segregated capability interface for streaming & pipelined transfers.
  * Implementations should open independent SFTP channels/sessions per transfer so
@@ -164,6 +170,26 @@ interface SftpTransferOps {
         isCancelled: () -> Boolean = { false },
     ): DomainResult<Long, SftpError> =
         DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
+
+    /**
+     * The contents of [files], many of them in the round trips of one. All are held in memory, so the
+     * caller keeps them few and small. Any that can not be read, or is not exactly as long as it said,
+     * is missing (all of them, for an engine that can not do this): [downloadTo] takes it or says why not.
+     */
+    suspend fun readSmallFiles(
+        files: List<SmallFile>,
+        isCancelled: () -> Boolean = { false },
+    ): Map<RemotePath, ByteArray> = emptyMap()
+
+    /**
+     * Creates [files], many of them in the round trips of one, and returns the destinations of the ones
+     * that are whole and in place. Any other leaves nothing behind, if the server can still be asked:
+     * [uploadFrom] takes it or says why not. On servers that keep to SFTP, a name that is taken is one of those.
+     */
+    suspend fun writeSmallFiles(
+        files: List<SmallUpload>,
+        isCancelled: () -> Boolean = { false },
+    ): Set<RemotePath> = emptySet()
 
     /**
      * Reads at most [maxBytes] bytes of [path] starting at [offset] (text previews, thumbnails).

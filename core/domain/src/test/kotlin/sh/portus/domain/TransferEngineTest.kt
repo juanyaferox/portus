@@ -29,10 +29,12 @@ import sh.portus.domain.contract.FakeSecretVault
 import sh.portus.domain.contract.FakeSftpEngine
 import sh.portus.domain.contract.FakeSftpSession
 import sh.portus.domain.contract.SequentialIdGenerator
+import sh.portus.domain.contract.SftpTransferOpsContractSuite
 import sh.portus.domain.contract.TestDispatcherProvider
 import sh.portus.domain.model.ConcurrentTransfers
 import sh.portus.domain.model.ConflictPolicy
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.KnownHost
 import sh.portus.domain.model.RemotePath
@@ -600,6 +602,111 @@ class TransferEngineTest {
         } finally {
             h.close()
         }
+    }
+
+    /** A tree of small and big files, one that can not be read and one whose size is not what the listing says. */
+    private fun Harness.mixedFolder() {
+        for (path in listOf("/srv/mix", "/srv/mix/empty", "/srv/mix/sub", "/srv/mix/sub/deeper")) folder(path)
+        repeat(90) { fs.putFile(RemotePath.of("/srv/mix/f$it.txt"), bytes(it * 37, seed = it + 1)) }
+        repeat(20) { fs.putFile(RemotePath.of("/srv/mix/sub/p$it.jpg"), bytes(100_000 + it, seed = it + 3)) }
+        fs.putFile(RemotePath.of("/srv/mix/sub/big.bin"), bytes(300_000, seed = 5))
+        fs.putFile(RemotePath.of("/srv/mix/sub/deeper/last"), bytes(9))
+        fs.putFile(RemotePath.of("/srv/mix/f91.txt"), bytes(50))
+        fs.nodes[RemotePath.of("/srv/mix/f91.txt")] = FakeSftpSession.fileNode(RemotePath.of("/srv/mix/f91.txt"), sizeBytes = 40)
+        fs.putFile(RemotePath.of("/srv/mix/f92.txt"), bytes(50))
+        fs.unreadable[RemotePath.of("/srv/mix/f92.txt")] = SftpError.PermissionDenied(RemotePath.of("/srv/mix/f92.txt"))
+    }
+
+    @Test
+    fun `a folder whose small files are read many at once gives the same zip, byte by byte`() = runTest {
+        val archives = listOf(false, true).map { atOnce ->
+            val h = Harness(this)
+            try {
+                h.connect()
+                h.mixedFolder()
+                h.fs.smallFilesAtOnce = atOnce
+                h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/mix")))
+                h.scope.advanceUntilIdle()
+
+                val state = h.task("mix.zip").state as TransferState.Completed
+                assertEquals(1, (state.outcome as TransferOutcome.SavedLocally).skippedEntries)
+                assertEquals(if (atOnce) 111 else 0, h.fs.filesAtOnce)
+                h.localFiles.downloadedFiles.getValue("mix.zip")
+            } finally {
+                h.close()
+            }
+        }
+        assertArrayEquals(archives[0], archives[1])
+    }
+
+    @Test
+    fun `pausing, cancelling or losing the link while small files are read together does what it does with one`() = runTest {
+        for (what in listOf("pause", "cancel", "drop")) {
+            val h = Harness(this)
+            try {
+                h.connect()
+                h.mixedFolder()
+                h.fs.smallFilesAtOnce = true
+                val gate = Channel<Unit>(Channel.UNLIMITED)
+                h.fs.chunkGate = { _, _ -> gate.receive() }
+                h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/mix")))
+                h.scope.advanceUntilIdle()
+                val id = h.task("mix.zip").id
+                assertTrue(h.task("mix.zip").state is TransferState.Running, "state=${h.task("mix.zip").state}")
+
+                when (what) {
+                    "pause" -> h.service.pauseTransfer(id)
+                    "cancel" -> h.service.cancelTransfer(id)
+                    else -> h.engine.lastSession!!.close()
+                }
+                repeat(if (what == "drop") 1_000 else 2) { gate.send(Unit) }
+                h.scope.advanceUntilIdle()
+                when (what) {
+                    "pause" -> {
+                        assertTrue(h.task("mix.zip").state is TransferState.Paused, "state=${h.task("mix.zip").state}")
+                        assertEquals(0, h.fs.filesAtOnce)
+                        h.service.resumeTransfer(id)
+                        repeat(1_000) { gate.send(Unit) }
+                        h.scope.advanceUntilIdle()
+                        assertEquals(111, h.fs.filesAtOnce, "the ones it was reading go together again")
+                    }
+                    "cancel" -> {
+                        assertEquals(TransferState.Cancelled, h.task("mix.zip").state)
+                        assertFalse(h.localFiles.downloadedFiles.containsKey("mix.zip"))
+                    }
+                }
+                if (what != "cancel") {
+                    assertTrue(h.task("mix.zip").state is TransferState.Completed, "$what: ${h.task("mix.zip").state}")
+                    assertEquals(117, unzip(h.localFiles.downloadedFiles.getValue("mix.zip")).size, what)
+                }
+            } finally {
+                h.close()
+            }
+        }
+    }
+
+    @Test
+    fun `a phone that fills up while packing files read together says so`() = runTest {
+        val h = Harness(this)
+        try {
+            h.connect()
+            h.mixedFolder()
+            h.fs.smallFilesAtOnce = true
+            h.localFiles.fullAfterBytes = 100_000
+
+            h.service.enqueueDownloads(h.hostId, listOf(RemotePath.of("/srv/mix")))
+            h.scope.advanceUntilIdle()
+
+            assertEquals(TransferState.Failed(SftpError.Failed(FailureReason.LOCAL_STORAGE_FULL)), h.task("mix.zip").state)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `the fake server moves small files at once like a real one`() = runTest {
+        val fs = FakeRemoteFileSystem().apply { smallFilesAtOnce = true }
+        SftpTransferOpsContractSuite.verifySmallFiles(FakeSftpSession(RemotePath.of("/srv"), fs = fs), RemotePath.of("/srv"))
     }
 
     @Test

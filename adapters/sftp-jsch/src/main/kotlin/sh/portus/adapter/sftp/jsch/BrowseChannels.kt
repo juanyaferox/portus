@@ -1,5 +1,6 @@
 package sh.portus.adapter.sftp.jsch
 
+import com.jcraft.jsch.Channel
 import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
@@ -10,6 +11,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import sh.portus.domain.model.RemotePath
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -17,11 +19,18 @@ import java.util.concurrent.CopyOnWriteArrayList
 internal class BrowseTimeoutException(cause: Throwable? = null) : IOException("El servidor tardó demasiado en responder", cause)
 
 /** One browse or file-management operation: its own [channel], and the signs of life that keep it going. */
-internal class BrowseOp {
+internal class BrowseOp(private val session: Session, private val openTimeoutMs: Int) {
     lateinit var channel: ChannelSftp
 
     /** Every channel opened for it: all of them are closed to cut it short. */
-    private val channels = CopyOnWriteArrayList<ChannelSftp>()
+    private val channels = CopyOnWriteArrayList<Channel>()
+
+    /** A second channel, for asking many things at once. Null when the server has no room for it: [channel] does it all then. */
+    private val batch: SftpBatch? by lazy {
+        val opening = SftpBatch(session, onProgress = ::touch)
+        track(opening.channel)
+        orNull { opening.also { it.open(openTimeoutMs) } }
+    }
 
     @Volatile
     private var lastSign = System.nanoTime()
@@ -40,25 +49,70 @@ internal class BrowseOp {
         lastSign = System.nanoTime()
     }
 
-    /** Lists [path] streamingly so each entry from the server resets the silence timer. */
-    fun lsEntries(path: String): List<ChannelSftp.LsEntry> {
-        val entries = ArrayList<ChannelSftp.LsEntry>()
-        channel.ls(path) { entry ->
+    /**
+     * Lists [path] streamingly so each entry from the server resets the silence timer. The server hands
+     * out a folder in pages of a hundred names or so: past the first few, the rest are asked for together.
+     */
+    fun lsEntries(path: RemotePath): List<SftpEntry> {
+        val start = lsUpTo(LONG_FOLDER, path)
+        if (start.size < LONG_FOLDER) return start
+        return orNull { batch?.let { listAtOnce(it, path) } } ?: lsUpTo(Int.MAX_VALUE, path)
+    }
+
+    private fun lsUpTo(limit: Int, path: RemotePath): List<SftpEntry> {
+        val entries = ArrayList<SftpEntry>()
+        channel.ls(path.value) { entry ->
             if (isAborted) return@ls ChannelSftp.LsEntrySelector.BREAK
             touch()
-            entries.add(entry)
-            ChannelSftp.LsEntrySelector.CONTINUE
+            val attrs = entry.attrs
+            entries.add(SftpEntry(entry.filename, entry.longname, SftpAttrs(attrs.size, attrs.uId, attrs.gId, attrs.permissions, attrs.mTime)))
+            if (entries.size < limit) ChannelSftp.LsEntrySelector.CONTINUE else ChannelSftp.LsEntrySelector.BREAK
         }
         if (isAborted) throw IOException("Operación cancelada")
         return entries
     }
 
+    /** All of [path], or null if the server says anything but names until the end. */
+    private fun listAtOnce(batch: SftpBatch, path: RemotePath): List<SftpEntry>? {
+        val handle = batch.ask(listOf(SftpRequest.openFolder(path))).single().handle() ?: return null
+        val entries = ArrayList<SftpEntry>()
+        while (true) {
+            for (page in batch.ask(List(PAGES_AT_ONCE) { SftpRequest.readFolder(handle) })) {
+                if (page.isEnd) {
+                    batch.ask(listOf(SftpRequest.close(handle)))
+                    return entries
+                }
+                entries += page.entries() ?: return null
+            }
+        }
+    }
+
+    /**
+     * The answers to [requests], a hundred to a round trip; none from where the server stopped answering
+     * them, or for all of them if it has no room for the channel.
+     */
+    fun askAtOnce(requests: List<SftpRequest>): List<SftpReply?> {
+        val answers = ArrayList<SftpReply?>(requests.size)
+        // A channel costs three round trips to open: not for a couple of requests.
+        val asking = if (requests.size < WORTH_A_CHANNEL) null else batch
+        orNull { asking?.let { requests.chunked(REQUESTS_AT_ONCE).forEach { some -> answers += it.ask(some) } } }
+        return answers + arrayOfNulls(requests.size - answers.size)
+    }
+
+    /** What [fast] says, or null when it fails: whoever called then goes one by one, and finds out why. */
+    private fun <T> orNull(fast: () -> T?): T? = try {
+        fast()
+    } catch (e: Exception) {
+        if (isAborted) throw e
+        null
+    }
+
     /** Has [extra] closed as well when the operation is cut short. */
-    fun track(extra: ChannelSftp) {
+    fun track(extra: Channel) {
         channels.add(extra)
     }
 
-    fun untrack(extra: ChannelSftp) {
+    fun untrack(extra: Channel) {
         channels.remove(extra)
     }
 
@@ -82,6 +136,14 @@ internal class BrowseOp {
 
     /** Closes what was opened and never got to be [kept]. */
     fun closeAllBut(kept: ChannelSftp?) = channels.forEach { if (it !== kept) it.disconnect() }
+
+    private companion object {
+        /** Names from which a folder is worth listing anew with several pages on their way. */
+        const val LONG_FOLDER = 500
+        const val PAGES_AT_ONCE = 32
+        const val REQUESTS_AT_ONCE = 100
+        const val WORTH_A_CHANNEL = 5
+    }
 }
 
 /**
@@ -117,7 +179,7 @@ internal class BrowseChannels(
 
     /** Runs [block] on a channel of its own, giving it up once the server is silent for [silenceMillis]. */
     suspend fun <T> run(silenceMillis: Long, block: BrowseOp.() -> T): T {
-        val op = BrowseOp()
+        val op = BrowseOp(session, openTimeoutMs)
         var channel: ChannelSftp? = null
         var reusable = false
         try {

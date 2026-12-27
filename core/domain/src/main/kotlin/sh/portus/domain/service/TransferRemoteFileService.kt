@@ -46,6 +46,7 @@ import sh.portus.domain.model.TransferState
 import sh.portus.domain.model.TransferTask
 import sh.portus.domain.model.UploadPlan
 import sh.portus.domain.model.isUnanswered
+import sh.portus.domain.model.localSaveReason
 import sh.portus.domain.model.map
 import sh.portus.domain.port.inbound.OpenReadyEvent
 import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
@@ -61,6 +62,8 @@ import sh.portus.domain.port.outbound.NoOpTransferBackgroundBridge
 import sh.portus.domain.port.outbound.PreferencesRepository
 import sh.portus.domain.port.outbound.RandomAccessSink
 import sh.portus.domain.port.outbound.SftpSession
+import sh.portus.domain.port.outbound.SftpTransferOps
+import sh.portus.domain.port.outbound.SmallUpload
 import sh.portus.domain.port.outbound.TransferBackgroundBridge
 import sh.portus.domain.port.outbound.UploadSource
 import java.io.IOException
@@ -866,11 +869,15 @@ class TransferRemoteFileService(
         plan: ArchivePlan,
         progress: ArchiveProgress,
     ): DomainResult<Long, SftpError> {
-        for (item in plan.items) {
+        val ahead = ArchiveReadAhead(plan.items, isInterrupted = { control.isInterrupted })
+        for ((index, item) in plan.items.withIndex()) {
             when (item) {
                 is ArchiveItem.Folder -> zip.addFolder(item.zipPath, item.modifiedAtEpochMillis, item.mode)
                 is ArchiveItem.File -> {
-                    when (val packed = packArchiveFile(task, control, lease, tracker, zip, item, progress)) {
+                    val readAhead: suspend (SftpTransferOps) -> ByteArray? = { ops ->
+                        ahead.contentsAt(index) { files -> ops.readSmallFiles(files, isCancelled = { control.isInterrupted }) }
+                    }
+                    when (val packed = packArchiveFile(task, control, lease, tracker, zip, item, progress, readAhead)) {
                         is DomainResult.Success -> {
                             progress.done += packed.value
                             progress.total += packed.value - item.plannedBytes
@@ -896,6 +903,7 @@ class TransferRemoteFileService(
         zip: ZipArchiveWriter,
         item: ArchiveItem.File,
         progress: ArchiveProgress,
+        readAhead: suspend (SftpTransferOps) -> ByteArray?,
     ): DomainResult<Long, SftpError> {
         val mark = zip.position
         val planned = item.plannedBytes
@@ -909,6 +917,7 @@ class TransferRemoteFileService(
                 // Every attempt (a reconnection inside withActiveSession too) packs the file anew.
                 zip.rewindTo(mark)
                 if (attempts++ > 0) tracker.startAttempt(progress.done, progress.total)
+                val contents = readAhead(ops)
                 val entry = zip.beginFile(
                     zipPath = item.zipPath,
                     modifiedAtEpochMillis = item.modifiedAtEpochMillis,
@@ -916,15 +925,21 @@ class TransferRemoteFileService(
                     compress = !FolderArchive.isAlreadyCompressed(item.zipPath),
                     sizeHint = item.sizeBytes,
                 )
-                val downloaded = ops.downloadTo(
-                    path = item.remotePath,
-                    destination = entry,
-                    onProgress = { bytes, fileSize ->
-                        val size = if (fileSize > 0L) fileSize else planned
-                        tracker.onProgress(progress.done + bytes, progress.total - planned + size)
-                    },
-                    isCancelled = { control.isInterrupted },
-                )
+                val onProgress = { bytes: Long, fileSize: Long ->
+                    val size = if (fileSize > 0L) fileSize else planned
+                    tracker.onProgress(progress.done + bytes, progress.total - planned + size)
+                }
+                val downloaded = if (contents == null) {
+                    ops.downloadTo(item.remotePath, destination = entry, onProgress, isCancelled = { control.isInterrupted })
+                } else {
+                    try {
+                        entry.write(contents)
+                        onProgress(planned, planned)
+                        DomainResult.ok(planned)
+                    } catch (io: IOException) {
+                        DomainResult.err(SftpError.Failed(io.localSaveReason()))
+                    }
+                }
                 if (downloaded is DomainResult.Success) zip.finishFile()
                 downloaded
             }
@@ -1172,6 +1187,71 @@ class TransferRemoteFileService(
             }
         }
 
+        /** All of [file], if it is as small now as its folder said. */
+        suspend fun readWhole(file: LocalFolderFile): ByteArray? {
+            val source = (localSourceGateway.open(file.ref) as? DomainResult.Success)?.value ?: return null
+            try {
+                if (source.sizeBytes !in 0L..SmallFilesRoom.MAX_FILE_BYTES) return null
+                val contents = ByteArray(source.sizeBytes.toInt())
+                var filled = 0
+                while (filled < contents.size) {
+                    val read = source.readAt(filled.toLong(), contents, filled, contents.size - filled)
+                    if (read <= 0) return null
+                    filled += read
+                }
+                return contents
+            } catch (_: Exception) {
+                return null
+            } finally {
+                runCatching { source.close() }
+            }
+        }
+
+        fun fileArrived(file: LocalFolderFile, finalSize: Long) {
+            memory.doneFiles[file.relativePath] = finalSize
+            synchronized(stateLock) {
+                inFlight.remove(file.relativePath)
+                val prev = plannedSizes.remove(file.relativePath) ?: 0L
+                totalBytes = (totalBytes - prev + finalSize).coerceAtLeast(0L)
+                completedBytes += finalSize
+                done++
+            }
+            publishFolderFiles()
+            reportProgress()
+        }
+
+        /**
+         * Uploads small files together and returns the ones that did not make it, for [uploadOneFile] to
+         * retry, wait for or count as failed.
+         */
+        suspend fun uploadTogether(files: List<LocalFolderFile>, workerLease: PermitLease): List<LocalFolderFile> {
+            val uploads = LinkedHashMap<LocalFolderFile, SmallUpload>()
+            for (file in files) {
+                val finalPath = task.remotePath.resolveInside(file.relativePath)
+                val parentRes = ensureDir(finalPath.parent(), workerLease)
+                if (parentRes is DomainResult.Failure && !parentRes.error.isFileScoped() && parentRes.error !is SftpError.Cancelled) {
+                    fatalError.compareAndSet(null, parentRes.error)
+                }
+                if (control.isCancelled || fatalError.get() != null) return files
+                val contents = if (parentRes is DomainResult.Success) readWhole(file) else null
+                if (contents != null) uploads[file] = SmallUpload(finalPath, uploadTempPathFor(finalPath), contents)
+            }
+            // Two phone names can end up as the same one on the server: those go one after the other.
+            uploads.values.groupBy { it.destination }.values.filter { it.size > 1 }.flatten().let(uploads.values::removeAll)
+
+            val sent = runAttempts(task, control, workerLease, tracker) {
+                val placed = coordinator.withConnectedSession(task.hostId) { session ->
+                    DomainResult.ok(session.transferOps?.writeSmallFiles(uploads.values.toList(), isCancelled = { control.isInterrupted }).orEmpty())
+                }
+                // Never a failure to retry here: that is for each file by itself.
+                DomainResult.ok((placed as? DomainResult.Success)?.value.orEmpty())
+            }
+            val placed = (sent as? DomainResult.Success)?.value.orEmpty()
+            val arrived = uploads.filterValues { it.destination in placed }
+            for ((file, upload) in arrived) fileArrived(file, upload.contents.size.toLong())
+            return files - arrived.keys
+        }
+
         suspend fun uploadOneFile(file: LocalFolderFile, workerLease: PermitLease) {
             val finalPath = task.remotePath.resolveInside(file.relativePath)
             val parentRes = ensureDir(finalPath.parent(), workerLease)
@@ -1259,17 +1339,7 @@ class TransferRemoteFileService(
 
             when (result) {
                 is DomainResult.Success -> {
-                    val finalSize = result.value
-                    memory.doneFiles[file.relativePath] = finalSize
-                    synchronized(stateLock) {
-                        inFlight.remove(file.relativePath)
-                        val prev = plannedSizes.remove(file.relativePath) ?: 0L
-                        totalBytes = (totalBytes - prev + finalSize).coerceAtLeast(0L)
-                        completedBytes += finalSize
-                        done++
-                    }
-                    publishFolderFiles()
-                    reportProgress()
+                    fileArrived(file, result.value)
                 }
                 is DomainResult.Failure -> {
                     synchronized(stateLock) {
@@ -1361,9 +1431,11 @@ class TransferRemoteFileService(
             }
 
             val workerCount = permits.limitValue.coerceAtLeast(1)
+            val queue = FolderWorkQueue(entries)
             val workers = List(workerCount) {
                 launch {
-                    for (entry in entries) {
+                    while (true) {
+                        val batch = queue.next() ?: break
                         if (control.isCancelled || fatalError.get() != null) break
                         if (!awaitPauseIfNeeded()) break
                         val workerLease = PermitLease(permits, enabled = true)
@@ -1376,7 +1448,7 @@ class TransferRemoteFileService(
                                 if (!control.isPaused) break
                                 workerLease.release()
                             }
-                            when (entry) {
+                            when (val entry = batch.first()) {
                                 is LocalFolderEntry.Folder -> {
                                     val res = ensureDir(task.remotePath.resolveInside(entry.relativePath), workerLease)
                                     if (res is DomainResult.Failure && !control.isCancelled && res.error !is SftpError.Cancelled) {
@@ -1389,7 +1461,12 @@ class TransferRemoteFileService(
                                     }
                                 }
                                 is LocalFolderEntry.File -> {
-                                    uploadOneFile(entry.file, workerLease)
+                                    if (batch.size == 1) {
+                                        uploadOneFile(entry.file, workerLease)
+                                    } else {
+                                        val files = batch.map { (it as LocalFolderEntry.File).file }
+                                        queue.sendAlone(uploadTogether(files, workerLease).map(LocalFolderEntry::File))
+                                    }
                                     if (fatalError.get() != null) walker.cancel()
                                 }
                             }

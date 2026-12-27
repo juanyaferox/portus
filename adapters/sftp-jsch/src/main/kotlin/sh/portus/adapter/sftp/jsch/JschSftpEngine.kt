@@ -38,6 +38,8 @@ import sh.portus.domain.port.outbound.SftpEngine
 import sh.portus.domain.port.outbound.SftpSession
 import sh.portus.domain.port.outbound.ServerShellOps
 import sh.portus.domain.port.outbound.SftpTransferOps
+import sh.portus.domain.port.outbound.SmallFile
+import sh.portus.domain.port.outbound.SmallUpload
 import sh.portus.domain.port.outbound.UploadSource
 import java.io.ByteArrayInputStream
 import java.io.EOFException
@@ -374,6 +376,8 @@ internal class JschSftpSession(
         telemetry = telemetry,
     )
 
+    private val smallFiles = SmallFileTransfers(session, transferPool)
+
     override val isAlive: Boolean
         get() = !browseChannels.isClosed && session.isConnected
 
@@ -465,6 +469,12 @@ internal class JschSftpSession(
             isCancelled = isCancelled,
         )
 
+        override suspend fun readSmallFiles(files: List<SmallFile>, isCancelled: () -> Boolean): Map<RemotePath, ByteArray> =
+            smallFiles.read(files, isCancelled)
+
+        override suspend fun writeSmallFiles(files: List<SmallUpload>, isCancelled: () -> Boolean): Set<RemotePath> =
+            smallFiles.write(files, isCancelled)
+
         override suspend fun readRange(
             path: RemotePath,
             offset: Long,
@@ -529,13 +539,14 @@ internal class JschSftpSession(
     }
 
     override suspend fun listDirectory(path: RemotePath): DomainResult<List<RemoteNode>, SftpError> = execute(path) {
-        val entries = lsEntries(path.value)
+        val entries = lsEntries(path)
         // JSch answers `ls` of a plain file with that file alone (it globs the parent folder for its
         // name), which would read as a folder holding itself. Only that shape costs an extra stat.
         val single = entries.singleOrNull()
         if (single != null && single.filename == path.name && !channel.stat(path.value).isDir) {
             throw ExpectedFailure(SftpError.NotADirectory(path))
         }
+        val links = targetsOf(entries.filter { it.attrs.isLink }.map { path.resolve(it.filename) })
         val result = ArrayList<RemoteNode>(entries.size)
         for (entry in entries) {
             if (isAborted) throw IOException("Operación cancelada")
@@ -549,10 +560,7 @@ internal class JschSftpSession(
 
             val node: RemoteNode = when {
                 attrs.isLink -> {
-                    touch()
-                    val linkTarget = runCatching { channel.readlink(childPath.value) }.getOrDefault("")
-                    val targetIsDir = runCatching { channel.stat(childPath.value).isDir }.getOrDefault(false)
-                    touch()
+                    val (linkTarget, targetIsDir) = links.getValue(childPath)
                     RemoteNode.Symlink(
                         name = name,
                         path = childPath,
@@ -587,6 +595,23 @@ internal class JschSftpSession(
             result += node
         }
         result
+    }
+
+    /** Where each of [links] leads and whether that is a folder; nowhere if the server does not say. */
+    private fun BrowseOp.targetsOf(links: List<RemotePath>): Map<RemotePath, Pair<String, Boolean>> {
+        val answers = askAtOnce(links.flatMap { listOf(SftpRequest.readLink(it), SftpRequest.stat(it)) })
+        return links.withIndex().associate { (index, link) ->
+            val target = answers[2 * index]
+            val folder = answers[2 * index + 1]
+            if (isAborted) throw IOException("Operación cancelada")
+            touch()
+            link to Pair(
+                if (target != null) target.entries()?.firstOrNull()?.filename.orEmpty()
+                else runCatching { channel.readlink(link.value) }.getOrDefault(""),
+                if (folder != null) folder.attrs()?.isDir == true
+                else runCatching { channel.stat(link.value).isDir }.getOrDefault(false),
+            )
+        }
     }
 
     override suspend fun stat(path: RemotePath): DomainResult<RemoteNode, SftpError> = execute(path) {
@@ -685,11 +710,19 @@ internal class JschSftpSession(
             return
         }
         if (recursive) {
-            val entries = lsEntries(path.value)
-            for (entry in entries) {
+            val entries = lsEntries(path).filter { it.filename != "." && it.filename != ".." }
+            // What the listing calls a folder is looked at again by itself: it could be a link to one.
+            val (folders, files) = entries.partition { it.attrs.isDir }
+            val removed = askAtOnce(files.map { SftpRequest.remove(path.resolve(it.filename)) }).map { it?.isOk == true }
+            // One that stays goes again by itself, to find out why.
+            for (entry in files.filterIndexed { index, _ -> !removed[index] } + folders) {
                 if (isAborted) throw IOException("Operación cancelada")
-                if (entry.filename == "." || entry.filename == "..") continue
-                deleteRecursive(path.resolve(entry.filename), recursive = true)
+                try {
+                    deleteRecursive(path.resolve(entry.filename), recursive = true)
+                } catch (e: SftpException) {
+                    // Gone since it was listed, or removed by a request whose answer got lost: already deleted.
+                    if (e.id != ChannelSftp.SSH_FX_NO_SUCH_FILE) throw e
+                }
             }
         }
         channel.rmdir(path.value)
@@ -701,7 +734,7 @@ internal class JschSftpSession(
         val attrs = channel.lstat(from.value)
         if (attrs.isDir && !attrs.isLink) {
             channel.mkdir(to.value)
-            val entries = lsEntries(from.value)
+            val entries = lsEntries(from)
             for (entry in entries) {
                 if (isAborted) throw IOException("Operación cancelada")
                 if (entry.filename == "." || entry.filename == "..") continue
