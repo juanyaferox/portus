@@ -80,6 +80,8 @@ internal class AdjustablePermits(initialLimit: Int) {
 
     val inUse: Int get() = synchronized(lock) { used }
 
+    val limitValue: Int get() = synchronized(lock) { limit }
+
     private fun dispatchLocked() {
         while (used < limit && waiters.isNotEmpty()) {
             val next = waiters.removeFirst()

@@ -21,7 +21,6 @@ import kotlinx.coroutines.withContext
 import sh.portus.domain.model.ByteSpan
 import sh.portus.domain.model.ConnectionTarget
 import sh.portus.domain.model.DomainResult
-import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemoteNode
@@ -30,18 +29,17 @@ import sh.portus.domain.model.ResolvedCredentials
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.outbound.HostKeyVerificationResult
 import sh.portus.domain.port.outbound.HostKeyVerifier
-import sh.portus.domain.port.outbound.HostReachabilityProbe
 import sh.portus.domain.port.outbound.RandomAccessSink
 import sh.portus.domain.port.outbound.SftpEngine
 import sh.portus.domain.port.outbound.SftpSession
+import sh.portus.domain.port.outbound.ServerShellOps
 import sh.portus.domain.port.outbound.SftpTransferOps
 import sh.portus.domain.port.outbound.UploadSource
+import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.net.ConnectException
-import java.net.InetSocketAddress
 import java.net.NoRouteToHostException
-import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -298,24 +296,6 @@ class JschSftpEngine(
     }
 }
 
-/**
- * Fast, non-intrusive TCP reachability probe for auto-connect discovery on startup.
- */
-class TcpHostReachabilityProbe : HostReachabilityProbe {
-    override suspend fun isReachable(address: HostAddress, timeoutMillis: Long): Boolean =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                Socket().use { socket ->
-                    socket.connect(
-                        InetSocketAddress(address.normalizedHost, address.port),
-                        timeoutMillis.toInt().coerceIn(200, 5_000),
-                    )
-                }
-                true
-            }.getOrDefault(false)
-        }
-}
-
 internal class JschSftpSession(
     private val session: Session,
     private val channel: ChannelSftp,
@@ -339,6 +319,8 @@ internal class JschSftpSession(
 
     override val isAlive: Boolean
         get() = session.isConnected && channel.isConnected
+
+    override val serverShell: ServerShellOps = JschServerShell(session)
 
     override val transferOps: SftpTransferOps = object : SftpTransferOps {
         override fun readChunks(path: RemotePath, chunkSizeBytes: Int): Flow<ByteArray> = flow {
@@ -601,6 +583,18 @@ internal class JschSftpSession(
 
     override suspend fun mkdir(path: RemotePath): DomainResult<Unit, SftpError> = execute(path) {
         channel.mkdir(path.value)
+    }
+
+    override suspend fun createFile(path: RemotePath): DomainResult<Unit, SftpError> = execute(path) {
+        // SFTP v3 through JSch has no exclusive create: look first, and never write over a name.
+        val taken = try {
+            channel.lstat(path.value)
+            true
+        } catch (e: SftpException) {
+            if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) false else throw e
+        }
+        if (taken) throw ExpectedFailure(SftpError.AlreadyExists(path))
+        channel.put(ByteArrayInputStream(ByteArray(0)), path.value, ChannelSftp.OVERWRITE)
     }
 
     override suspend fun rename(from: RemotePath, to: RemotePath): DomainResult<Unit, SftpError> = execute(to) {

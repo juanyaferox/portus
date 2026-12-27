@@ -15,7 +15,9 @@ import sh.portus.domain.model.ActiveSessionInfo
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.FileKindClassifier
 import sh.portus.domain.model.GridColumns
+import sh.portus.domain.model.CopyReport
 import sh.portus.domain.model.HostId
+import sh.portus.domain.model.map
 import sh.portus.domain.model.HostWithBookmarks
 import sh.portus.domain.model.PermissionBit
 import sh.portus.domain.model.PermissionScope
@@ -43,6 +45,7 @@ import sh.portus.domain.port.inbound.ThumbnailUseCase
 import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
 import sh.portus.domain.service.ByteSizeFormatter
 import sh.portus.domain.service.FolderArchive
+import sh.portus.presentation.transfers.TransferBatches
 import sh.portus.domain.service.NameTruncator
 import sh.portus.domain.service.NodeSorter
 import sh.portus.presentation.common.UiMessage
@@ -70,6 +73,9 @@ class BrowserStore(
     val state: StateFlow<BrowserState> = _state.asStateFlow()
 
     private val _effects = MutableSharedFlow<BrowserEffect>(extraBufferCapacity = 16)
+
+    /** Downloads are told when they are saved; a big one also while it runs. */
+    private val downloadBatches = TransferBatches(transferRemoteFile.tasks, scope)
     val effects: SharedFlow<BrowserEffect> = _effects.asSharedFlow()
 
     private var rawNodes: List<RemoteNode> = emptyList()
@@ -84,6 +90,9 @@ class BrowserStore(
     /** OPEN_PREVIEW transfers this store started for an external app (the viewer tracks its own). */
     private val externalOpenRequests = ConcurrentHashMap.newKeySet<TransferId>()
     private val seenUploadCompletions = HashSet<TransferId>()
+
+    /** Folders inside the visible one that uploads were seen heading into (refreshed for once). */
+    private val seenNewFolders = HashSet<String>()
 
     // Re-projection caches (main thread only, like the rest of the store's mutable state).
     private var sortedSource: List<RemoteNode>? = null
@@ -295,24 +304,28 @@ class BrowserStore(
             }
 
             BrowserIntent.ToggleSelectionMode -> {
-                val enable = !_state.value.selectionMode
-                _state.update {
-                    it.copy(
-                        selectionMode = enable,
-                        selectedPaths = if (enable) it.selectedPaths else emptySet(),
-                    )
+                if (_state.value.selectionMode) {
+                    _state.update { it.copy(selectionMode = false, selectedPaths = emptySet()) }
+                } else {
+                    enterSelection(_state.value.selectedPaths)
                 }
                 reprojectState()
             }
             BrowserIntent.SelectAll -> {
-                val all = _state.value.items.map { it.path }.toSet()
-                _state.update { it.copy(selectionMode = true, selectedPaths = all) }
+                enterSelection(_state.value.items.map { it.path }.toSet())
                 reprojectState()
             }
+            BrowserIntent.OpenAddBar -> _state.update { it.copy(addBarOpen = it.canBrowse && !it.selectionMode) }
+            BrowserIntent.CloseAddBar -> _state.update { it.copy(addBarOpen = false) }
+            BrowserIntent.OpenPasteSheet -> _state.update {
+                if (it.canPasteHere) it.copy(pasteSheetOpen = true, addBarOpen = false) else it
+            }
+            BrowserIntent.DismissPasteSheet -> _state.update { it.copy(pasteSheetOpen = false) }
             BrowserIntent.ClearSelection -> clearSelectionState()
 
+            BrowserIntent.OpenCreateFile -> _state.update { it.copy(dialog = BrowserDialogUi.CreateFile(), addBarOpen = false) }
             BrowserIntent.OpenCreateFolder -> _state.update {
-                it.copy(dialog = BrowserDialogUi.CreateFolder())
+                it.copy(dialog = BrowserDialogUi.CreateFolder(), addBarOpen = false)
             }
             BrowserIntent.OpenEditPath -> _state.update {
                 it.copy(dialog = BrowserDialogUi.EditPath(it.currentPath))
@@ -360,7 +373,7 @@ class BrowserStore(
 
             is BrowserIntent.StageClipboard -> stageClipboard(intent.paths, intent.mode)
             BrowserIntent.PasteClipboard -> pasteClipboard()
-            BrowserIntent.CancelClipboard -> _state.update { it.copy(clipboard = null) }
+            BrowserIntent.CancelClipboard -> _state.update { it.copy(clipboard = null, pasteSheetOpen = false) }
 
             BrowserIntent.OpenHostPicker -> _state.update { it.copy(hostPicker = buildHostPicker()) }
             BrowserIntent.DismissHostPicker -> _state.update { it.copy(hostPicker = null) }
@@ -669,35 +682,33 @@ class BrowserStore(
     private fun downloadPaths(paths: List<String>) {
         val hostId = _state.value.activeHostId ?: return
         if (paths.isEmpty()) return
-        val folders = paths.filter { path -> rawNodes.find { it.path.value == path }?.isNavigableDirectory == true }
         clearSelectionState()
         scope.launch {
             val remotePaths = paths.map { RemotePath.of(it) }
             when (val res = transferRemoteFile.enqueueDownloads(HostId(hostId), remotePaths)) {
-                is DomainResult.Success -> {
-                    val destination = transferRemoteFile.downloadsDisplayLabel
-                    val message = when {
-                        res.value <= 0 -> null
-                        folders.isEmpty() -> UiMessage.TransfersQueued(res.value, destination)
-                        else -> UiMessage.ArchivesQueued(
-                            archiveNames = folders.map { FolderArchive.fileNameFor(RemotePath.of(it)) },
-                            otherDownloads = (res.value - folders.size).coerceAtLeast(0),
-                            destination = destination,
-                        )
-                    }
-                    message?.let { _effects.emit(BrowserEffect.ShowMessage(it)) }
+                is DomainResult.Success -> downloadBatches.followDownloads(res.value, transferRemoteFile.downloadsDisplayLabel) {
+                    _effects.emit(BrowserEffect.ShowMessage(it))
                 }
                 is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
             }
         }
     }
 
-    /** Refreshes the listing when an upload into the visible directory finishes. */
+    /**
+     * Refreshes the listing when an upload into the visible directory finishes, and once when uploads
+     * head into a folder inside it that the listing does not show yet (a phone folder being uploaded).
+     */
     private fun onTransfersChanged(tasks: List<TransferTask>) {
         val state = _state.value
         var refreshNeeded = false
         for (task in tasks) {
             if (task.purpose != TransferPurpose.UPLOAD) continue
+            if (task.hostId.value == state.activeHostId) {
+                val folder = folderInside(task.remotePath, state.currentPath)
+                if (folder != null && state.items.none { it.fullName == folder } && seenNewFolders.add("${state.currentPath}/$folder")) {
+                    refreshNeeded = true
+                }
+            }
             val completed = task.state as? TransferState.Completed ?: continue
             if (!seenUploadCompletions.add(task.id)) continue
             val uploaded = (completed.outcome as? TransferOutcome.Uploaded)?.remotePath ?: continue
@@ -708,9 +719,14 @@ class BrowserStore(
         if (refreshNeeded) refresh(isPullRefresh = false)
     }
 
+    /** Selecting takes the dock: the «+» bar closes. The one way into selection. */
+    private fun enterSelection(paths: Set<String>) {
+        _state.update { it.copy(selectionMode = true, selectedPaths = paths, addBarOpen = false) }
+    }
+
     private fun onLongPressItem(path: String) {
         if (!_state.value.selectionMode) {
-            _state.update { it.copy(selectionMode = true, selectedPaths = setOf(path)) }
+            enterSelection(setOf(path))
             reprojectState()
         } else {
             toggleSelectedPath(path)
@@ -831,6 +847,7 @@ class BrowserStore(
         _state.update { current ->
             val updated = when (val d = current.dialog) {
                 is BrowserDialogUi.CreateFolder -> d.copy(name = value)
+                is BrowserDialogUi.CreateFile -> d.copy(name = value)
                 is BrowserDialogUi.Rename -> d.copy(newName = value)
                 is BrowserDialogUi.EditPath -> d.copy(rawPath = value)
                 is BrowserDialogUi.AddBookmark -> d.copy(label = value)
@@ -852,6 +869,16 @@ class BrowserStore(
         _state.update { it.copy(dialog = null) }
 
         when (dialog) {
+            is BrowserDialogUi.CreateFile -> scope.launch {
+                val parent = RemotePath.of(_state.value.currentPath)
+                when (val res = mutateRemote.createFile(HostId(hostId), parent, dialog.name)) {
+                    is DomainResult.Success -> {
+                        _effects.emit(BrowserEffect.ShowMessage(UiMessage.FileCreated(res.value.name)))
+                        refresh(isPullRefresh = false)
+                    }
+                    is DomainResult.Failure -> _effects.emit(BrowserEffect.ShowMessage(res.error.toUiMessage()))
+                }
+            }
             is BrowserDialogUi.CreateFolder -> scope.launch {
                 val parent = RemotePath.of(_state.value.currentPath)
                 when (val res = mutateRemote.createDirectory(HostId(hostId), parent, dialog.name)) {
@@ -902,9 +929,15 @@ class BrowserStore(
     private fun stageClipboard(paths: List<String>, mode: ClipboardMode) {
         val hostId = _state.value.activeHostId ?: return
         if (paths.isEmpty()) return
+        // What the listing shows of each, now: the paste sheet tells names and sizes later.
+        val shown = _state.value.items.associateBy { it.path }
+        val items = paths.map { path ->
+            shown[path]?.let { ClipItemUi(it.fullName, it.sizeBytes, it.isDirectory) }
+                ?: ClipItemUi(path.substringAfterLast('/'), -1L, isDirectory = false)
+        }
         _state.update {
             it.copy(
-                clipboard = ClipboardUi(hostId, paths, mode),
+                clipboard = ClipboardUi(hostId, paths, mode, items),
                 selectionMode = false,
                 selectedPaths = emptySet(),
                 inspector = null,
@@ -923,20 +956,21 @@ class BrowserStore(
         val destDir = RemotePath.of(_state.value.currentPath)
         val sources = clip.paths.map { RemotePath.of(it) }
 
-        _state.update { it.copy(isMutating = true) }
+        _state.update { it.copy(isMutating = true, pasteSheetOpen = false) }
         scope.launch {
             val res = when (clip.mode) {
                 ClipboardMode.COPY -> mutateRemote.copyAll(HostId(hostId), sources, destDir)
-                ClipboardMode.MOVE -> mutateRemote.moveAll(HostId(hostId), sources, destDir)
+                ClipboardMode.MOVE -> mutateRemote.moveAll(HostId(hostId), sources, destDir).map { CopyReport(it) }
             }
             _state.update { it.copy(isMutating = false) }
             when (res) {
                 is DomainResult.Success -> {
                     _state.update { it.copy(clipboard = null) }
-                    val msg = if (clip.mode == ClipboardMode.MOVE) {
-                        UiMessage.Moved(res.value)
-                    } else {
-                        UiMessage.Copied(res.value)
+                    // A copy that had to go through the phone says that, which also tells it was copied.
+                    val msg = when {
+                        res.value.serverCopyTurnedOff -> UiMessage.ServerCopyTurnedOff(_state.value.activeHostName ?: hostId)
+                        clip.mode == ClipboardMode.MOVE -> UiMessage.Moved(res.value.count)
+                        else -> UiMessage.Copied(res.value.count)
                     }
                     _effects.emit(BrowserEffect.ShowMessage(msg))
                     refresh(isPullRefresh = false)
@@ -1035,4 +1069,15 @@ class BrowserStore(
         const val THUMBNAIL_BATCH_MS = 120L
         const val MAX_HISTORY = 50
     }
+}
+
+/**
+ * The folder directly inside [visible] that [target] lies in, when [target] is deeper than that
+ * folder («/srv» and «/srv/fotos/2026/a.jpg» → «fotos»); null otherwise.
+ */
+internal fun folderInside(target: RemotePath, visible: String): String? {
+    val prefix = if (visible == "/") "/" else "$visible/"
+    if (!target.value.startsWith(prefix)) return null
+    val rest = target.value.removePrefix(prefix).split('/')
+    return rest.first().takeIf { rest.size >= 2 && it.isNotEmpty() }
 }

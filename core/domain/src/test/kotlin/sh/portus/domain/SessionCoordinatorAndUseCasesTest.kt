@@ -1,5 +1,6 @@
 package sh.portus.domain
 
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
@@ -14,6 +15,7 @@ import sh.portus.domain.contract.FakeBookmarkRepository
 import sh.portus.domain.contract.FakeClock
 import sh.portus.domain.contract.FakeHostRepository
 import sh.portus.domain.contract.FakeKnownHostRepository
+import sh.portus.domain.contract.FakeLastSessionStore
 import sh.portus.domain.contract.FakeSftpEngine
 import sh.portus.domain.contract.FakeSftpSession
 import sh.portus.domain.contract.FakeSecretVault
@@ -23,11 +25,14 @@ import sh.portus.domain.model.ActiveSessionInfo
 import sh.portus.domain.model.DomainResult
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.LastSession
+import sh.portus.domain.model.LastSessionState
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SessionStatus
 import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.map
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.SaveHostRequest
 import sh.portus.domain.service.BrowseRemoteService
@@ -58,6 +63,7 @@ class SessionCoordinatorAndUseCasesTest {
             secretVault = vault,
             clock = clock,
             dispatchers = TestDispatcherProvider(dispatcher),
+            lastSessionStore = FakeLastSessionStore(),
         )
         val manageHosts = ManageHostsService(hostRepo, bookmarks, vault, coordinator, SequentialIdGenerator())
         val manageSessions = ManageSessionsService(coordinator)
@@ -108,12 +114,12 @@ class SessionCoordinatorAndUseCasesTest {
             sessionFactory = { FakeSftpSession(RemotePath.of("/srv"), sharedNodes) },
         )
         val coordinator = SessionCoordinator(
-            engine, hostRepo, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher),
+            engine, hostRepo, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher), FakeLastSessionStore(),
         )
         val manageHosts = ManageHostsService(hostRepo, bookmarks, vault, coordinator, SequentialIdGenerator())
         val manageSessions = ManageSessionsService(coordinator)
         val browser = BrowseRemoteService(coordinator)
-        val mutate = MutateRemoteNodeService(coordinator)
+        val mutate = MutateRemoteNodeService(coordinator, hostRepo)
 
         val profile = (manageHosts.saveHost(
             SaveHostRequest(
@@ -142,7 +148,7 @@ class SessionCoordinatorAndUseCasesTest {
         assertEquals(DomainResult.ok(1), chmodded)
         val renamed = mutate.rename(profile.id, RemotePath.of("/srv/ssl"), "certs")
         assertEquals(DomainResult.ok(RemotePath.of("/srv/certs")), renamed)
-        val copied = mutate.copyAll(profile.id, listOf(RemotePath.of("/srv/nginx.conf")), RemotePath.of("/srv/certs"))
+        val copied = mutate.copyAll(profile.id, listOf(RemotePath.of("/srv/nginx.conf")), RemotePath.of("/srv/certs")).map { it.count }
         assertEquals(DomainResult.ok(1), copied)
         val deleted = mutate.deleteAll(profile.id, listOf(RemotePath.of("/srv/certs")))
         assertEquals(DomainResult.ok(1), deleted)
@@ -167,8 +173,9 @@ class SessionCoordinatorAndUseCasesTest {
             expectedPassword = "pw",
             sessionFactory = { FakeSftpSession(RemotePath.of("/srv"), nodes) },
         )
+        val lastSessions = FakeLastSessionStore()
         val coordinator = SessionCoordinator(
-            engine, hostRepo, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher),
+            engine, hostRepo, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher), lastSessions,
         )
         private val manageHosts = ManageHostsService(hostRepo, bookmarks, vault, coordinator, SequentialIdGenerator())
         val manageSessions = ManageSessionsService(coordinator)
@@ -276,5 +283,56 @@ class SessionCoordinatorAndUseCasesTest {
         assertTrue(rig.statusOf(used) is SessionStatus.Lost, "used before: ${rig.statusOf(used)}")
         assertTrue(rig.statusOf(fresh) is SessionStatus.Failed, "never connected: ${rig.statusOf(fresh)}")
         assertEquals(listOf("nas"), losses.map { it.hostName })
+    }
+
+    @Test
+    fun `The last session follows the last server - open on connect, closed by the user on disconnect, dropped on a loss`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val nas = rig.saveHost("nas", "10.8.0.5")
+        val vps = rig.saveHost("vps", "10.8.0.6")
+        suspend fun last() = rig.manageSessions.observeLastSession().first()
+
+        assertNull(last(), "nothing connected yet")
+        rig.manageSessions.connect(nas)
+        assertEquals(LastSession(nas, LastSessionState.OPEN), last())
+        rig.manageSessions.connect(vps)
+        assertEquals(LastSession(vps, LastSessionState.OPEN), last())
+
+        rig.manageSessions.disconnect(nas)
+        assertEquals(LastSession(vps, LastSessionState.OPEN), last(), "closing another server is no news")
+        rig.manageSessions.disconnect(vps)
+        assertEquals(LastSession(vps, LastSessionState.CLOSED_BY_USER), last())
+
+        rig.manageSessions.connect(nas)
+        rig.engine.lastSession!!.failNextWith = SftpError.Disconnected("connection reset")
+        rig.engine.reachable = false
+        rig.manageSessions.checkSessions(roundTrip = true)
+        assertEquals(LastSession(nas, LastSessionState.DROPPED), last())
+
+        rig.engine.reachable = true
+        rig.manageSessions.connect(nas)
+        assertEquals(LastSession(nas, LastSessionState.OPEN), last())
+    }
+
+    @Test
+    fun `Entering the app brings back the last server if it was left open or dropped and is not up already`() = runTest {
+        val rig = Rig(StandardTestDispatcher(testScheduler))
+        val nas = rig.saveHost("nas", "10.8.0.5")
+        val vps = rig.saveHost("vps", "10.8.0.6")
+
+        assertNull(rig.manageSessions.sessionToResume(), "never connected: nothing to bring back")
+
+        rig.lastSessions.record.value = LastSession(nas, LastSessionState.OPEN)
+        assertEquals(nas, rig.manageSessions.sessionToResume())
+        rig.lastSessions.record.value = LastSession(nas, LastSessionState.DROPPED)
+        assertEquals(nas, rig.manageSessions.sessionToResume())
+        rig.lastSessions.record.value = LastSession(nas, LastSessionState.CLOSED_BY_USER)
+        assertNull(rig.manageSessions.sessionToResume(), "closed by the user stays closed")
+
+        rig.manageSessions.connect(vps)
+        assertNull(rig.manageSessions.sessionToResume(), "already connected")
+
+        rig.lastSessions.record.value = LastSession(HostId("deleted"), LastSessionState.OPEN)
+        assertNull(rig.manageSessions.sessionToResume(), "a server that is gone")
     }
 }

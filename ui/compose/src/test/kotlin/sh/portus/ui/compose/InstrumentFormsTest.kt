@@ -57,6 +57,9 @@ import sh.portus.ui.compose.browser.BookmarksSheetContent
 import sh.portus.ui.compose.browser.HostPickerContent
 import sh.portus.ui.compose.common.toSpanishText
 import sh.portus.ui.compose.hosts.HostEditorSheetContent
+import sh.portus.presentation.hosts.HostsIntent
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performScrollTo
 import sh.portus.ui.compose.transfers.TransfersSheetContent
 
 /**
@@ -234,6 +237,48 @@ class InstrumentFormsTest {
             // The address message is printed once, under the row of host and port.
             compose.onAllNodesWithText(reason.toSpanishText()).assertCountEquals(1)
         }
+    }
+
+    private fun renderEditorWith(form: HostEditorFormUi, intents: MutableList<HostsIntent>) {
+        show {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                PortusSheetBody { HostEditorSheetContent(form = form, onIntent = { intents += it }) }
+            }
+        }
+        compose.onNodeWithText("Copiar en el servidor").performScrollTo()
+    }
+
+    private val savedServer = HostEditorFormUi(editingHostId = "nas", name = "NAS", host = "10.8.0.4", username = "ferox")
+
+    @Test
+    fun turningOnCopyOnTheServerAsksForTheCheck() {
+        val intents = mutableListOf<HostsIntent>()
+        renderEditorWith(savedServer, intents)
+        compose.onNodeWithText("Las copias pasan por el móvil").assertIsDisplayed()
+
+        compose.onNodeWithText("Copiar en el servidor").performClick()
+        assertEquals(listOf<HostsIntent>(HostsIntent.SetCopyOnServer(true)), intents.toList())
+    }
+
+    @Test
+    fun copyOnTheServerOnSaysSoAndTurnsOff() {
+        val intents = mutableListOf<HostsIntent>()
+        renderEditorWith(savedServer.copy(copyOnServer = true), intents)
+        capture("sheet-host-edit-copy-on-server")
+        compose.onNodeWithText("Las copias las hace el propio servidor con cp").assertIsDisplayed()
+
+        compose.onNodeWithText("Copiar en el servidor").performClick()
+        assertEquals(listOf<HostsIntent>(HostsIntent.SetCopyOnServer(false)), intents.toList())
+    }
+
+    @Test
+    fun whileCheckingTheSwitchWaits() {
+        val intents = mutableListOf<HostsIntent>()
+        renderEditorWith(savedServer.copy(checkingServerCopy = true), intents)
+        compose.onNodeWithText("Comprobando que el servidor deja usar cp…").assertIsDisplayed()
+
+        compose.onNodeWithText("Copiar en el servidor").performClick()
+        assertTrue("nothing while the check runs: $intents", intents.isEmpty())
     }
 
     @Test

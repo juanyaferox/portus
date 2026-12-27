@@ -9,7 +9,9 @@ import sh.portus.domain.model.Bookmark
 import sh.portus.domain.model.CellDensity
 import sh.portus.domain.model.ConcurrentTransfers
 import sh.portus.domain.model.ConflictPolicy
+import sh.portus.domain.model.CopyReport
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FolderUpload
 import sh.portus.domain.model.GridColumns
 import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostId
@@ -17,6 +19,7 @@ import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.HostProfile
 import sh.portus.domain.model.HostWithBookmarks
 import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.LastSession
 import sh.portus.domain.model.LocalFileRef
 import sh.portus.domain.model.LocalSourceInfo
 import sh.portus.domain.model.LockGracePeriod
@@ -24,6 +27,7 @@ import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.PreviewWindow
 import sh.portus.domain.model.RemoteNode
 import sh.portus.domain.model.RemotePath
+import sh.portus.domain.model.ServerCopyCheck
 import sh.portus.domain.model.SessionStatus
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.model.SortDirection
@@ -55,6 +59,7 @@ data class SaveHostRequest(
     val auth: AuthInput,
     val initialPath: String? = null,
     val accentColorKey: String = "emerald",
+    val copyOnServer: Boolean = false,
 )
 
 data class DirectoryListing(
@@ -67,6 +72,9 @@ interface ManageHostsUseCase {
     suspend fun getHost(hostId: HostId): HostProfile?
     suspend fun saveHost(request: SaveHostRequest): DomainResult<HostProfile, SftpError>
     suspend fun deleteHost(hostId: HostId)
+
+    /** Whether [hostId]'s open session may run `cp` on the server; checked before turning it on. */
+    suspend fun checkServerCopy(hostId: HostId): ServerCopyCheck
     suspend fun addBookmark(hostId: HostId, label: String, path: RemotePath): Bookmark
     suspend fun removeBookmark(bookmarkId: String)
 }
@@ -80,12 +88,20 @@ interface ManageSessionsUseCase {
         targetPath: RemotePath? = null,
     ): DomainResult<ActiveSessionInfo, SftpError>
     suspend fun disconnect(hostId: HostId)
-    suspend fun findAutoConnectHost(probeTimeoutMillis: Long = 1_500L): HostProfile?
+
+    /** The last server connected to and how its session stands, kept between launches. */
+    fun observeLastSession(): Flow<LastSession?>
 
     /**
-     * Connects [hostId] to pick up where the app left it (the launch connect). If it fails for a
-     * host that has been connected before, the session is [SessionStatus.Lost]: a reconnection
-     * that did not work, not a first connect.
+     * The server that entering the app (launch or return) brings back by itself: the last
+     * session's, if it was left open or dropped, still exists and is not up already.
+     */
+    suspend fun sessionToResume(): HostId?
+
+    /**
+     * Connects [hostId] to pick up where the app left it (bringing back the last session). If it
+     * fails for a host that has been connected before, the session is [SessionStatus.Lost]: a
+     * reconnection that did not work, not a first connect.
      */
     suspend fun restore(hostId: HostId, targetPath: RemotePath? = null): DomainResult<ActiveSessionInfo, SftpError>
 
@@ -108,6 +124,9 @@ interface BrowseRemoteUseCase {
 
 interface MutateRemoteNodeUseCase {
     suspend fun createDirectory(hostId: HostId, parent: RemotePath, name: String): DomainResult<RemotePath, SftpError>
+
+    /** «Archivo vacío»: an empty file [name] in [parent], never over an existing one. */
+    suspend fun createFile(hostId: HostId, parent: RemotePath, name: String): DomainResult<RemotePath, SftpError>
     suspend fun rename(hostId: HostId, from: RemotePath, newName: String): DomainResult<RemotePath, SftpError>
     suspend fun deleteAll(hostId: HostId, paths: List<RemotePath>): DomainResult<Int, SftpError>
     suspend fun chmodAll(
@@ -115,11 +134,16 @@ interface MutateRemoteNodeUseCase {
         paths: List<RemotePath>,
         permissions: PosixPermissions,
     ): DomainResult<Int, SftpError>
+    /**
+     * Copies [sources] into [destinationDir]. With the host's «copiar en el servidor» on, the server
+     * copies them itself; if its `cp` fails the copy goes on through the phone and the setting is
+     * turned off ([CopyReport.serverCopyTurnedOff]).
+     */
     suspend fun copyAll(
         hostId: HostId,
         sources: List<RemotePath>,
         destinationDir: RemotePath,
-    ): DomainResult<Int, SftpError>
+    ): DomainResult<CopyReport, SftpError>
     suspend fun moveAll(
         hostId: HostId,
         sources: List<RemotePath>,
@@ -174,7 +198,8 @@ interface TransferRemoteFileUseCase {
         sizeHintBytes: Long = -1L,
     ): DomainResult<TransferId, SftpError>
 
-    suspend fun enqueueDownloads(hostId: HostId, paths: List<RemotePath>): DomainResult<Int, SftpError>
+    /** Queues one download per file and one `.zip` per folder; hands back their ids, in [paths]' order. */
+    suspend fun enqueueDownloads(hostId: HostId, paths: List<RemotePath>): DomainResult<List<TransferId>, SftpError>
 
     /** Resolves names/sizes of local content picked by the user (SAF / share sheet). */
     suspend fun describeLocalSources(refs: List<String>): List<LocalSourceInfo>
@@ -186,7 +211,15 @@ interface TransferRemoteFileUseCase {
         refs: List<String>,
     ): DomainResult<UploadPlan, SftpError>
 
-    suspend fun enqueueUploads(plan: UploadPlan, policy: ConflictPolicy): DomainResult<Int, SftpError>
+    /** Queues [plan]'s uploads (skipped ones left out); hands back the ids of those it queued. */
+    suspend fun enqueueUploads(plan: UploadPlan, policy: ConflictPolicy): DomainResult<List<TransferId>, SftpError>
+
+    /**
+     * «Subir carpeta»: makes the picked phone folder [folderRef] inside [destinationDir] (under the
+     * next free name if one is taken; nothing is ever merged or overwritten), with all its
+     * subfolders, and queues every file. Files open only when their upload starts.
+     */
+    suspend fun uploadFolder(hostId: HostId, destinationDir: RemotePath, folderRef: String): DomainResult<FolderUpload, SftpError>
 
     fun pauseTransfer(transferId: TransferId)
     fun resumeTransfer(transferId: TransferId)

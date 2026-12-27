@@ -355,7 +355,8 @@ private fun InstrumentTransferQueueRow(
         TransferStatusUi.PAUSED -> colors.info
         else -> colors.textMuted
     }
-    val showDetailSubline = item.status == TransferStatusUi.RETRYING ||
+    val showDetailSubline = item.isFolder ||
+        item.status == TransferStatusUi.RETRYING ||
         item.status == TransferStatusUi.FAILED ||
         item.status == TransferStatusUi.PAUSED ||
         item.status == TransferStatusUi.PREPARING
@@ -370,8 +371,8 @@ private fun InstrumentTransferQueueRow(
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                 PortusFileName(
-                    fullName = item.fileName,
-                    isDirectory = false,
+                    fullName = if (item.isFolder) "${item.fileName}/" else item.fileName,
+                    isDirectory = item.isFolder,
                     style = TextStyle(fontFamily = InstrumentSansFamily, fontSize = 14.5.sp),
                     maxLines = 1,
                 )
@@ -379,7 +380,7 @@ private fun InstrumentTransferQueueRow(
                     Text(
                         text = item.detailText,
                         style = mono.meta,
-                        color = statusColor,
+                        color = if (item.status == TransferStatusUi.COMPLETED) colors.textMuted else statusColor,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )

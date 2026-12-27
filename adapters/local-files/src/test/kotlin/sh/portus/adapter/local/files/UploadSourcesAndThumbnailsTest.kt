@@ -23,6 +23,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.GraphicsMode
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.FolderFiles
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SftpError
@@ -344,5 +345,48 @@ class UploadSourcesAndThumbnailsTest {
         val shown = shadowOf(nm).allNotifications.single()
         assertEquals("No se pudo descargar video.mp4", shown.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
         assertEquals("No queda espacio en el móvil.", shown.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+    }
+
+    @Test
+    fun aFolderUploadPublishesOneProgressAndOneCompletionNotification() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancelAll()
+        val bridge = AndroidTransferBackgroundBridge(context, failureReason = { "Error" })
+        bridge.setAppInForeground(false)
+
+        val walking = TransferTask(
+            id = TransferId("up-dir"),
+            hostId = HostId("h1"),
+            hostName = "nas",
+            remotePath = RemotePath.of("/srv/fotos"),
+            fileName = "fotos",
+            purpose = TransferPurpose.UPLOAD,
+            state = TransferState.Running(bytesTransferred = 512L * 1024, totalBytes = 1024L * 1024, bytesPerSecond = 0L),
+            createdAtEpochMillis = 1L,
+            folderFiles = FolderFiles(found = 3, done = 1, failed = 0, listed = false),
+        )
+        bridge.onActiveTransfersChanged(listOf(walking))
+        val walkingSummary = PortusTransferService.currentSummary.get()
+        assertEquals("Subiendo fotos/", walkingSummary.title)
+        assertTrue(walkingSummary.indeterminate)
+        assertTrue(walkingSummary.content, walkingSummary.content.contains("1 de 3+ archivos"))
+
+        val listed = walking.copy(folderFiles = FolderFiles(found = 3, done = 2, failed = 0, listed = true))
+        bridge.onActiveTransfersChanged(listOf(listed))
+        val listedSummary = PortusTransferService.currentSummary.get()
+        assertFalse(listedSummary.indeterminate)
+        assertEquals(50, listedSummary.progressPercent)
+        assertTrue(listedSummary.content, listedSummary.content.contains("2 de 3 archivos"))
+
+        bridge.onActiveTransfersChanged(emptyList())
+        val completed = listed.copy(
+            state = TransferState.Completed(TransferOutcome.Uploaded(RemotePath.of("/srv/fotos"), 1024L * 1024)),
+            folderFiles = FolderFiles(found = 3, done = 3, failed = 0, listed = true),
+        )
+        bridge.onUploadCompleted(completed, RemotePath.of("/srv/fotos"))
+        val doneNotif = shadowOf(nm).allNotifications.single()
+        assertEquals("Carpeta subida", doneNotif.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("fotos/ (3 archivos) → nas:/srv", doneNotif.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
     }
 }

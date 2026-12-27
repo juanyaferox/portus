@@ -18,8 +18,9 @@ import sh.portus.domain.port.outbound.HostRepository
 import sh.portus.domain.port.outbound.KnownHostRepository
 
 object PortusDatabaseFactory {
-    fun create(context: Context): PortusDatabase =
-        Room.databaseBuilder(context.applicationContext, PortusDatabase::class.java, "portus.db")
+    fun create(context: Context, name: String = "portus.db"): PortusDatabase =
+        Room.databaseBuilder(context.applicationContext, PortusDatabase::class.java, name)
+            .addMigrations(*PortusDatabase.MIGRATIONS)
             .fallbackToDestructiveMigration(dropAllTables = false)
             .build()
 }
@@ -51,6 +52,7 @@ private fun HostEntity.toDomain(): HostProfile = HostProfile(
     initialPath = initialPath?.let { RemotePath.of(it) },
     accentColorKey = accentColorKey,
     lastConnectedAtEpochMillis = lastConnectedAtEpochMillis,
+    copyOnServer = copyOnServer,
 )
 
 private fun HostProfile.toEntity(): HostEntity {
@@ -70,6 +72,7 @@ private fun HostProfile.toEntity(): HostEntity {
         initialPath = initialPath?.value,
         accentColorKey = accentColorKey,
         lastConnectedAtEpochMillis = lastConnectedAtEpochMillis,
+        copyOnServer = copyOnServer,
     )
 }
 

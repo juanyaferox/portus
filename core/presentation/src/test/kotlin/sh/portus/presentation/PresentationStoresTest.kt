@@ -17,6 +17,7 @@ import sh.portus.domain.contract.FakeBookmarkRepository
 import sh.portus.domain.contract.FakeClock
 import sh.portus.domain.contract.FakeHostRepository
 import sh.portus.domain.contract.FakeKnownHostRepository
+import sh.portus.domain.contract.FakeLastSessionStore
 import sh.portus.domain.contract.FakeLocalFileGateway
 import sh.portus.domain.contract.FakePreferencesRepository
 import sh.portus.domain.contract.FakeSecretVault
@@ -24,16 +25,16 @@ import sh.portus.domain.contract.FakeSftpEngine
 import sh.portus.domain.contract.FakeSftpSession
 import sh.portus.domain.contract.SequentialIdGenerator
 import sh.portus.domain.contract.TestDispatcherProvider
-import sh.portus.domain.model.HostAddress
 import sh.portus.domain.model.HostId
 import sh.portus.domain.model.HostKeyFingerprint
 import sh.portus.domain.model.KnownHost
+import sh.portus.domain.model.LastSession
+import sh.portus.domain.model.LastSessionState
 import sh.portus.domain.model.PosixPermissions
 import sh.portus.domain.model.RemotePath
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.inbound.AuthInput
 import sh.portus.domain.port.inbound.SaveHostRequest
-import sh.portus.domain.port.outbound.HostReachabilityProbe
 import sh.portus.domain.service.BrowseRemoteService
 import sh.portus.domain.service.ManageHostsService
 import sh.portus.domain.service.ManagePreferencesService
@@ -41,7 +42,13 @@ import sh.portus.domain.service.ManageSessionsService
 import sh.portus.domain.service.MutateRemoteNodeService
 import sh.portus.domain.service.SessionCoordinator
 import sh.portus.domain.service.TransferRemoteFileService
+import sh.portus.presentation.browser.BrowserDialogUi
 import sh.portus.presentation.browser.BrowserEffect
+import sh.portus.domain.service.ByteSizeFormatter
+import sh.portus.presentation.browser.pasteSheetOf
+import sh.portus.presentation.browser.ClipboardUi
+import sh.portus.presentation.browser.ClipItemUi
+import sh.portus.presentation.browser.PasteSheetUi
 import sh.portus.presentation.browser.BrowserIntent
 import sh.portus.presentation.browser.BrowserStore
 import sh.portus.presentation.browser.ClipboardMode
@@ -65,7 +72,6 @@ class PresentationStoresTest {
 
     private class Harness(
         testScope: TestScope,
-        reachabilityProbe: HostReachabilityProbe = HostReachabilityProbe { _, _ -> true },
         extraFolders: List<String> = emptyList(),
     ) {
         val dispatcher = StandardTestDispatcher(testScope.testScheduler)
@@ -100,13 +106,16 @@ class PresentationStoresTest {
             sessionFactory = { FakeSftpSession(RemotePath.of("/srv"), fsNodes) },
         )
 
+        /** What the app kept from its last run: seed it to stand for an earlier launch. */
+        val lastSessions = FakeLastSessionStore()
+
         val coordinator = SessionCoordinator(
-            engine, hosts, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher), reachabilityProbe,
+            engine, hosts, knownHosts, vault, FakeClock(), TestDispatcherProvider(dispatcher), lastSessions,
         )
         val manageHosts = ManageHostsService(hosts, bookmarks, vault, coordinator, SequentialIdGenerator())
         val manageSessions = ManageSessionsService(coordinator)
         val browseRemote = BrowseRemoteService(coordinator)
-        val mutateRemote = MutateRemoteNodeService(coordinator)
+        val mutateRemote = MutateRemoteNodeService(coordinator, hosts)
         val transferRemote = TransferRemoteFileService(
             coordinator = coordinator,
             localFileGateway = localFiles,
@@ -325,130 +334,6 @@ class PresentationStoresTest {
         }
     }
 
-    @Test
-    fun `AutoConnectOnLaunch connects in the background when only one SSH host is configured`() = runTest {
-        val h = Harness(this)
-        try {
-            val saved = (h.manageHosts.saveHost(
-                SaveHostRequest(
-                    name = "solo-nas",
-                    host = "10.8.0.10",
-                    port = 22,
-                    username = "ferox",
-                    auth = AuthInput.Password("linux-pass"),
-                    initialPath = "/srv",
-                ),
-            ) as sh.portus.domain.model.DomainResult.Success).value
-            h.knownHosts.trust(KnownHost("10.8.0.10", 22, h.engine.serverFingerprint, 1L))
-            h.storeScope.advanceUntilIdle()
-
-            val effects = mutableListOf<HostsEffect>()
-            val effJob = h.storeScope.launch { h.hostsStore.effects.collect { effects += it } }
-
-            h.hostsStore.dispatch(HostsIntent.AutoConnectOnLaunch)
-            h.storeScope.advanceUntilIdle()
-
-            assertEquals(1, h.hostsStore.state.value.activeSessionCount)
-            assertLaunchConnectIsSilent(effects)
-            assertEquals(saved.id.value, h.browserStore.state.value.activeHostId)
-            assertEquals("/srv", h.browserStore.state.value.currentPath)
-            effJob.cancel()
-        } finally {
-            h.close()
-        }
-    }
-
-    @Test
-    fun `AutoConnectOnLaunch connects in the background when multiple hosts exist but only one is reachable`() = runTest {
-        val reachableHosts = setOf("10.8.0.20")
-        val h = Harness(this, reachabilityProbe = { addr: HostAddress, _ -> addr.normalizedHost in reachableHosts })
-        try {
-            val offline1 = (h.manageHosts.saveHost(
-                SaveHostRequest(
-                    name = "vps-a",
-                    host = "10.8.0.11",
-                    port = 22,
-                    username = "ferox",
-                    auth = AuthInput.Password("linux-pass"),
-                    initialPath = "/srv",
-                ),
-            ) as sh.portus.domain.model.DomainResult.Success).value
-            val online = (h.manageHosts.saveHost(
-                SaveHostRequest(
-                    name = "nas-lan",
-                    host = "10.8.0.20",
-                    port = 22,
-                    username = "ferox",
-                    auth = AuthInput.Password("linux-pass"),
-                    initialPath = "/srv",
-                ),
-            ) as sh.portus.domain.model.DomainResult.Success).value
-            val offline2 = (h.manageHosts.saveHost(
-                SaveHostRequest(
-                    name = "vps-b",
-                    host = "10.8.0.12",
-                    port = 22,
-                    username = "ferox",
-                    auth = AuthInput.Password("linux-pass"),
-                    initialPath = "/srv",
-                ),
-            ) as sh.portus.domain.model.DomainResult.Success).value
-
-            listOf(offline1, online, offline2).forEach {
-                h.knownHosts.trust(KnownHost(it.address.normalizedHost, 22, h.engine.serverFingerprint, 1L))
-            }
-            h.storeScope.advanceUntilIdle()
-
-            val effects = mutableListOf<HostsEffect>()
-            val effJob = h.storeScope.launch { h.hostsStore.effects.collect { effects += it } }
-
-            h.hostsStore.dispatch(HostsIntent.AutoConnectOnLaunch)
-            h.storeScope.advanceUntilIdle()
-
-            assertEquals(1, h.hostsStore.state.value.activeSessionCount)
-            assertLaunchConnectIsSilent(effects)
-            assertEquals(online.id.value, h.browserStore.state.value.activeHostId)
-            effJob.cancel()
-        } finally {
-            h.close()
-        }
-    }
-
-    @Test
-    fun `AutoConnectOnLaunch stays on Hosts when multiple hosts are reachable`() = runTest {
-        val h = Harness(this, reachabilityProbe = { _, _ -> true })
-        try {
-            h.manageHosts.saveHost(
-                SaveHostRequest(
-                    name = "srv-1",
-                    host = "10.8.0.1",
-                    port = 22,
-                    username = "ferox",
-                    auth = AuthInput.Password("linux-pass"),
-                    initialPath = "/srv",
-                ),
-            )
-            h.manageHosts.saveHost(
-                SaveHostRequest(
-                    name = "srv-2",
-                    host = "10.8.0.2",
-                    port = 22,
-                    username = "ferox",
-                    auth = AuthInput.Password("linux-pass"),
-                    initialPath = "/srv",
-                ),
-            )
-            h.storeScope.advanceUntilIdle()
-
-            h.hostsStore.dispatch(HostsIntent.AutoConnectOnLaunch)
-            h.storeScope.advanceUntilIdle()
-
-            assertEquals(0, h.hostsStore.state.value.activeSessionCount)
-        } finally {
-            h.close()
-        }
-    }
-
     /** Launch connect leaves the user where they are: no jump to the explorer and no "connected" toast. */
     private fun assertLaunchConnectIsSilent(effects: List<HostsEffect>) {
         assertTrue(effects.none { it is HostsEffect.NavigateToBrowser }, "launch connect must not switch screens: $effects")
@@ -585,7 +470,7 @@ class PresentationStoresTest {
             assertTrue(h.browserStore.state.value.hostPicker!!.single { it.hostId == id }.isConnected)
 
             h.serverGoesDown()
-            h.hostsStore.dispatch(HostsIntent.CheckConnections(roundTrip = true))
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
             h.storeScope.advanceUntilIdle()
 
             assertFalse(
@@ -634,7 +519,7 @@ class PresentationStoresTest {
             val browserEffects = h.record(h.browserStore.effects)
 
             h.serverGoesDown()
-            h.hostsStore.dispatch(HostsIntent.CheckConnections(roundTrip = true))
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
             h.storeScope.advanceUntilIdle()
 
             assertEquals(HostCardStatus.Lost, h.card(id).status, "the card offers to reconnect")
@@ -656,7 +541,7 @@ class PresentationStoresTest {
         try {
             val id = h.browserStore.state.value.activeHostId!!
             h.serverGoesDown()
-            h.hostsStore.dispatch(HostsIntent.CheckConnections(roundTrip = true))
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
             h.storeScope.advanceUntilIdle()
             val hostEffects = h.record(h.hostsStore.effects)
             val browserEffects = h.record(h.browserStore.effects)
@@ -685,49 +570,428 @@ class PresentationStoresTest {
         }
     }
 
+    /** As if the app ran before and [id]'s session ended up [state] when it went away. */
+    private fun Harness.leftLastTime(id: String, state: LastSessionState) {
+        lastSessions.record.value = LastSession(HostId(id), state)
+        storeScope.launch { hosts.updateLastConnected(HostId(id), 1L) }
+        storeScope.advanceUntilIdle()
+    }
+
+    /** A saved, trusted nas that this run has not connected yet. */
+    private suspend fun Harness.trustedNas(): String {
+        val id = saveNas()
+        knownHosts.trust(KnownHost("10.8.0.10", 22, engine.serverFingerprint, 1L))
+        storeScope.advanceUntilIdle()
+        return id
+    }
+
     @Test
-    fun `The launch connect to a server used before that is down offers to reconnect, says so and stays on Servers`() = runTest {
+    fun `Entering the app brings back the server left connected, without moving or a word`() = runTest {
         val h = Harness(this)
         try {
-            val id = h.saveNas()
-            h.knownHosts.trust(KnownHost("10.8.0.10", 22, h.engine.serverFingerprint, 1L))
-            // Connected last time the app ran.
-            h.manageSessions.connect(HostId(id))
-            h.manageSessions.disconnect(HostId(id))
-            h.storeScope.advanceUntilIdle()
+            val id = h.trustedNas()
+            h.leftLastTime(id, LastSessionState.OPEN)
             val effects = h.record(h.hostsStore.effects)
 
-            h.engine.reachable = false
-            h.hostsStore.dispatch(HostsIntent.AutoConnectOnLaunch)
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
             h.storeScope.advanceUntilIdle()
 
-            assertEquals(listOf<HostsEffect>(HostsEffect.ShowMessage(UiMessage.ConnectionLost("nas"))), effects)
-            assertEquals(HostCardStatus.Lost, h.card(id).status)
-            assertTrue(h.browserStore.state.value.link is SessionLinkUi.Lost)
-            assertTrue(h.browserStore.state.value.items.isEmpty())
+            assertEquals(HostCardStatus.Connected, h.card(id).status)
+            assertLaunchConnectIsSilent(effects)
+            assertEquals(id, h.browserStore.state.value.activeHostId, "the explorer has the session when you get there")
+            assertEquals("/srv", h.browserStore.state.value.currentPath)
         } finally {
             h.close()
         }
     }
 
     @Test
-    fun `The launch connect to a server never connected that is off stays quiet`() = runTest {
+    fun `Entering the app retries a server that dropped without the user, quietly`() = runTest {
         val h = Harness(this)
         try {
-            val id = h.saveNas()
-            h.knownHosts.trust(KnownHost("10.8.0.10", 22, h.engine.serverFingerprint, 1L))
-            h.storeScope.advanceUntilIdle()
+            val id = h.trustedNas()
+            h.leftLastTime(id, LastSessionState.DROPPED)
             val effects = h.record(h.hostsStore.effects)
 
-            h.engine.reachable = false
-            h.hostsStore.dispatch(HostsIntent.AutoConnectOnLaunch)
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
             h.storeScope.advanceUntilIdle()
 
-            assertTrue(effects.isEmpty(), "no news: $effects")
+            assertEquals(HostCardStatus.Connected, h.card(id).status)
+            assertLaunchConnectIsSilent(effects)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `A server the user disconnected stays disconnected on entering, and its card offers to reconnect`() = runTest {
+        val h = Harness(this)
+        try {
+            val id = h.trustedNas()
+            h.hostsStore.dispatch(HostsIntent.Connect(id))
+            h.storeScope.advanceUntilIdle()
+            h.hostsStore.dispatch(HostsIntent.Disconnect(id))
+            h.storeScope.advanceUntilIdle()
+            assertEquals(HostCardStatus.Closed, h.card(id).status, "the card says reconectar")
+
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
+            h.storeScope.advanceUntilIdle()
+            assertEquals(0, h.hostsStore.state.value.activeSessionCount, "coming back to the app keeps it closed")
+            assertEquals(HostCardStatus.Closed, h.card(id).status)
+        } finally {
+            h.close()
+        }
+
+        val relaunched = Harness(this)
+        try {
+            val id = relaunched.trustedNas()
+            relaunched.leftLastTime(id, LastSessionState.CLOSED_BY_USER)
+
+            relaunched.hostsStore.dispatch(HostsIntent.AppEntered)
+            relaunched.storeScope.advanceUntilIdle()
+
+            assertEquals(0, relaunched.hostsStore.state.value.activeSessionCount, "a new launch keeps it closed too")
+            assertEquals(HostCardStatus.Closed, relaunched.card(id).status)
+
+            relaunched.hostsStore.dispatch(HostsIntent.Connect(id))
+            relaunched.storeScope.advanceUntilIdle()
+            assertEquals(HostCardStatus.Connected, relaunched.card(id).status, "reconectar connects it again")
+        } finally {
+            relaunched.close()
+        }
+    }
+
+    @Test
+    fun `Only the last server connected offers to reconnect`() = runTest {
+        val h = Harness(this)
+        try {
+            val nas = h.trustedNas()
+            val vps = (h.manageHosts.saveHost(
+                SaveHostRequest(name = "vps", host = "10.8.0.11", port = 22, username = "ferox", auth = AuthInput.Password("linux-pass")),
+            ) as sh.portus.domain.model.DomainResult.Success).value.id.value
+            h.knownHosts.trust(KnownHost("10.8.0.11", 22, h.engine.serverFingerprint, 1L))
+            listOf(nas, vps).forEach {
+                h.hostsStore.dispatch(HostsIntent.Connect(it))
+                h.storeScope.advanceUntilIdle()
+            }
+
+            h.hostsStore.dispatch(HostsIntent.Disconnect(nas))
+            h.storeScope.advanceUntilIdle()
+            assertEquals(HostCardStatus.Idle, h.card(nas).status, "nas was not the last one: plain conectar")
+
+            h.hostsStore.dispatch(HostsIntent.Disconnect(vps))
+            h.storeScope.advanceUntilIdle()
+            assertEquals(HostCardStatus.Closed, h.card(vps).status)
+            assertEquals(HostCardStatus.Idle, h.card(nas).status)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Entering the app never connects a server that was never connected`() = runTest {
+        val h = Harness(this)
+        try {
+            val id = h.trustedNas()
+
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
+            h.storeScope.advanceUntilIdle()
+
+            assertEquals(0, h.hostsStore.state.value.activeSessionCount)
             assertEquals(HostCardStatus.Idle, h.card(id).status)
         } finally {
             h.close()
         }
+    }
+
+    @Test
+    fun `Bringing back a server that is down offers to reconnect, says so once and stays on Servers`() = runTest {
+        val h = Harness(this)
+        try {
+            val id = h.trustedNas()
+            h.leftLastTime(id, LastSessionState.OPEN)
+            val effects = h.record(h.hostsStore.effects)
+
+            h.engine.reachable = false
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
+            h.storeScope.advanceUntilIdle()
+
+            assertEquals(listOf<HostsEffect>(HostsEffect.ShowMessage(UiMessage.ConnectionLost("nas"))), effects)
+            assertEquals(HostCardStatus.Lost, h.card(id).status)
+            assertTrue(h.browserStore.state.value.link is SessionLinkUi.Lost)
+            assertTrue(h.browserStore.state.value.items.isEmpty())
+
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
+            h.storeScope.advanceUntilIdle()
+            assertEquals(1, effects.size, "trying again on the next return is no news: $effects")
+            assertEquals(HostCardStatus.Lost, h.card(id).status)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `A connection lost with the app open comes back by itself on return, once the server is up`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            val id = h.browserStore.state.value.activeHostId!!
+            h.serverGoesDown()
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
+            h.storeScope.advanceUntilIdle()
+            assertEquals(HostCardStatus.Lost, h.card(id).status)
+            val effects = h.record(h.hostsStore.effects)
+
+            h.engine.reachable = true
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
+            h.storeScope.advanceUntilIdle()
+
+            assertEquals(HostCardStatus.Connected, h.card(id).status)
+            assertLaunchConnectIsSilent(effects)
+            assertEquals(SessionLinkUi.Connected, h.browserStore.state.value.link)
+            assertEquals("/srv", h.browserStore.state.value.currentPath, "back in the folder it was in")
+            assertTrue(h.browserStore.state.value.items.isNotEmpty())
+        } finally {
+            h.close()
+        }
+    }
+
+    private fun Harness.openEditor(id: String) {
+        hostsStore.dispatch(HostsIntent.OpenEditHost(id))
+        storeScope.advanceUntilIdle()
+    }
+
+    @Test
+    fun `Turning on copy on the server first checks that the connected server allows cp`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            val id = h.browserStore.state.value.activeHostId!!
+            h.engine.lastSession!!.shellCopyAllowed = true
+            h.openEditor(id)
+            assertFalse(h.hostsStore.state.value.editor!!.copyOnServer, "off by default")
+
+            h.hostsStore.dispatch(HostsIntent.SetCopyOnServer(true))
+            h.storeScope.advanceUntilIdle()
+            assertTrue(h.hostsStore.state.value.editor!!.copyOnServer)
+
+            h.hostsStore.dispatch(HostsIntent.SaveEditor(connectAfterSave = false))
+            h.storeScope.advanceUntilIdle()
+            assertTrue(h.manageHosts.getHost(HostId(id))!!.copyOnServer, "saved with the server")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Copy on the server stays off without a connection to check with, and says so`() = runTest {
+        val h = Harness(this)
+        try {
+            val id = h.saveNas()
+            h.storeScope.advanceUntilIdle()
+            h.openEditor(id)
+            val effects = h.record(h.hostsStore.effects)
+
+            h.hostsStore.dispatch(HostsIntent.SetCopyOnServer(true))
+            h.storeScope.advanceUntilIdle()
+
+            assertFalse(h.hostsStore.state.value.editor!!.copyOnServer)
+            assertEquals(listOf<HostsEffect>(HostsEffect.ShowMessage(UiMessage.ServerCopyNeedsConnection("nas"))), effects)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Copy on the server stays off when the server does not let the account run cp, and says so`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            val id = h.browserStore.state.value.activeHostId!!
+            h.engine.lastSession!!.shellCopyAllowed = false
+            h.openEditor(id)
+            val effects = h.record(h.hostsStore.effects)
+
+            h.hostsStore.dispatch(HostsIntent.SetCopyOnServer(true))
+            h.storeScope.advanceUntilIdle()
+
+            assertFalse(h.hostsStore.state.value.editor!!.copyOnServer)
+            assertEquals(listOf<HostsEffect>(HostsEffect.ShowMessage(UiMessage.ServerCopyNotAllowed("nas"))), effects)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `When cp fails on paste the copy goes through the phone, it says so and the setting turns off`() = runTest {
+        val h = connectedBrowser(this, "/srv/backup")
+        try {
+            val id = h.browserStore.state.value.activeHostId!!
+            h.hosts.upsert(h.hosts.getById(HostId(id))!!.copy(copyOnServer = true))
+            h.engine.lastSession!!.shellCopyAllowed = false
+            val effects = h.record(h.browserStore.effects)
+
+            h.browserStore.dispatch(BrowserIntent.StageClipboard(listOf("/srv/nginx.conf"), ClipboardMode.COPY))
+            h.go(BrowserIntent.ClickItem("/srv/backup"))
+            h.browserStore.dispatch(BrowserIntent.PasteClipboard)
+            h.storeScope.advanceUntilIdle()
+
+            assertTrue(RemotePath.of("/srv/backup/nginx.conf") in h.engine.lastSession!!.nodes, "copied anyway")
+            assertTrue(BrowserEffect.ShowMessage(UiMessage.ServerCopyTurnedOff("nas")) in effects, "says so: $effects")
+            assertFalse(h.manageHosts.getHost(HostId(id))!!.copyOnServer)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Archivo vacio asks for a name, creates the empty file here and refuses a name that is taken`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            val effects = h.record(h.browserStore.effects)
+            h.browserStore.dispatch(BrowserIntent.OpenCreateFile)
+            assertEquals(BrowserDialogUi.CreateFile(), h.browserStore.state.value.dialog)
+
+            h.browserStore.dispatch(BrowserIntent.UpdateDialogInput("notas.txt"))
+            h.browserStore.dispatch(BrowserIntent.ConfirmDialog)
+            h.storeScope.advanceUntilIdle()
+
+            assertNull(h.browserStore.state.value.dialog)
+            assertEquals(BrowserEffect.ShowMessage(UiMessage.FileCreated("notas.txt")), effects.last())
+            val made = h.browserStore.state.value.items.single { it.fullName == "notas.txt" }
+            assertFalse(made.isDirectory, "a file, listed after the refresh")
+
+            h.browserStore.dispatch(BrowserIntent.OpenCreateFile)
+            h.browserStore.dispatch(BrowserIntent.UpdateDialogInput("nginx.conf"))
+            h.browserStore.dispatch(BrowserIntent.ConfirmDialog)
+            h.storeScope.advanceUntilIdle()
+            assertEquals(
+                BrowserEffect.ShowMessage(UiMessage.ConnectionError(ErrorKind.ALREADY_EXISTS, "nginx.conf")),
+                effects.last(),
+            )
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `The plus bar opens over the dock and closes once it has started something`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            fun open(): Boolean {
+                h.browserStore.dispatch(BrowserIntent.OpenAddBar)
+                return h.browserStore.state.value.addBarOpen
+            }
+            assertFalse(h.browserStore.state.value.addBarOpen, "closed to begin with")
+
+            assertTrue(open())
+            h.browserStore.dispatch(BrowserIntent.CloseAddBar)
+            assertFalse(h.browserStore.state.value.addBarOpen, "the × closes it")
+
+            assertTrue(open())
+            h.browserStore.dispatch(BrowserIntent.OpenCreateFolder)
+            assertFalse(h.browserStore.state.value.addBarOpen, "Carpeta closes it")
+            h.browserStore.dispatch(BrowserIntent.DismissDialog)
+
+            assertTrue(open())
+            h.browserStore.dispatch(BrowserIntent.OpenCreateFile)
+            assertFalse(h.browserStore.state.value.addBarOpen, "Archivo vacío closes it")
+            h.browserStore.dispatch(BrowserIntent.DismissDialog)
+
+            assertTrue(open())
+            h.browserStore.dispatch(BrowserIntent.LongPressItem("/srv/nginx.conf"))
+            assertTrue(h.browserStore.state.value.selectionMode)
+            assertFalse(h.browserStore.state.value.addBarOpen, "selecting takes the dock")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `The plus bar does not open without a folder to add to`() = runTest {
+        val h = Harness(this)
+        try {
+            h.storeScope.advanceUntilIdle()
+            h.browserStore.dispatch(BrowserIntent.OpenAddBar)
+            assertFalse(h.browserStore.state.value.addBarOpen)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `Pegar opens a sheet with what will be pasted, how much, and where to`() = runTest {
+        val h = connectedBrowser(this, "/srv/backup")
+        try {
+            h.browserStore.dispatch(BrowserIntent.StageClipboard(listOf("/srv/nginx.conf", "/srv/conf.d"), ClipboardMode.COPY))
+            h.go(BrowserIntent.ClickItem("/srv/backup"))
+            h.browserStore.dispatch(BrowserIntent.OpenAddBar)
+
+            h.browserStore.dispatch(BrowserIntent.OpenPasteSheet)
+
+            assertFalse(h.browserStore.state.value.addBarOpen, "the bar gives way to the sheet")
+            assertEquals(
+                PasteSheetUi(
+                    isMove = false,
+                    count = 2,
+                    destination = "nas:/srv/backup",
+                    names = "nginx.conf · conf.d",
+                    total = "${ByteSizeFormatter.format(3400)} + 1 carpeta",
+                ),
+                h.browserStore.state.value.pasteSheet,
+            )
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `From the sheet, Pegar aqui pastes, the cross keeps what was copied and Descartar empties it`() = runTest {
+        val h = connectedBrowser(this, "/srv/backup")
+        try {
+            h.browserStore.dispatch(BrowserIntent.StageClipboard(listOf("/srv/nginx.conf"), ClipboardMode.MOVE))
+            h.go(BrowserIntent.ClickItem("/srv/backup"))
+
+            h.browserStore.dispatch(BrowserIntent.OpenPasteSheet)
+            assertTrue(h.browserStore.state.value.pasteSheet!!.isMove)
+            h.browserStore.dispatch(BrowserIntent.DismissPasteSheet)
+            assertNull(h.browserStore.state.value.pasteSheet)
+            assertTrue(h.browserStore.state.value.clipboard != null, "× keeps it for another folder")
+
+            h.browserStore.dispatch(BrowserIntent.OpenPasteSheet)
+            assertTrue(h.browserStore.state.value.pasteSheet != null)
+            h.browserStore.dispatch(BrowserIntent.PasteClipboard)
+            h.storeScope.advanceUntilIdle()
+            assertNull(h.browserStore.state.value.pasteSheet)
+            assertNull(h.browserStore.state.value.clipboard)
+            assertTrue(h.browserStore.state.value.items.any { it.fullName == "nginx.conf" }, "moved here")
+
+            h.browserStore.dispatch(BrowserIntent.StageClipboard(listOf("/srv/backup/nginx.conf"), ClipboardMode.COPY))
+            h.browserStore.dispatch(BrowserIntent.OpenPasteSheet)
+            assertTrue(h.browserStore.state.value.pasteSheet != null)
+            h.browserStore.dispatch(BrowserIntent.CancelClipboard)
+            assertNull(h.browserStore.state.value.pasteSheet)
+            assertNull(h.browserStore.state.value.clipboard, "Descartar empties it")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `With nothing to paste here, Pegar opens nothing`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            h.browserStore.dispatch(BrowserIntent.OpenPasteSheet)
+            assertNull(h.browserStore.state.value.pasteSheet)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `The sheet totals files by size and counts folders apart`() {
+        fun total(vararg items: ClipItemUi) = pasteSheetOf(ClipboardUi("h", items.map { "/x/${it.name}" }, ClipboardMode.COPY, items.toList()), "nas", "/srv").total
+        assertEquals(ByteSizeFormatter.format(3_000), total(ClipItemUi("a", 1_000, false), ClipItemUi("b", 2_000, false)))
+        assertEquals("2 carpetas", total(ClipItemUi("a", 4_096, true), ClipItemUi("b", 4_096, true)))
+        assertEquals("${ByteSizeFormatter.format(1_000)} + 1 carpeta", total(ClipItemUi("a", 1_000, false), ClipItemUi("d", 4_096, true)))
+        assertEquals(ByteSizeFormatter.format(0), total(ClipItemUi("a", -1, false)), "an unknown size counts as nothing")
     }
 
     private fun Harness.go(intent: BrowserIntent): String {
@@ -829,7 +1093,7 @@ class PresentationStoresTest {
     }
 
     @Test
-    fun `Downloading a folder queues one zip and warns that preparing it can take a while`() = runTest {
+    fun `Downloading a folder queues one zip and, light as it is, only says so once it is saved`() = runTest {
         val h = connectedBrowser(this)
         try {
             val effects = mutableListOf<BrowserEffect>()
@@ -837,8 +1101,8 @@ class PresentationStoresTest {
             h.go(BrowserIntent.DownloadPaths(listOf("/srv/conf.d", "/srv/nginx.conf")))
 
             assertEquals(
-                BrowserEffect.ShowMessage(UiMessage.ArchivesQueued(listOf("conf.d.zip"), 1, "Descargas/Portus")),
-                effects.last(),
+                listOf(BrowserEffect.ShowMessage(UiMessage.TransfersFinished(isUpload = false, done = 2, failed = 0, destination = "Descargas/Portus"))),
+                effects.filterIsInstance<BrowserEffect.ShowMessage>(),
             )
             val names = h.transfersStore.state.value.items.map { it.fileName }
             assertEquals(setOf("conf.d.zip", "nginx.conf"), names.toSet())

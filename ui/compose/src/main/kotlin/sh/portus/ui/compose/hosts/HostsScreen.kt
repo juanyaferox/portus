@@ -315,7 +315,7 @@ private fun HostModuleWidget(
         HostCardStatus.Connected -> "conectado"
         HostCardStatus.Connecting -> "conectando"
         HostCardStatus.Lost -> "conexión perdida"
-        HostCardStatus.Idle -> "sin conexión"
+        HostCardStatus.Closed, HostCardStatus.Idle -> "sin conexión"
     }
     val nameFontSize = when {
         host.name.length <= 8 -> 40.sp
@@ -347,7 +347,7 @@ private fun HostModuleWidget(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     PortusSignalDot(
-                        active = status != HostCardStatus.Idle,
+                        active = status.isOpen || status == HostCardStatus.Lost,
                         activeColor = if (status == HostCardStatus.Lost) colors.warn else hostSignal,
                         size = 8.dp,
                     )
@@ -417,14 +417,14 @@ private fun HostModuleWidget(
                 val knobColor = when (status) {
                     HostCardStatus.Connecting -> colors.surfaceElevated
                     HostCardStatus.Connected -> colors.textPrimary
-                    HostCardStatus.Lost, HostCardStatus.Idle -> colors.accent
+                    HostCardStatus.Lost, HostCardStatus.Closed, HostCardStatus.Idle -> colors.accent
                 }
                 val knobInk = when (status) {
                     HostCardStatus.Connected -> colors.canvas
                     else -> colors.onAccent
                 }
                 val haloColor = when (status) {
-                    HostCardStatus.Lost, HostCardStatus.Idle ->
+                    HostCardStatus.Lost, HostCardStatus.Closed, HostCardStatus.Idle ->
                         colors.accent.copy(alpha = if (colors.isDark) 0.14f else 0.16f)
                     HostCardStatus.Connected, HostCardStatus.Connecting -> Color.Transparent
                 }
@@ -452,12 +452,12 @@ private fun HostModuleWidget(
                             Icon(
                                 imageVector = when (status) {
                                     HostCardStatus.Connected -> PortusIcons.ArrowUpRight
-                                    HostCardStatus.Lost -> PortusIcons.RotateCcw
+                                    HostCardStatus.Lost, HostCardStatus.Closed -> PortusIcons.RotateCcw
                                     HostCardStatus.Connecting, HostCardStatus.Idle -> PortusIcons.ArrowRight
                                 },
                                 contentDescription = when (status) {
                                     HostCardStatus.Connected -> "Explorar ${host.name}"
-                                    HostCardStatus.Lost -> "Reconectar a ${host.name}"
+                                    HostCardStatus.Lost, HostCardStatus.Closed -> "Reconectar a ${host.name}"
                                     HostCardStatus.Connecting, HostCardStatus.Idle -> "Conectar a ${host.name}"
                                 },
                                 tint = knobInk,
@@ -471,13 +471,13 @@ private fun HostModuleWidget(
                     text = when (status) {
                         HostCardStatus.Connected -> "explorar"
                         HostCardStatus.Connecting -> "conectando"
-                        HostCardStatus.Lost -> "reconectar"
+                        HostCardStatus.Lost, HostCardStatus.Closed -> "reconectar"
                         HostCardStatus.Idle -> "conectar"
                     },
                     color = when (status) {
                         HostCardStatus.Connecting -> colors.textMuted
                         HostCardStatus.Connected -> colors.textPrimary
-                        HostCardStatus.Lost, HostCardStatus.Idle -> colors.accent
+                        HostCardStatus.Lost, HostCardStatus.Closed, HostCardStatus.Idle -> colors.accent
                     },
                 )
             }
@@ -757,42 +757,25 @@ internal fun HostEditorSheetContent(
 
             LedPicker(selected = form.accentKey, onSelect = { onIntent(HostsIntent.UpdateAccentKey(it)) })
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(colors.surface)
-                    .clickable(role = Role.Switch) { onIntent(HostsIntent.ToggleAuthMode(!form.useSshKey)) }
-                    .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Usar clave SSH",
-                        fontFamily = InstrumentSansFamily,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.textPrimary,
-                    )
-                    Text(
-                        text = if (form.useSshKey) "Entra con una clave privada" else "Entra con la contraseña",
-                        fontFamily = InstrumentSansFamily,
-                        fontSize = 12.sp,
-                        color = colors.textMuted,
-                    )
-                }
-                Switch(
-                    checked = form.useSshKey,
-                    onCheckedChange = { onIntent(HostsIntent.ToggleAuthMode(it)) },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = colors.onAccent,
-                        checkedTrackColor = colors.accent,
-                        uncheckedThumbColor = colors.textMuted,
-                        uncheckedTrackColor = colors.canvas,
-                        uncheckedBorderColor = Color.Transparent,
-                    ),
-                )
-            }
+            EditorSwitchRow(
+                title = "Usar clave SSH",
+                subtitle = if (form.useSshKey) "Entra con una clave privada" else "Entra con la contraseña",
+                checked = form.useSshKey,
+                onCheckedChange = { onIntent(HostsIntent.ToggleAuthMode(it)) },
+            )
+
+            // Turning it on checks the connected server first; it waits while that runs.
+            EditorSwitchRow(
+                title = "Copiar en el servidor",
+                subtitle = when {
+                    form.checkingServerCopy -> "Comprobando que el servidor deja usar cp…"
+                    form.copyOnServer -> "Las copias las hace el propio servidor con cp"
+                    else -> "Las copias pasan por el móvil"
+                },
+                checked = form.copyOnServer,
+                enabled = !form.checkingServerCopy,
+                onCheckedChange = { onIntent(HostsIntent.SetCopyOnServer(it)) },
+            )
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -822,6 +805,55 @@ internal fun HostEditorSheetContent(
 
 /** Where in the server form a validation message is printed: under the field it is about. */
 private enum class EditorField { NAME, ADDRESS, USER, PASSWORD, KEY }
+
+/** A setting of the server in the editor: a title, what it does now, and its switch. */
+@Composable
+private fun EditorSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+) {
+    val colors = PortusThemeTokens.colors
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.surface)
+            .clickable(enabled = enabled, role = Role.Switch) { onCheckedChange(!checked) }
+            .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontFamily = InstrumentSansFamily,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.textPrimary,
+            )
+            Text(
+                text = subtitle,
+                fontFamily = InstrumentSansFamily,
+                fontSize = 12.sp,
+                color = colors.textMuted,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = colors.onAccent,
+                checkedTrackColor = colors.accent,
+                uncheckedThumbColor = colors.textMuted,
+                uncheckedTrackColor = colors.canvas,
+                uncheckedBorderColor = Color.Transparent,
+            ),
+        )
+    }
+}
 
 private fun ValidationReason.field(): EditorField = when (this) {
     ValidationReason.EMPTY_NAME, ValidationReason.INVALID_NAME -> EditorField.NAME

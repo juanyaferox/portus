@@ -2,16 +2,27 @@ package sh.portus.adapter.local.files
 
 import android.content.ContentResolver
 import android.content.Context
+import android.database.Cursor
 import android.net.Uri
+import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
 import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
 import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withContext
 import sh.portus.domain.model.DomainResult
+import sh.portus.domain.model.LocalFolderEntry
 import sh.portus.domain.model.LocalSourceInfo
+import sh.portus.domain.model.LocalFolderFile
 import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.SftpError
 import sh.portus.domain.port.outbound.LocalSourceGateway
@@ -72,6 +83,71 @@ class AndroidLocalSourceGateway(
         }
     }
 
+    override suspend fun folderName(folderRef: String): String? = withContext(Dispatchers.IO) {
+        // A revoked grant, a vanished folder or a reference that is no tree all read as «can not read it».
+        runCatching { nameOfTree(folderRef.toUri()) }.getOrNull()
+    }
+
+    /**
+     * The picked SAF tree, breadth first: one listing per folder, and what each listing finds is
+     * handed out before the next folder is listed, so a big tree starts going up at once.
+     */
+    override fun walkFolder(folderRef: String): Flow<LocalFolderEntry> = flow {
+        val tree = folderRef.toUri()
+        val rootId = runCatching { DocumentsContract.getTreeDocumentId(tree).takeIf { nameOfTree(tree) != null } }.getOrNull()
+            ?: throw IOException("Not a readable picked folder: $folderRef")
+        val pending = ArrayDeque(listOf(rootId to ""))
+        while (pending.isNotEmpty()) {
+            val (docId, prefix) = pending.removeFirst()
+            val found = listChildren(tree, docId, prefix) ?: throw IOException("Can not list ${prefix.ifEmpty { "/" }}")
+            for (entry in found) {
+                if (entry is ListedEntry.Dir) pending += entry.docId to entry.entry.relativePath
+                emit(entry.entry)
+            }
+        }
+    }.flowOn(Dispatchers.IO).buffer(Channel.RENDEZVOUS)
+
+    private sealed interface ListedEntry {
+        val entry: LocalFolderEntry
+
+        class Dir(val docId: String, override val entry: LocalFolderEntry.Folder) : ListedEntry
+        class Doc(override val entry: LocalFolderEntry.File) : ListedEntry
+    }
+
+    /** The folder's own display name, if [tree] is a readable folder. */
+    private fun nameOfTree(tree: Uri): String? {
+        val rootUri = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        // The Bundle form of query: what DocumentsProvider implements (minSdk 26 has it).
+        return resolver.query(rootUri, arrayOf(Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE), null as Bundle?, null)?.use { c ->
+            if (c.moveToFirst() && c.text(Document.COLUMN_MIME_TYPE) == Document.MIME_TYPE_DIR) c.text(Document.COLUMN_DISPLAY_NAME) else null
+        }
+    }
+
+    /** One folder's children, or null when it can not be listed. Columns are read by name. */
+    private fun listChildren(tree: Uri, docId: String, prefix: String): List<ListedEntry>? {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+        return runCatching {
+            resolver.query(children, CHILD_COLUMNS, null as Bundle?, null)?.use { c ->
+                val listed = ArrayList<ListedEntry>(c.count.coerceAtLeast(0))
+                while (c.moveToNext()) {
+                    val childId = c.text(Document.COLUMN_DOCUMENT_ID) ?: continue
+                    val childName = c.text(Document.COLUMN_DISPLAY_NAME)?.takeIf { it.isNotBlank() } ?: continue
+                    val mime = c.text(Document.COLUMN_MIME_TYPE)
+                    val path = if (prefix.isEmpty()) childName else "$prefix/$childName"
+                    listed += if (mime == Document.MIME_TYPE_DIR) {
+                        ListedEntry.Dir(childId, LocalFolderEntry.Folder(path))
+                    } else {
+                        val sizeAt = c.getColumnIndex(Document.COLUMN_SIZE)
+                        val size = if (sizeAt < 0 || c.isNull(sizeAt)) -1L else c.getLong(sizeAt)
+                        val ref = DocumentsContract.buildDocumentUriUsingTree(tree, childId).toString()
+                        ListedEntry.Doc(LocalFolderEntry.File(LocalFolderFile(ref, path, size, mime)))
+                    }
+                }
+                listed
+            }
+        }.getOrNull()
+    }
+
     private fun describeOne(ref: String): LocalSourceInfo? {
         val uri = ref.toUri()
         if (uri.scheme == ContentResolver.SCHEME_FILE || uri.scheme == null) {
@@ -106,6 +182,13 @@ class AndroidLocalSourceGateway(
             if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
         }
     }.getOrNull()
+
+    /** A column by name: providers need not keep the order asked for. */
+    private fun Cursor.text(column: String): String? = getColumnIndex(column).takeIf { it >= 0 && !isNull(it) }?.let(::getString)
+
+    private companion object {
+        val CHILD_COLUMNS = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE)
+    }
 }
 
 /** Positional (pread) reads over a seekable file channel: thread-safe and resumable at any offset. */
