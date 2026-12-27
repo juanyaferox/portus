@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -34,6 +35,7 @@ import sh.portus.domain.model.ResolvedCredentials
 import sh.portus.domain.model.SessionStatus
 import sh.portus.domain.model.FailureReason
 import sh.portus.domain.model.SftpError
+import sh.portus.domain.model.isUnanswered
 import sh.portus.domain.port.outbound.ClockPort
 import sh.portus.domain.port.outbound.DispatcherProvider
 import sh.portus.domain.port.outbound.HostKeyVerificationResult
@@ -179,8 +181,6 @@ class SessionCoordinator(
                     defaultPath
                 }
                 val now = clock.nowEpochMillis()
-                hostRepository.updateLastConnected(profile.id, now)
-                lastSessionStore.update { it.after(profile.id, LastSessionState.OPEN) }
                 val info = ActiveSessionInfo(
                     hostId = profile.id,
                     hostName = profile.name,
@@ -191,13 +191,16 @@ class SessionCoordinator(
                     defaultPath = defaultPath,
                     connectedAtEpochMillis = now,
                 )
-                val replaced = mutex.withLock {
-                    val previous = liveSessions.remove(hostId)
-                    liveSessions[hostId] = session
-                    previous
+                val unneeded = mutex.withLock {
+                    // The user closed it while it was opening: it does not come back.
+                    if (hostId !in _sessions.value) return@withLock session
+                    updateSessionInfo(info)
+                    liveSessions.put(hostId, session)
                 }
-                replaced?.let { runCatching { it.close() } }
-                updateSessionInfo(info)
+                unneeded?.let { runCatching { it.close() } }
+                if (unneeded === session) return DomainResult.err(SftpError.Cancelled)
+                hostRepository.updateLastConnected(profile.id, now)
+                lastSessionStore.update { it.after(profile.id, LastSessionState.OPEN) }
                 DomainResult.ok(info)
             }
         }
@@ -234,6 +237,8 @@ class SessionCoordinator(
 
         val attempt = block(live)
         if (attempt is DomainResult.Failure && attempt.error is SftpError.Disconnected) {
+            // The user disconnected meanwhile: what that cut short must not bring the session back.
+            if (hostId !in _sessions.value) return@withContext attempt
             // Only drop the shared session when it is really dead: a Disconnected error can also come
             // from an auxiliary transfer connection while browsing (and other transfers) still work.
             if (!live.isAlive) {
@@ -276,12 +281,14 @@ class SessionCoordinator(
         }
     }
 
-    suspend fun disconnect(hostId: HostId) = withContext(dispatchers.io) {
+    suspend fun disconnect(hostId: HostId): Unit = withContext(dispatchers.io) {
         _explicitDisconnects.tryEmit(hostId)
         lastSessionStore.update { it.after(hostId, LastSessionState.CLOSED_BY_USER) }
-        val removed = mutex.withLock { liveSessions.remove(hostId) }
+        val removed = mutex.withLock {
+            _sessions.update { it - hostId }
+            liveSessions.remove(hostId)
+        }
         removed?.let { runCatching { it.close() } }
-        _sessions.update { it - hostId }
     }
 
     /**
@@ -313,9 +320,12 @@ class SessionCoordinator(
     /** Whether [session] answers a request within [timeoutMillis]; any reply but a dropped link counts. */
     private suspend fun answers(session: SftpSession, timeoutMillis: Long): Boolean {
         val reply = probeScope.async { session.realPath(RemotePath.ROOT) }
-        val result = withTimeoutOrNull(timeoutMillis) { reply.await() } ?: return false
-        val dropped = result is DomainResult.Failure && result.error is SftpError.Disconnected
-        return !dropped && session.isAlive
+        val result = withTimeoutOrNull(timeoutMillis) { reply.await() } ?: run {
+            reply.cancel()
+            return false
+        }
+        val unanswered = result is DomainResult.Failure && result.error.isUnanswered
+        return !unanswered && session.isAlive
     }
 
     /** The server that entering the app brings back by itself; see [ManageSessionsUseCase.sessionToResume]. */
@@ -386,7 +396,9 @@ class SessionCoordinator(
             status = if (lost) SessionStatus.Lost(error) else SessionStatus.Failed(error),
             currentPath = path,
         )
-        updateSessionInfo(info)
+        val shown = _sessions.updateAndGet { if (profile.id in it) it + (profile.id to info) else it }
+        // Closed by the user while it was opening: that it failed is no news.
+        if (profile.id !in shown) return DomainResult.err(SftpError.Cancelled)
         if (lost) lastSessionStore.update { it.after(profile.id, LastSessionState.DROPPED) }
         if (lost && !wasLost) _connectionLosses.tryEmit(info)
         return DomainResult.err(error)

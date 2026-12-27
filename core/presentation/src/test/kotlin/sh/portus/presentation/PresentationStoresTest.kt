@@ -1,5 +1,6 @@
 package sh.portus.presentation
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -530,6 +531,34 @@ class PresentationStoresTest {
             assertTrue(browser.items.isEmpty(), "nothing stale is listed: ${browser.items.map { it.fullName }}")
             assertTrue(browser.breadcrumbs.isEmpty())
             assertTrue(browserEffects.none { it is BrowserEffect.ShowMessage }, "one toast is enough: $browserEffects")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `A tab closed while its server reconnects stays closed, with no word about how that went`() = runTest {
+        val h = connectedBrowser(this)
+        try {
+            val id = h.browserStore.state.value.activeHostId!!
+            h.serverGoesDown()
+            h.hostsStore.dispatch(HostsIntent.AppEntered)
+            h.storeScope.advanceUntilIdle()
+            val answer = CompletableDeferred<Unit>()
+            h.engine.connectGate = { answer.await() }
+            h.hostsStore.dispatch(HostsIntent.Connect(id))
+            h.storeScope.advanceUntilIdle()
+            assertEquals(HostCardStatus.Connecting, h.card(id).status)
+            val hostEffects = h.record(h.hostsStore.effects)
+
+            h.browserStore.dispatch(BrowserIntent.CloseSessionTab(id))
+            h.storeScope.advanceUntilIdle()
+            answer.complete(Unit)
+            h.storeScope.advanceUntilIdle()
+
+            assertEquals(HostCardStatus.Closed, h.card(id).status)
+            assertTrue(h.browserStore.state.value.tabs.isEmpty())
+            assertEquals(emptyList<HostsEffect>(), hostEffects)
         } finally {
             h.close()
         }

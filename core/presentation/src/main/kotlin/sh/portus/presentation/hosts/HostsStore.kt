@@ -368,6 +368,8 @@ class HostsStore(
                     )
                 }
             }
+            // The user closed it while it was connecting, and was told so then.
+            SftpError.Cancelled -> Unit
             else -> _effects.emit(HostsEffect.ShowMessage(error.toUiMessage()))
         }
     }

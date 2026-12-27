@@ -45,6 +45,7 @@ import sh.portus.domain.model.TransferPurpose
 import sh.portus.domain.model.TransferState
 import sh.portus.domain.model.TransferTask
 import sh.portus.domain.model.UploadPlan
+import sh.portus.domain.model.isUnanswered
 import sh.portus.domain.model.map
 import sh.portus.domain.port.inbound.OpenReadyEvent
 import sh.portus.domain.port.inbound.TransferRemoteFileUseCase
@@ -957,7 +958,10 @@ class TransferRemoteFileService(
             coordinator.withActiveSession(task.hostId) { session ->
                 val ops = session.transferOps
                     ?: return@withActiveSession DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
-                val startOffset = if (started) resumeOffsetFor(session, tempPath, source, knownTotal) else 0L
+                val startOffset = if (!started) 0L else when (val resumed = resumeOffsetFor(session, tempPath, source, knownTotal)) {
+                    is DomainResult.Failure -> return@withActiveSession resumed
+                    is DomainResult.Success -> resumed.value
+                }
                 started = true
                 tracker.startAttempt(startOffset, knownTotal)
                 val uploaded = ops.uploadFrom(
@@ -999,16 +1003,16 @@ class TransferRemoteFileService(
         tempPath: RemotePath,
         source: UploadSource,
         knownTotal: Long,
-    ): Long {
+    ): DomainResult<Long, SftpError> {
         val remoteSize = when (val st = session.stat(tempPath)) {
             is DomainResult.Success -> st.value.sizeBytes
-            is DomainResult.Failure -> return 0L
+            is DomainResult.Failure -> return if (st.error.isUnanswered) st else DomainResult.ok(0L)
         }
-        if (remoteSize <= 0L) return 0L
-        if (knownTotal in 0 until remoteSize) return 0L // stale/foreign temp file: start over
+        if (remoteSize <= 0L) return DomainResult.ok(0L)
+        if (knownTotal in 0 until remoteSize) return DomainResult.ok(0L) // stale/foreign temp file: start over
         // Rewrite a small tail as insurance against a torn last write before the link dropped.
         val safe = (remoteSize - UPLOAD_RESUME_SAFETY_BYTES).coerceAtLeast(0L)
-        return if (source.isSeekable) safe else remoteSize
+        return DomainResult.ok(if (source.isSeekable) safe else remoteSize)
     }
 
     private suspend fun finalizeUpload(
@@ -1018,13 +1022,18 @@ class TransferRemoteFileService(
         policy: ConflictPolicy,
     ): DomainResult<RemotePath, SftpError> {
         val existing = session.stat(finalPath)
+        // Whether the name is taken decides below what gets replaced: without an answer, nothing does.
+        if (existing is DomainResult.Failure && existing.error.isUnanswered) return existing
         val existingIsDirectory = existing is DomainResult.Success && existing.value.isNavigableDirectory
         val target = if (policy == ConflictPolicy.OVERWRITE && !existingIsDirectory) {
             finalPath
         } else if (existing is DomainResult.Failure) {
             finalPath
         } else {
-            uniqueRemotePath(session, finalPath)
+            when (val free = uniqueRemotePath(session, finalPath)) {
+                is DomainResult.Failure -> return free
+                is DomainResult.Success -> free.value
+            }
         }
 
         val renamed = session.rename(tempPath, target)
@@ -1035,7 +1044,8 @@ class TransferRemoteFileService(
             target == finalPath &&
             existing is DomainResult.Success &&
             !existingIsDirectory &&
-            renameError !is SftpError.Disconnected
+            // Without an answer the rename may well be done, and what is there now is the new file.
+            !renameError.isUnanswered
         ) {
             // Server without posix-rename: replace the old file explicitly.
             val removed = session.delete(finalPath, recursive = false)
@@ -1048,12 +1058,15 @@ class TransferRemoteFileService(
         return renamed
     }
 
-    private suspend fun uniqueRemotePath(session: SftpSession, desired: RemotePath): RemotePath {
+    private suspend fun uniqueRemotePath(session: SftpSession, desired: RemotePath): DomainResult<RemotePath, SftpError> {
         val parent = desired.parent()
+        var unanswered: DomainResult.Failure<SftpError>? = null
         val name = uniqueName(desired.name, maxAttempts = 500) { candidate ->
-            session.stat(parent.resolve(candidate)) is DomainResult.Success
+            val found = session.stat(parent.resolve(candidate))
+            if (found is DomainResult.Failure && found.error.isUnanswered) unanswered = found
+            found is DomainResult.Success
         }
-        return parent.resolve(name)
+        return unanswered ?: DomainResult.ok(parent.resolve(name))
     }
 
     private suspend fun finishUpload(
@@ -1205,7 +1218,10 @@ class TransferRemoteFileService(
                     coordinator.withActiveSession(task.hostId) { session ->
                         val ops = session.transferOps
                             ?: return@withActiveSession DomainResult.err(SftpError.Failed(FailureReason.NOT_SUPPORTED))
-                        val startOffset = if (started) resumeOffsetFor(session, tempPath, source, fileTotal) else 0L
+                        val startOffset = if (!started) 0L else when (val resumed = resumeOffsetFor(session, tempPath, source, fileTotal)) {
+                            is DomainResult.Failure -> return@withActiveSession resumed
+                            is DomainResult.Success -> resumed.value
+                        }
                         started = true
                         val uploaded = ops.uploadFrom(
                             destination = tempPath,

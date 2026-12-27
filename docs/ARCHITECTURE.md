@@ -96,6 +96,9 @@ La mayor fuga de las apps Android es meter toda la lógica de pantalla dentro de
 * Descargas y subidas usan *framing* SFTP v3 propio sobre `ChannelSubsystem` (`FastSftpDownloader` / `FastSftpUploader`):
   * Las peticiones van encadenadas (hasta 48 en vuelo) y las descargas reparten trabajo entre sesiones paralelas.
   * Las lecturas por rango (`readRange`) sirven al visor.
+  * Las conexiones de transferencia (`TransferSessionPool`) se abren de dos en dos y se cierran tras un minuto sin uso. Si el servidor rechaza una, no se le piden más de las que ya habían funcionado a la vez.
+* Navegar, borrar, copiar y renombrar van por canales SFTP de la conexión principal (`BrowseChannels`): uno por operación, para que ninguna espere a otra, y si el servidor no admite más, por turnos.
+  * Se corta la operación que pasa 30 s sin señales del servidor (5 min si cambia algo: borrar un archivo enorme es una sola respuesta) o cuya corrutina se cancela. JSch solo suelta el hilo al cerrar el canal, y eso hace `cuttable`; la sesión sigue viva.
 
 ### 3. Separación estricta de Driven Adapters
 Cada tecnología externa vive en su propio módulo implementando **solo sus puertos**:
@@ -164,10 +167,10 @@ Con ellos el motor de transferencias se prueba sin Android ni red real.
 | Pieza | Qué hace |
 |---|---|
 | `AdjustablePermits` | Semáforo FIFO cuyo límite (1–5) cambia en caliente desde Ajustes; las vistas previas no consumen plaza. |
-| `RetryPolicy` | Solo reintenta `Disconnected` / `Unreachable`: *backoff* 1 s → 30 s, 8 intentos. Sin red espera al `NetworkMonitor` (máx. 10 min) sin gastar intentos. |
+| `RetryPolicy` | Solo reintenta lo que se quedó sin respuesta (`SftpError.isUnanswered`: corte, servidor inaccesible o que tarda demasiado): *backoff* 1 s → 30 s, 8 intentos. Sin red espera al `NetworkMonitor` (máx. 10 min) sin gastar intentos. |
 | `ByteRangeSet` + `TrackingRandomAccessSink` | Registran los rangos ya persistidos; al reanudar solo se piden los huecos (`skip`). Si el archivo remoto cambió de tamaño, se empieza de cero. |
 | Carpetas (`isArchive`) | Una carpeta pedida se descarga como `carpeta.zip`. `FolderArchiveScanner` la recorre con los listados (sin `stat` por archivo) en estado `Preparing(archivos, bytes)`. `ZipArchiveWriter` escribe el ZIP con escrituras posicionales: parchea cada cabecera local al terminar la entrada (sin *data descriptors*), guarda sin comprimir los formatos ya comprimidos y usa ZIP64 solo donde hace falta. Un reintento rebobina a la entrada en curso; si deja bytes tras el nuevo final, ceros delante del directorio central los tapan. Los elementos ilegibles se omiten y se cuentan en `SavedLocally.skippedEntries`. |
-| Subidas | Escritura en `.nombre.portus-part`, reanudación desde `stat` − 256 KB, publicación con `posix-rename` (o borrar + renombrar), nombres únicos `nombre (1).ext` y limpieza del temporal al cancelar. |
+| Subidas | Escritura en `.nombre.portus-part`, reanudación desde `stat` − 256 KB, publicación con `posix-rename` (o borrar + renombrar, solo si el servidor contestó que no), nombres únicos `nombre (1).ext` y limpieza del temporal al cancelar. |
 | `SessionCoordinator` | Reconexión *single-flight* por servidor. `withConnectedSession` nunca reconecta (para miniaturas y limpieza). Un `disconnect` explícito cancela las transferencias de ese servidor. Una sesión abierta que no se puede reconectar (o la que se recupera al entrar, si el servidor se había usado antes) queda `Lost`, no `Failed`, y `connectionLosses` lo anuncia una vez por corte. Es el único que escribe la *última sesión* (`LastSessionStore`): conectar la deja `OPEN` y la hace de ese servidor; `disconnect` (siempre a mano: tarjeta, pestaña o borrar el servidor) la deja `CLOSED_BY_USER`, y quedar `Lost` la deja `DROPPED`, ambos solo si es la de ese servidor. `sessionToResume` dice qué servidor recupera la app al entrar (al abrirse y cada vez que vuelve): el de la última sesión si está `OPEN` o `DROPPED`, existe y no está ya conectado. `checkSessions` busca sesiones muertas: al volver la app con una petición de 10 s como máximo (en un *scope* aparte, porque JSch puede bloquear el hilo más de un minuto con el enlace muerto) y cada 15 s en pantalla mirando solo `isAlive`. |
 | `TransferBackgroundBridge` | `PortusTransferService` (`:adapter-local-files`) mantiene vivo el proceso con notificación de progreso, velocidad y estado de espera/reintento. |
 
