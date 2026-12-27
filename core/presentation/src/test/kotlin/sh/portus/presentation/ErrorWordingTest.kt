@@ -71,6 +71,18 @@ class ErrorWordingTest {
     }
 
     @Test
+    fun aKeyThatCannotBeUsedSaysWhichPartIsWrong() {
+        assertEquals(
+            "La passphrase de la clave falta o no es correcta.",
+            SftpError.Failed(FailureReason.KEY_PASSPHRASE_REJECTED).failureSentence(),
+        )
+        assertEquals(
+            "La clave privada no es válida o está incompleta.",
+            SftpError.Failed(FailureReason.PRIVATE_KEY_INVALID).failureSentence(),
+        )
+    }
+
+    @Test
     fun theNotificationSaysWhatTheToastSays() {
         everyError.forEach { error ->
             assertEquals(error.toUiMessage().sentence(), error.failureSentence(), "$error")

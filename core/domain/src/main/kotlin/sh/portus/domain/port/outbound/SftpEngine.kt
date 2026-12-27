@@ -28,6 +28,12 @@ fun interface HostKeyVerifier {
         port: Int,
         fingerprint: HostKeyFingerprint,
     ): HostKeyVerificationResult
+
+    /**
+     * The key already trusted for this server, if any. A server may have one key per algorithm: the
+     * engine must ask for this one first, or a known server would look like one whose key changed.
+     */
+    suspend fun trustedKey(host: String, port: Int): HostKeyFingerprint? = null
 }
 
 /**

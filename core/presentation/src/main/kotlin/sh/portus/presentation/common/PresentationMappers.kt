@@ -97,6 +97,8 @@ private fun FailureReason.toErrorKind(): ErrorKind = when (this) {
     FailureReason.NOT_SUPPORTED -> ErrorKind.NOT_SUPPORTED
     FailureReason.HOST_MISSING -> ErrorKind.HOST_MISSING
     FailureReason.NO_SAVED_CREDENTIALS -> ErrorKind.NO_SAVED_CREDENTIALS
+    FailureReason.PRIVATE_KEY_INVALID -> ErrorKind.PRIVATE_KEY_INVALID
+    FailureReason.KEY_PASSPHRASE_REJECTED -> ErrorKind.KEY_PASSPHRASE_REJECTED
     FailureReason.INCOMPLETE_HOST -> ErrorKind.INCOMPLETE_HOST
 }
 

@@ -91,6 +91,7 @@ La mayor fuga de las apps Android es meter toda la lógica de pantalla dentro de
 `mwiede/jsch` no necesita Android. Mantener `:adapter-sftp-jsch` como módulo **JVM puro** permite:
 * Ejecutar tests de integración SFTP reales en segundos (sin emulador) usando un servidor SFTP embebido en tests.
 * Garantizar que el adaptador SFTP nunca toca `Context` ni APIs de Android.
+* Probar lo mismo que corre en el móvil. El JAR de JSch trae Ed25519 y X25519 en su parte *multi-release*, que Android ignora: allí JSch pasa a sus clases `bc.*`, que necesitan **BouncyCastle** (`bcprov`, sin registrarlo como proveedor). Los tests corren con `jdk.util.jar.enableMultiRelease=false` para ver esas mismas clases.
 * Mantener `SessionCoordinator` (pool multi-pestaña, reconexión *single-flight*, TOFU) dentro de **`:domain`**, dejando el adaptador SFTP reducido a protocolo puro + mapeo a `SftpError`.
 * Descargas y subidas usan *framing* SFTP v3 propio sobre `ChannelSubsystem` (`FastSftpDownloader` / `FastSftpUploader`):
   * Las peticiones van encadenadas (hasta 48 en vuelo) y las descargas reparten trabajo entre sesiones paralelas.
@@ -129,6 +130,7 @@ Cada adaptador Android declara **sus propios permisos** en su `AndroidManifest.x
   * Toma el primer nombre libre (`carpeta (1)`…), crea la carpeta raíz y encola **una sola tarea** (`TransferTask.folderFiles`) que recorre el árbol SAF en streaming (`LocalSourceGateway.walkFolder`) mientras los workers crean cada subcarpeta al vuelo y suben archivos en paralelo hasta el límite de concurrencia.
   * Cada archivo se abre solo al empezar su subida y se cierra al acabar; lo ya subido se recuerda en memoria para que pausar, reconectar o reintentar solo envíe lo que falta.
 * `listDirectory` de un archivo falla con `NotADirectory`, nunca lista el archivo como hijo de sí mismo. JSch responde a `ls archivo` con ese archivo solo; el adaptador lo detecta y lo confirma con un `stat` (solo en ese caso). El TCK lo comprueba.
+* Un servidor suele tener una clave por algoritmo y la app confía en **una**. El motor pide primero el algoritmo de `HostKeyVerifier.trustedKey` (también en las conexiones paralelas de transferencia): así un servidor conocido no parece otro porque él o la app empiecen a preferir otro algoritmo. Si ya no ofrece ese algoritmo, es `HostKeyChanged`. El TCK lo comprueba (`verifyTrustedKeyIsAskedFor`).
 * `AuthMethod` sellado desde día 1: `AuthMethod.Password` (flujo principal VPN + contraseña Linux) y `AuthMethod.SshKey` (opcional, sin tocar esquema ni dominio).
 
 ### 5. Contract Tests (TCK) en `:domain` (`testFixtures`)
